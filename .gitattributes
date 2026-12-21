@@ -1,0 +1,12 @@
+# Keep text files LF in the repo and in every checkout...
+* text=auto eol=lf
+# ...except Windows batch files: cmd.exe needs CRLF, and the release
+# workflow checks that they have it.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+# Windows binaries must never be line-ending converted.
+*.exe binary
+*.dll binary
+*.asi binary
+*.zip binary
+*.png binary

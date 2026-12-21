@@ -1,0 +1,49 @@
+# ---- AI agent / internal engineering notes (not part of the published mod) ----
+AGENTS.md
+PROMT.md
+DOCS.md
+ERROR.md
+docs/
+.opencode/
+.claude/
+.cursor/
+.agents/
+CLAUDE.md
+GEMINI.md
+copilot-instructions.md
+
+# ---- Internal engineering tooling (needs docs/ + AGENTS.md, not shipped) ----
+tools/verify_docs.py
+tools/search_natives.py
+tools/math_analysis.py
+tools/build_natives_db.py
+
+# ---- Local Luau toolchain (not committed; run tools\fetch_luau.ps1) ----
+tools/bin/
+
+# ---- Build output ----
+dist/
+build/
+
+# ---- Scratch & local junk ----
+__pycache__/
+*.pyc
+*.pyo
+scratch/
+*.tmp
+*.bak
+*.orig
+*.rej
+.DS_Store
+Thumbs.db
+loc.py
+
+# ---- Editors ----
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# ---- Runtime artifacts (logs, crash dumps, saved state) ----
+*.log
+ViceHook-crash.txt

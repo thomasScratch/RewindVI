@@ -1,0 +1,619 @@
+--!nonstrict
+-- tests/test_config_hud_menu.luau — Offline unit tests for rewindvi_config, rewindvi_hud, and rewindvi_menu.
+-- Covers v2 defaults, legacy migrations, pad validation, 0xC3..0xD2 reject, side-mod norm,
+-- anti-lockout, INI bridge, Dev HUD L1-L6 + toast-when-hidden + 5s error rate-limit, and Menu interactions.
+-- Run with: .\tools\bin\luau.exe tests\test_config_hud_menu.luau
+
+local Keys = require("../src/lib/rewindvi_keys")
+local Ini = require("../src/lib/rewindvi_ini")
+local Config = require("../src/lib/rewindvi_config")
+local Hud = require("../src/lib/rewindvi_hud")
+local Menu = require("../src/lib/rewindvi_menu")
+
+local passed = 0
+local failed = 0
+
+local function assert_eq(got: any, exp: any, msg: string)
+	if got ~= exp then
+		failed += 1
+		error(string.format("FAIL: %s (got=%s, expected=%s)", msg, tostring(got), tostring(exp)), 2)
+	end
+	passed += 1
+end
+
+local function assert_true(cond: boolean, msg: string)
+	if not cond then
+		failed += 1
+		error("FAIL: " .. msg, 2)
+	end
+	passed += 1
+end
+
+local function assert_near(got: number, exp: number, eps: number, msg: string)
+	if math.abs(got - exp) > eps then
+		failed += 1
+		error(string.format("FAIL: %s (got=%.6f, expected=%.6f)", msg, got, exp), 2)
+	end
+	passed += 1
+end
+
+local function assert_arr_eq(got: any, exp: { string }, msg: string)
+	assert_eq(type(got), "table", msg .. " is table")
+	assert_eq(#got, #exp, msg .. " len")
+	for i = 1, #exp do
+		assert_eq(got[i], exp[i], string.format("%s[%d]", msg, i))
+	end
+end
+
+local MOD_FNS = { Config.load, Hud.new, Menu.new }
+
+local function with_mock_ui(fn: (ctx: any) -> ())
+	local saved_envs = {}
+	for i = 1, #MOD_FNS do
+		local e = getfenv(MOD_FNS[i])
+		saved_envs[i] = { env = e, vise = e.vise, req = e.require }
+	end
+	local orig_req = require
+	local function shim_req(name: string): any
+		if name == "rewindvi_ini" then
+			return Ini
+		elseif name == "rewindvi_keys" then
+			return Keys
+		end
+		return orig_req(name)
+	end
+	local ctx = {
+		storage = {},
+		rects = {},
+		outlines = {},
+		texts = {},
+		logs = {},
+		hud_cb = nil :: any,
+		now_ms = 1000.0,
+		throw_draw_rect = false,
+		omit_draw_rect = false,
+		keys_down = {},
+		keys_pressed = {},
+		pad_on = false,
+		pad_down = {},
+		pad_pressed = {},
+	}
+
+	function ctx.clear_draw()
+		table.clear(ctx.rects)
+		table.clear(ctx.outlines)
+		table.clear(ctx.texts)
+	end
+
+	function ctx.has_text(substr: string): boolean
+		for i = 1, #ctx.texts do
+			if string.find(ctx.texts[i].text, substr, 1, true) ~= nil then
+				return true
+			end
+		end
+		return false
+	end
+
+	function ctx.make_input()
+		return {
+			is_key_down = function(vk: number) return ctx.keys_down[vk] == true end,
+			just_pressed = function(vk: number) return ctx.keys_pressed[vk] == true end,
+			pad_connected = function() return ctx.pad_on end,
+			pad_is_down = function(btn: string) return ctx.pad_down[btn] == true end,
+			pad_just_pressed = function(btn: string) return ctx.pad_pressed[btn] == true end,
+		}
+	end
+
+	local ui = {
+		viewport_size = function() return 1280, 720 end,
+		measure_text = function(s: string) return #s * 7 end,
+		draw_rect_outline = function(x, y, w, h, r, g, b, a)
+			table.insert(ctx.outlines, { x = x, y = y, w = w, h = h, r = r, g = g, b = b, a = a })
+		end,
+		draw_text = function(x, y, text, r, g, b, a)
+			table.insert(ctx.texts, { x = x, y = y, text = tostring(text), r = r, g = g, b = b, a = a })
+		end,
+		on_hud = function(cb)
+			ctx.hud_cb = cb
+		end,
+	}
+	if not ctx.omit_draw_rect then
+		ui.draw_rect = function(x, y, w, h, r, g, b, a)
+			if ctx.throw_draw_rect then
+				error("draw_rect boom")
+			end
+			table.insert(ctx.rects, { x = x, y = y, w = w, h = h, r = r, g = g, b = b, a = a })
+		end
+	end
+
+	local mock_vise = {
+		perf = { now_ms = function() return ctx.now_ms end },
+		log = function(msg: string) table.insert(ctx.logs, tostring(msg)) end,
+		storage = {
+			get = function(k: string) return ctx.storage[k] end,
+			set = function(k: string, v: any) ctx.storage[k] = v; return true end,
+			remove = function(k: string) ctx.storage[k] = nil; return true end,
+		},
+		ui = ui,
+		input = ctx.make_input(),
+	}
+	ctx.ui = ui
+
+	for i = 1, #saved_envs do
+		saved_envs[i].env.vise = mock_vise
+	end
+	local cfg_env = saved_envs[1].env
+	local orig_cfg_req = saved_envs[1].req
+	cfg_env.require = shim_req
+	local ok, err = pcall(fn, ctx)
+	for i = 1, #saved_envs do
+		saved_envs[i].env.vise = saved_envs[i].vise
+	end
+	cfg_env.require = orig_cfg_req
+	Config.set_ini_bridge(nil)
+	if not ok then
+		error(err, 0)
+	end
+end
+
+local function find_row(menu: any, pred: (row: any) -> boolean): number
+	for i = 1, #menu.rows do
+		if pred(menu.rows[i]) then
+			return i
+		end
+	end
+	error("row not found", 2)
+end
+
+-- 1. Config v2 defaults, legacy migrations, pad validation, 0xC3..0xD2, side-mods, anti-lockout, INI bridge
+with_mock_ui(function(ctx)
+	local d = Config.reset_defaults()
+	assert_eq(d.dev_hud_visible, true, "v2 dev_hud_visible true")
+	assert_eq(d.hud_visible, true, "v2 hud_visible synced")
+	assert_eq(d.preserve_velocity, true, "v2 preserve_velocity true")
+	assert_eq(d.bookmark_mode, "kinetic", "v2 bookmark_mode kinetic")
+	assert_eq(d.slowmo_backend, "timescale", "v2 slowmo_backend timescale")
+	assert_near(d.slowmo_speed, 0.30, 1e-6, "v2 slowmo_speed 0.30")
+	assert_near(d.timescale_factor, 0.30, 1e-6, "v2 timescale_factor synced")
+	assert_eq(d.key_menu, 0xDC, "v2 key_menu Backslash")
+	assert_eq(d.key_freeze, 0x5A, "v2 key_freeze Z")
+	assert_eq(d.key_slowmo, 0x12, "v2 key_slowmo Alt")
+	assert_eq(d.key_speed_down, 0xBD, "v2 key_speed_down Minus")
+	assert_eq(d.key_speed_up, 0xBB, "v2 key_speed_up Equals")
+	assert_eq(d.key_vel_toggle, 0, "v2 key_vel_toggle unbound")
+	assert_eq(d.key_dev_hud, 0, "v2 key_dev_hud unbound")
+	assert_arr_eq(d.pad_menu, { "LB", "RS" }, "v2 pad_menu")
+	assert_arr_eq(d.pad_freeze, { "RB", "Y" }, "v2 pad_freeze")
+	assert_arr_eq(d.pad_slowmo, { "RB", "X" }, "v2 pad_slowmo")
+	assert_arr_eq(d.pad_slowmo_down, { "DOWN" }, "v2 pad_slowmo_down")
+	assert_arr_eq(d.pad_slowmo_up, { "UP" }, "v2 pad_slowmo_up")
+	assert_arr_eq(d.pad_rewind, { "RB", "A" }, "v2 pad_rewind")
+	assert_arr_eq(d.pad_bm_save, { "RB", "LS" }, "v2 pad_bm_save")
+	assert_arr_eq(d.pad_bm_restore, { "RB", "RS" }, "v2 pad_bm_restore")
+	assert_arr_eq(d.pad_vel_toggle, { "RB", "B" }, "v2 pad_vel_toggle")
+	assert_arr_eq(d.pad_dev_hud, { "LB", "LS" }, "v2 pad_dev_hud")
+	assert_arr_eq(d.pad_panic, { "RB", "LB", "BACK" }, "v2 pad_panic")
+
+	-- Legacy migrations
+	local mig = Config.sanitize({
+		hud_visible = false,
+		bookmark_mode = "static",
+		timescale_factor = 0.456,
+		pad_freeze = "RB+LEFT",
+		pad_speed_down = "DOWN",
+		pad_vel_toggle = "None",
+	})
+	assert_eq(mig.dev_hud_visible, false, "legacy hud_visible migrated")
+	assert_eq(mig.hud_visible, false, "legacy hud_visible stays synced")
+	assert_eq(mig.preserve_velocity, false, "legacy bookmark_mode=static migrated")
+	assert_eq(mig.bookmark_mode, "static", "legacy bookmark_mode stays synced")
+	assert_near(mig.slowmo_speed, 0.46, 1e-6, "legacy timescale_factor migrated & rounded")
+	assert_near(mig.timescale_factor, 0.46, 1e-6, "legacy timescale_factor synced")
+	assert_arr_eq(mig.pad_freeze, { "RB", "LEFT" }, "legacy string pad_freeze migrated")
+	assert_arr_eq(mig.pad_speed_down, { "DOWN" }, "legacy string pad_speed_down migrated")
+	assert_arr_eq(mig.pad_vel_toggle, {}, "legacy None pad migrated to empty array")
+
+	-- Canonical overrides legacy when both supplied
+	local canon = Config.sanitize({
+		dev_hud_visible = true,
+		hud_visible = false,
+		preserve_velocity = true,
+		bookmark_mode = "static",
+		slowmo_speed = 0.22,
+		timescale_factor = 0.99,
+	})
+	assert_eq(canon.dev_hud_visible, true, "canonical dev_hud_visible wins")
+	assert_eq(canon.preserve_velocity, true, "canonical preserve_velocity wins")
+	assert_near(canon.slowmo_speed, 0.22, 1e-6, "canonical slowmo_speed wins")
+
+	-- Pad validation (without and with keys_mod)
+	local p_no_km = Config.sanitize({
+		pad_freeze = { "L1", "CROSS", "DPAD_UP", "Y" }, -- alias norm + dedup + cap 3
+		pad_slowmo = { "BOGUS_BTN" },
+		pad_bm_save = { "RB", "RB", "RB" },
+	})
+	assert_arr_eq(p_no_km.pad_freeze, { "LB", "A", "UP" }, "pad aliases normalized & capped to 3 (builtin)")
+	assert_arr_eq(p_no_km.pad_slowmo, { "RB", "X" }, "invalid pad falls back (builtin)")
+	assert_arr_eq(p_no_km.pad_bm_save, { "RB" }, "pad duplicates collapsed (builtin)")
+
+	local p_km = Config.sanitize({
+		pad_freeze = { "R1", "SQUARE" },
+		pad_slowmo = { "NOPE" },
+	}, Keys)
+	assert_arr_eq(p_km.pad_freeze, { "RB", "X" }, "pad aliases normalized via Keys")
+	assert_arr_eq(p_km.pad_slowmo, { "RB", "X" }, "invalid pad falls back via Keys")
+
+	-- Side-mod normalization
+	local sm = Config.sanitize({
+		key_shift = 0xA0,
+		key_freeze = 0xA1,
+		key_slowmo = 0xA2,
+		key_rewind = 0xA3,
+		key_bm_save = 0xA4,
+		key_bm_restore = 0xA5,
+	}, Keys)
+	assert_eq(sm.key_shift, 0x10, "LSHIFT -> SHIFT")
+	assert_eq(sm.key_freeze, 0x10, "RSHIFT -> SHIFT")
+	assert_eq(sm.key_slowmo, 0x11, "LCTRL -> CTRL")
+	assert_eq(sm.key_rewind, 0x11, "RCTRL -> CTRL")
+	assert_eq(sm.key_bm_save, 0x12, "LALT -> ALT")
+	assert_eq(sm.key_bm_restore, 0x12, "RALT -> ALT")
+
+	-- 0xC3..0xD2 pad VK leak rejected across entire range
+	for vk = 0xC3, 0xD2 do
+		local c = Config.sanitize({ key_freeze = vk }, Keys)
+		assert_eq(c.key_freeze, 0x5A, string.format("reject pad VK leak 0x%02X", vk))
+	end
+
+	-- Anti-lockout safety
+	local lock = Config.sanitize({
+		key_menu = 0, pad_menu = {},
+		key_panic = 0, pad_panic = {},
+	})
+	assert_eq(lock.key_menu, 0xDC, "anti-lockout restores key_menu")
+	assert_eq(lock.key_panic, 0x2E, "anti-lockout restores key_panic")
+	local one_side = Config.sanitize({ key_menu = 0, pad_menu = { "RB", "UP" } })
+	assert_eq(one_side.key_menu, 0, "unbinding KB menu allowed while Pad menu bound")
+
+	-- INI bridge + export_ini / apply_ini_text round-trip
+	assert_eq(Config.get_storage_info(), "scripts\\.data\\RewindVI.json (INI codec)", "honest default storage label")
+	local bridged_text: string? = nil
+	local bridge_ok = true
+	Config.set_ini_bridge({
+		label = "scripts\\RewindVI.ini",
+		save = function(ini_text: string, _clean: any)
+			bridged_text = ini_text
+			return bridge_ok
+		end,
+	})
+	assert_eq(Config.get_storage_info(), "scripts\\RewindVI.ini", "bridge label active")
+	local to_save = Config.reset_defaults()
+	to_save.slowmo_speed = 0.45
+	to_save.slowmo_backend = "focus"
+	to_save.preserve_velocity = false
+	assert_eq(Config.save(to_save, Keys), true, "Config.save succeeds with bridge")
+	assert_true(type(bridged_text) == "string" and #bridged_text > 0, "bridge received INI text")
+
+	local exp_txt, exp_err = Config.export_ini(to_save, Keys)
+	assert_eq(exp_err, nil, "export_ini err nil")
+	assert_true(type(exp_txt) == "string" and #exp_txt > 0, "export_ini returns text")
+	local parsed, warnings = Config.apply_ini_text(exp_txt :: string, nil, Keys)
+	assert_true(parsed ~= nil, "apply_ini_text parsed")
+	assert_eq(warnings == nil or #warnings == 0, true, "apply_ini_text clean warnings")
+	assert_near(parsed.slowmo_speed, 0.45, 1e-6, "INI round-trip slowmo_speed")
+	assert_eq(parsed.slowmo_backend, "focus", "INI round-trip slowmo_backend")
+	assert_eq(parsed.preserve_velocity, false, "INI round-trip preserve_velocity")
+
+	bridge_ok = false
+	local save_ok, save_err = Config.save(to_save, Keys)
+	assert_eq(save_ok, false, "Config.save returns false when bridge fails")
+	assert_eq(save_err, "ini_bridge_failed", "Config.save returns error reason on bridge failure")
+	Config.set_ini_bridge(nil)
+	assert_eq(Config.get_storage_info(), "scripts\\.data\\RewindVI.json (INI codec)", "clearing bridge restores default label")
+
+	-- apply_ini_text must not silently reset to defaults if apply_to_config returns nil
+	local orig_apply = Ini.apply_to_config
+	Ini.apply_to_config = function(_text, _base, _km)
+		return nil, { "corrupt_return" }
+	end
+	local bad_cfg, bad_warn = Config.apply_ini_text("broken", to_save, Keys)
+	Ini.apply_to_config = orig_apply
+	assert_eq(bad_cfg, nil, "apply_ini_text returns nil when apply_to_config returns non-table")
+	assert_true(type(bad_warn) == "table" and bad_warn[1] == "corrupt_return", "apply_ini_text propagates warning")
+end)
+
+-- 2. Dev HUD: header, L1-L6, toast-when-hidden, 5s error rate-limit, missing draw guard
+with_mock_ui(function(ctx)
+	local hud = Hud.new({ dev_hud_visible = true, auto_attach = true })
+	assert_eq(hud.line_state, "Dev HUD | IDLE", "initial header is Dev HUD")
+	hud:update({
+		state = "SLOWMO",
+		resume_frozen = true,
+		resume_slowmo = true,
+		slowmo_backend = "focus",
+		slowmo_speed = 0.25,
+		slowmo_status = "fallback",
+		self_count = 10,
+		self_sec = 1.5,
+		world_count = 3,
+		world_sec = 0.8,
+		sparse_count = 2,
+		bm_slot = 4,
+		bm_saved = true,
+		preserve_velocity = false,
+		focus_meter = 0.92,
+		focus_min = 0.88,
+		focus_max = 1.00,
+		focus_rearm = 2,
+		tick_hz = 28.4,
+		avg_ms = 1.25,
+		mem_kb = 2400,
+		segment_id = 7,
+		probe_running = true,
+		probe_stage = 2,
+		probe_total = 4,
+		probe_label = "Focus",
+	}, 10.0)
+	assert_eq(hud.line_state, "Dev HUD | SLOWMO [+F+S] 0.25x (fallback)", "L1 exact format")
+	assert_eq(hud.line_buf, "S 10 (1.5s) | W 3 (0.8s) | B 2", "L2 exact format")
+	assert_eq(hud.line_extra, "BM #4* | Vel: ZERO", "L3 exact format")
+	assert_eq(hud.line_focus, "SM focus 0.25x | f=0.92[0.88..1.00] r:2", "L4 exact format")
+	assert_eq(hud.line_dev, "hz=28.4 avg=1.25ms mem=2400KB seg=7", "L5 exact format")
+	assert_eq(hud.line_probe, "Probe 2/4: Focus", "L6 exact format")
+
+	ctx.clear_draw()
+	hud:draw()
+	assert_true(ctx.has_text("Dev HUD | SLOWMO"), "draws L1")
+	assert_true(ctx.has_text("Probe 2/4: Focus"), "draws L6")
+
+	-- L4 & L6 hidden in IDLE without probe
+	hud:update({ state = "IDLE", preserve_velocity = true, bm_slot = 0, probe_running = false }, 11.0)
+	assert_eq(hud.line_focus, nil, "L4 hidden in IDLE")
+	assert_eq(hud.line_probe, nil, "L6 hidden when probe not running")
+	assert_eq(hud.line_extra, "BM #0 | Vel: KEEP", "L3 KEEP")
+
+	-- Toast-when-hidden
+	ctx.now_ms = 12000.0
+	hud:set_visible(false)
+	hud:toast("Dev HUD OFF", 2.0)
+	ctx.clear_draw()
+	hud:draw()
+	assert_eq(#ctx.rects, 1, "hidden toast draws 1 compact chip rect")
+	assert_eq(#ctx.texts, 1, "hidden toast draws 1 text line")
+	assert_true(ctx.has_text("Dev HUD OFF"), "hidden toast text exact")
+	ctx.now_ms = 14500.0
+	ctx.clear_draw()
+	hud:draw()
+	assert_eq(#ctx.rects, 0, "expired hidden toast draws nothing")
+	assert_eq(#ctx.texts, 0, "expired hidden toast text empty")
+
+	-- Defect #16: 5s draw error rate-limit
+	hud:set_visible(true)
+	ctx.throw_draw_rect = true
+	table.clear(ctx.logs)
+	local times = { 10000, 11000, 14900, 15000, 16000, 20100 }
+	for _, ms in ipairs(times) do
+		ctx.now_ms = ms
+		ctx.hud_cb()
+	end
+	assert_eq(#ctx.logs, 3, "HUD draw errors rate-limited to once per 5.0s (10s, 15s, 20.1s)")
+	ctx.throw_draw_rect = false
+
+	-- Missing draw_rect guard
+	ctx.ui.draw_rect = nil
+	hud:draw() -- must not error
+	assert_true(true, "missing draw_rect guard safe")
+	hud:destroy()
+end)
+
+-- 3. Menu: open/close, skip headers, scroll markers, adjust rows, KB+Pad capture, conflicts, clear anti-lockout, double-Enter reset
+with_mock_ui(function(ctx)
+	local cfg = Config.reset_defaults()
+	local saved_count = 0
+	local menu = Menu.new({
+		cfg = cfg,
+		keys = Keys,
+		config = Config,
+		auto_attach = false,
+		on_save = function(_c)
+			saved_count += 1
+			return true
+		end,
+	})
+	local inp = ctx.make_input()
+
+	local function step_tick(t: number)
+		menu:tick(t, inp)
+		table.clear(ctx.keys_pressed)
+		table.clear(ctx.pad_pressed)
+	end
+
+	local function press_vk(vk: number, t: number)
+		ctx.keys_pressed[vk] = true
+		ctx.keys_down[vk] = true
+		step_tick(t)
+		ctx.keys_down[vk] = false
+		step_tick(t + 0.02)
+	end
+
+	-- Open & skip initial frames
+	menu:open()
+	assert_eq(menu:is_open(), true, "menu opened")
+	ctx.keys_pressed[0x1B] = true -- Esc during open_skip_frames must NOT close immediately
+	step_tick(1.00)
+	step_tick(1.02)
+	assert_eq(menu:is_open(), true, "open_skip_frames ignores premature Esc")
+
+	-- Row 1 is Dev HUD bool; Right toggles dev_hud_visible & hud_visible
+	press_vk(0x27, 1.10) -- Right
+	assert_eq(cfg.dev_hud_visible, false, "Right toggles dev_hud_visible off")
+	assert_eq(cfg.hud_visible, false, "hud_visible synced off")
+	assert_eq(menu.dirty, true, "adjust marks dirty")
+
+	-- Row 2 Slow-Mo Speed adjusts & clamps
+	press_vk(0x28, 1.20) -- Down
+	press_vk(0x27, 1.25) -- Right (+0.05)
+	assert_near(cfg.slowmo_speed, 0.35, 1e-6, "slowmo_speed +0.05 -> 0.35")
+	assert_near(cfg.timescale_factor, 0.35, 1e-6, "timescale_factor synced 0.35")
+
+	-- Row 5 Return Velocity toggles preserve_velocity & bookmark_mode
+	menu.cursor = find_row(menu, function(r) return r.kind == "bool_vel" end)
+	press_vk(0x27, 1.30)
+	assert_eq(cfg.preserve_velocity, false, "preserve_velocity toggled false")
+	assert_eq(cfg.bookmark_mode, "static", "bookmark_mode synced static")
+
+	-- Move from row 10 down skips "--- Keybinds ---" header to KB Menu
+	local kb_hdr = find_row(menu, function(r) return r.kind == "header" and r.label == "--- Keybinds ---" end)
+	menu.cursor = kb_hdr - 1
+	press_vk(0x28, 1.40) -- Down
+	assert_eq(menu.cursor, kb_hdr + 1, "Down skips header")
+	press_vk(0x26, 1.50) -- Up
+	assert_eq(menu.cursor, kb_hdr - 1, "Up skips header")
+
+	-- Scroll markers [^] / [v] / [^v]
+	menu.cursor = 1
+	menu.scroll_top = 1
+	ctx.clear_draw()
+	menu:draw()
+	assert_true(ctx.has_text("[v]"), "scroll top shows [v]")
+	menu.scroll_top = 10
+	menu.cursor = 12
+	ctx.clear_draw()
+	menu:draw()
+	assert_true(ctx.has_text("[^v]"), "middle scroll shows [^v]")
+	menu.scroll_top = #menu.rows - 14 + 1
+	menu.cursor = #menu.rows
+	ctx.clear_draw()
+	menu:draw()
+	assert_true(ctx.has_text("[^]"), "bottom scroll shows [^]")
+
+	-- KB capture: ignores 0xC3..0xD2, normalizes LSHIFT (0xA0 -> 0x10), detects conflict
+	local kb_freeze_idx = find_row(menu, function(r) return r.kind == "kb" and r.action == "freeze" end)
+	menu.cursor = kb_freeze_idx
+	press_vk(0x0D, 2.00) -- Enter starts capture (and releases)
+	assert_eq(menu:is_capturing(), true, "KB capture started")
+	step_tick(2.05) -- skip_frames=1
+	step_tick(2.08) -- release complete
+	-- Pad VK leak 0xC3 must be ignored
+	ctx.keys_pressed[0xC3] = true
+	ctx.keys_down[0xC3] = true
+	step_tick(2.10)
+	ctx.keys_down[0xC3] = false
+	assert_eq(menu:is_capturing(), true, "KB capture ignores 0xC3 pad VK leak")
+	-- Bind to T (0x54) which collides with key_rewind
+	ctx.keys_pressed[0x54] = true
+	ctx.keys_down[0x54] = true
+	step_tick(2.15)
+	ctx.keys_down[0x54] = false
+	assert_eq(menu:is_capturing(), false, "KB capture completed on T")
+	assert_eq(cfg.key_freeze, 0x54, "bound key_freeze to T")
+	assert_true(string.find(menu.status_msg, "Conflict", 1, true) ~= nil, "inline conflict warning set")
+	assert_true(saved_count >= 1, "capture auto-saved")
+
+	-- KB capture side-mod normalization (0xA0 -> 0x10)
+	press_vk(0x0D, 2.30)
+	step_tick(2.35)
+	step_tick(2.38)
+	ctx.keys_pressed[0xA0] = true
+	ctx.keys_down[0xA0] = true
+	step_tick(2.40)
+	ctx.keys_down[0xA0] = false
+	assert_eq(cfg.key_freeze, 0x10, "KB capture normalized LSHIFT 0xA0 -> 0x10")
+
+	-- KB capture Esc cancel + timeout
+	press_vk(0x0D, 2.50)
+	press_vk(0x1B, 2.55)
+	assert_eq(menu:is_capturing(), false, "Esc canceled KB capture")
+	press_vk(0x0D, 2.60)
+	step_tick(8.00)
+	assert_eq(menu:is_capturing(), false, "capture timed out after 5s")
+	assert_true(string.find(menu.status_msg, "timed out", 1, true) ~= nil, "timeout status msg")
+
+	-- Pad capture (3 distinct buttons committed on release)
+	ctx.pad_on = true
+	local pad_freeze_idx = find_row(menu, function(r) return r.kind == "pad" and r.action == "freeze" end)
+	menu.cursor = pad_freeze_idx
+	press_vk(0x0D, 9.00)
+	step_tick(9.05)
+	step_tick(9.08)
+	ctx.pad_down["LB"] = true
+	step_tick(9.10)
+	ctx.pad_down["RB"] = true
+	step_tick(9.12)
+	ctx.pad_down["Y"] = true
+	step_tick(9.14)
+	assert_eq(menu:is_capturing(), true, "pad capture holds until release")
+	ctx.pad_down["LB"] = false
+	ctx.pad_down["RB"] = false
+	ctx.pad_down["Y"] = false
+	step_tick(9.16)
+	assert_eq(menu:is_capturing(), false, "pad capture committed on release")
+	assert_arr_eq(cfg.pad_freeze, { "LB", "RB", "Y" }, "captured 3-button pad combo")
+
+	-- Clear bind w/ anti-lockout
+	press_vk(0x2E, 9.30) -- Del clears pad_freeze
+	assert_arr_eq(cfg.pad_freeze, {}, "Del cleared pad_freeze")
+	local kb_menu_idx = find_row(menu, function(r) return r.kind == "kb" and r.action == "menu" end)
+	cfg.pad_menu = {}
+	menu.cursor = kb_menu_idx
+	press_vk(0x2E, 9.40) -- Refused because pad_menu is empty
+	assert_eq(cfg.key_menu, 0xDC, "anti-lockout blocked clearing last menu bind")
+	assert_true(string.find(menu.status_msg, "Need menu bind", 1, true) ~= nil, "anti-lockout message")
+
+	-- Double-Enter Reset Defaults
+	local reset_idx = find_row(menu, function(r) return r.kind == "action" and r.id == "reset" end)
+	menu.cursor = reset_idx
+	press_vk(0x0D, 10.00) -- first Enter arms confirmation
+	assert_eq(cfg.dev_hud_visible, false, "first Enter does NOT reset yet")
+	assert_true(menu.reset_confirm_until_s > 10.0, "reset confirmation armed")
+	-- Expire confirmation (> 3s)
+	step_tick(13.50)
+	assert_eq(menu.reset_confirm_until_s, -1.0, "reset confirmation expired after 3s")
+	-- Press twice within 3s -> restores defaults
+	press_vk(0x0D, 14.00)
+	press_vk(0x0D, 14.50)
+	assert_eq(cfg.dev_hud_visible, true, "double-Enter restored dev_hud_visible default")
+	assert_near(cfg.slowmo_speed, 0.30, 1e-6, "double-Enter restored slowmo_speed default")
+	assert_arr_eq(cfg.pad_menu, { "LB", "RS" }, "double-Enter restored pad_menu default")
+
+	-- Esc closes menu, sets closed_by_cancel, & auto-saves dirty state
+	local prev_saves = saved_count
+	menu.cursor = 1
+	press_vk(0x27, 15.00) -- make dirty
+	press_vk(0x1B, 15.10) -- Esc
+	assert_eq(menu:is_open(), false, "Esc closed menu")
+	assert_eq(menu.closed_by_cancel, true, "Esc sets closed_by_cancel")
+	assert_eq(saved_count, prev_saves + 1, "Esc auto-saved dirty config")
+
+	-- Close-edge grace suppression: min 0.15s, held-release wait, 0.50s hard cap, clock rollback, clear/force_close/destroy
+	menu:arm_close_grace(20.00)
+	assert_eq(menu:should_block_controls(20.00, false), true, "grace blocks on exact close frame")
+	assert_eq(menu:should_block_controls(20.10, false), true, "grace blocks within 0.15s min even after release")
+	assert_eq(menu:should_block_controls(20.20, true), true, "grace stays active past min while close key still held")
+	assert_eq(menu:should_block_controls(20.22, false), false, "grace ends once min elapsed and close key released")
+	assert_eq(menu:should_block_controls(20.23, true), false, "grace stays cleared after ending")
+
+	menu:arm_close_grace(30.00)
+	assert_eq(menu:should_block_controls(30.49, true), true, "grace active right before 0.50s cap")
+	assert_eq(menu:should_block_controls(30.50, true), false, "grace hard-caps at 0.50s even if key stuck")
+
+	menu:arm_close_grace(40.00)
+	assert_eq(menu:should_block_controls(39.99, true), false, "backward clock jump clears grace safely")
+
+	menu:open()
+	assert_eq(menu:should_block_controls(50.00, false), true, "open menu always blocks controls")
+	assert_eq(menu.closed_by_cancel, false, "reopen clears closed_by_cancel")
+	menu:arm_close_grace(50.00)
+	menu.dirty = true
+	local saves_before_force = saved_count
+	menu:force_close()
+	assert_eq(menu:is_open(), false, "force_close closes menu")
+	assert_eq(saved_count, saves_before_force, "force_close skips disk save")
+	assert_eq(menu:should_block_controls(50.05, true), false, "force_close clears grace immediately (panic/error safety)")
+
+	menu:arm_close_grace(60.00)
+	menu:destroy()
+	assert_eq(menu:should_block_controls(60.05, true), false, "destroy clears grace immediately (unload safety)")
+end)
+
+print(string.format("test_config_hud_menu PASS (%d assertions passed, %d failed)", passed, failed))
