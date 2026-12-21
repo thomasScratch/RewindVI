@@ -124,6 +124,9 @@ set "RC=3"
 goto after_run
 
 :run_ps
+rem  Reset module path so Windows PowerShell 5.1 launched from pwsh 7 does
+rem  not try loading PowerShell 7 modules (breaks Get-FileHash etc.).
+set "PSModulePath=%ProgramFiles%\WindowsPowerShell\Modules;%SystemRoot%\System32\WindowsPowerShell\v1.0\Modules"
 rem  When called by update.ps1 (REWINDVI_FROM_UPDATER=1), the mods folder is
 rem  passed via REWINDVI_MODS_FOLDER so cmd.exe never parses special chars.
 if not "%REWINDVI_FROM_UPDATER%"=="1" set "REWINDVI_MODS_FOLDER="

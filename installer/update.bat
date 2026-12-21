@@ -92,6 +92,9 @@ set "RC=3"
 goto after_run
 
 :run_ps
+rem  Reset module path so Windows PowerShell 5.1 launched from pwsh 7 does
+rem  not try loading PowerShell 7 modules (breaks Get-FileHash etc.).
+set "PSModulePath=%ProgramFiles%\WindowsPowerShell\Modules;%SystemRoot%\System32\WindowsPowerShell\v1.0\Modules"
 set "REWINDVI_MODS_ARG=%MODS_ARG%"
 "%PS_EXE%" -NoProfile -ExecutionPolicy Bypass -File "%PS_SCRIPT%"%UP_FLAGS%
 set "RC=%ERRORLEVEL%"
