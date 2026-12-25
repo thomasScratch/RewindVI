@@ -419,9 +419,9 @@ function Test-PackageManifest([string]$PkgDir) {
   $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
   $lines = [IO.File]::ReadAllLines($sumsPath, [Text.Encoding]::UTF8)
   $count = 0
-  foreach ($rawLine in $lines) {
-    $line = $rawLine
-    if ($count -eq 0 -and $line.Length -gt 0 -and $line[0] -eq [char]0xFEFF) {
+  for ($lineIdx = 0; $lineIdx -lt $lines.Count; $lineIdx++) {
+    $line = $lines[$lineIdx]
+    if ($lineIdx -eq 0 -and $line.Length -gt 0 -and $line[0] -eq [char]0xFEFF) {
       $line = $line.Substring(1)
     }
     if (-not $line -or -not $line.Trim()) { continue }

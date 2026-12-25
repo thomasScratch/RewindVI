@@ -10,6 +10,7 @@ M.PROBE_KEY = "rewindvi_probe_v1"
 M.STORAGE_LABEL = "scripts\\.data\\RewindVI.json (INI codec)"
 
 local _ini_bridge: any = nil
+local _ini_extras: any = nil
 
 -- Built-in canonical gamepad buttons + Xbox/PS aliases (matches _luauhost_ref.cpp:643-647).
 -- Used whenever keys_mod is not passed, so sanitize_config always validates pad names (Defect #23).
@@ -93,9 +94,11 @@ local DEFAULTS = {
 	pad_dev_hud = { "LB", "LS" },
 	pad_panic = { "RB", "LB", "BACK" },
 
-	-- Rewind presets
+	-- Rewind presets & modes
 	rewind_speeds = { 0.5, 1.0, 2.0, 4.0 },
 	rewind_speed_idx = 2, -- 1.0x
+	rewind_mode = "world", -- "world" (player + surrounding world) | "player" (player + vehicle only)
+	rewind_anim_mode = "kinematic_vel", -- "kinematic_vel" | "frozen"
 
 	-- Slow-Mo (user prompt overrides AGENTS.md: "timescale" default for persistent variable speed)
 	slowmo_backend = "timescale", -- "timescale" | "focus"
@@ -106,13 +109,17 @@ local DEFAULTS = {
 	restore_meter_on_exit = true,
 	focus_apply_timescale = false,
 
-	-- World stream (best-effort <= 16 entities)
+	-- World stream (Format C-v2 supports up to 32 entities)
 	world_stream_enabled = true,
 	world_max_entities = 16,
 	world_scan_radius = 85.0,
 
 	-- Time Stop
+	time_stop_mode = "all", -- "all" (freeze player+veh+world) | "world_only" (free player, freeze surrounding world)
 	time_stop_freeze_world = true,
+
+	-- UI mode (config-only switch; never toggled inside menu)
+	ui_mode = "vicemenu", -- "vicemenu" | "native"
 
 	-- Bookmarks & return velocity (canonical preserve_velocity synced with bookmark_mode)
 	preserve_velocity = true, -- matches user's live "kinetic" in timeVI.json
@@ -121,6 +128,14 @@ local DEFAULTS = {
 	bookmark_in_veh_policy = "teleport_vehicle", -- "teleport_vehicle" | "exit_vehicle"
 	bookmark_distant_m = 120.0,
 	bookmark_timeout_s = 5.0,
+	-- Post-actions executed strictly after a successful bookmark restore
+	bm_post_repair_vehicle = true,
+	bm_post_heal_player = true,
+	bm_post_clear_wanted = false,
+	bm_post_refill_stamina = false,
+	bm_post_refill_focus = false,
+	bm_post_extinguish_fire = false,
+	bm_post_flip_upright = false,
 
 	-- Dev HUD & probe (canonical dev_hud_visible synced with hud_visible)
 	dev_hud_visible = true,
@@ -206,9 +221,15 @@ local function sanitize_vk(v: any, fallback: number, allow_zero: boolean?, keys_
 					n = math.floor(nv)
 				end
 			end
-			-- Reject gamepad virtual-key leak range (0xC3..0xD2 per _luauhost_ref.cpp:666-670)
-			if n >= 0xC3 and n <= 0xD2 then
+			-- Reject non-capturable VKs (mouse 0x01..0x06, Esc 0x1B, Win/Apps 0x5B..0x5D, IME 0xE5, pad leak 0xC3..0xD2)
+			if n <= 0x06 or n == 0x1B or n == 0x5B or n == 0x5C or n == 0x5D or n == 0xE5 or (n >= 0xC3 and n <= 0xD2) then
 				return fallback
+			end
+			if keys_mod ~= nil and type(keys_mod) == "table" and type(keys_mod.is_capturable_vk) == "function" then
+				local ok_c, cap = pcall(keys_mod.is_capturable_vk, n)
+				if ok_c and cap == false then
+					return fallback
+				end
 			end
 			if n >= 1 and n <= 254 then
 				return n
@@ -340,9 +361,23 @@ local function sanitize_config(raw: any, keys_mod: any?): any
 		cfg.key_panic = DEFAULTS.key_panic
 	end
 
-	-- Rewind presets
+	-- Rewind presets & modes
 	cfg.rewind_speeds = sanitize_speeds(raw.rewind_speeds, DEFAULTS.rewind_speeds)
 	cfg.rewind_speed_idx = clamp_int(raw.rewind_speed_idx, 1, #cfg.rewind_speeds, DEFAULTS.rewind_speed_idx)
+	if type(raw.rewind_mode) == "string" then
+		local rm = string.lower(trim(raw.rewind_mode))
+		if rm == "world" or rm == "player" then
+			cfg.rewind_mode = rm
+		end
+	elseif type(raw.world_stream_enabled) == "boolean" then
+		cfg.rewind_mode = if raw.world_stream_enabled then "world" else "player"
+	end
+	if type(raw.rewind_anim_mode) == "string" then
+		local ram = string.lower(trim(raw.rewind_anim_mode))
+		if ram == "kinematic_vel" or ram == "frozen" then
+			cfg.rewind_anim_mode = ram
+		end
+	end
 
 	-- Slow-Mo settings + legacy timescale_factor migration
 	if raw.slowmo_backend == "focus" or raw.slowmo_backend == "timescale" then
@@ -366,16 +401,30 @@ local function sanitize_config(raw: any, keys_mod: any?): any
 		cfg.focus_apply_timescale = raw.focus_apply_timescale
 	end
 
-	-- World stream
+	-- World stream (Format C-v2 max = 32)
 	if type(raw.world_stream_enabled) == "boolean" then
 		cfg.world_stream_enabled = raw.world_stream_enabled
 	end
-	cfg.world_max_entities = clamp_int(raw.world_max_entities, 0, 16, DEFAULTS.world_max_entities)
+	cfg.world_max_entities = clamp_int(raw.world_max_entities, 0, 32, DEFAULTS.world_max_entities)
 	cfg.world_scan_radius = clamp_num(raw.world_scan_radius, 5.0, 500.0, DEFAULTS.world_scan_radius)
 
 	-- Time Stop
+	if raw.time_stop_mode == "all" or raw.time_stop_mode == "world_only" then
+		cfg.time_stop_mode = raw.time_stop_mode
+	end
 	if type(raw.time_stop_freeze_world) == "boolean" then
 		cfg.time_stop_freeze_world = raw.time_stop_freeze_world
+	end
+
+	-- UI mode (config-only: "vicemenu" | "native"; alias "vice" -> "vicemenu")
+	if type(raw.ui_mode) == "string" then
+		local low_ui = string.lower(trim(raw.ui_mode))
+		if low_ui == "vice" then
+			low_ui = "vicemenu"
+		end
+		if low_ui == "vicemenu" or low_ui == "native" then
+			cfg.ui_mode = low_ui
+		end
 	end
 
 	-- Bookmarks & legacy bookmark_mode <-> preserve_velocity migration
@@ -394,6 +443,27 @@ local function sanitize_config(raw: any, keys_mod: any?): any
 	end
 	cfg.bookmark_distant_m = clamp_num(raw.bookmark_distant_m, 10.0, 2000.0, DEFAULTS.bookmark_distant_m)
 	cfg.bookmark_timeout_s = clamp_num(raw.bookmark_timeout_s, 1.0, 30.0, DEFAULTS.bookmark_timeout_s)
+	if type(raw.bm_post_repair_vehicle) == "boolean" then
+		cfg.bm_post_repair_vehicle = raw.bm_post_repair_vehicle
+	end
+	if type(raw.bm_post_heal_player) == "boolean" then
+		cfg.bm_post_heal_player = raw.bm_post_heal_player
+	end
+	if type(raw.bm_post_clear_wanted) == "boolean" then
+		cfg.bm_post_clear_wanted = raw.bm_post_clear_wanted
+	end
+	if type(raw.bm_post_refill_stamina) == "boolean" then
+		cfg.bm_post_refill_stamina = raw.bm_post_refill_stamina
+	end
+	if type(raw.bm_post_refill_focus) == "boolean" then
+		cfg.bm_post_refill_focus = raw.bm_post_refill_focus
+	end
+	if type(raw.bm_post_extinguish_fire) == "boolean" then
+		cfg.bm_post_extinguish_fire = raw.bm_post_extinguish_fire
+	end
+	if type(raw.bm_post_flip_upright) == "boolean" then
+		cfg.bm_post_flip_upright = raw.bm_post_flip_upright
+	end
 
 	-- Dev HUD & legacy hud_visible migration
 	if type(raw.dev_hud_visible) == "boolean" then
@@ -433,7 +503,16 @@ function M.set_ini_bridge(bridge: any?)
 		_ini_bridge = bridge
 	else
 		_ini_bridge = nil
+		_ini_extras = nil
 	end
+end
+
+function M.get_ini_extras(): any
+	return copy_value(_ini_extras)
+end
+
+function M.clear_ini_extras()
+	_ini_extras = nil
 end
 
 function M.get_storage_info(): string
@@ -467,28 +546,32 @@ function M.save(cfg: any, keys_mod: any?): (boolean, string?)
 	local attempted = false
 	local all_ok = true
 	local last_err: string? = nil
+	local bridge_ok = true
 
-	if has_storage() and type(vise.storage.set) == "function" then
-		attempted = true
-		local ok, res = pcall(vise.storage.set, M.CONFIG_KEY, clean)
-		if not ok or res == false then
-			all_ok = false
-			last_err = if not ok then tostring(res) else "storage_set_failed"
-		end
-	end
-
+	-- Write INI bridge FIRST so a failed disk save never leaves vise.storage diverged from RewindVI.ini.
 	if _ini_bridge ~= nil and type(_ini_bridge.save) == "function" then
 		attempted = true
 		local ini_text, exp_err = M.export_ini(clean, keys_mod)
 		if type(ini_text) ~= "string" then
+			bridge_ok = false
 			all_ok = false
 			last_err = exp_err or "ini_export_failed"
 		else
 			local ok, res = pcall(_ini_bridge.save, ini_text, clean)
 			if not ok or res == false then
+				bridge_ok = false
 				all_ok = false
 				last_err = if not ok then tostring(res) else "ini_bridge_failed"
 			end
+		end
+	end
+
+	if bridge_ok and has_storage() and type(vise.storage.set) == "function" then
+		attempted = true
+		local ok, res = pcall(vise.storage.set, M.CONFIG_KEY, clean)
+		if not ok or res == false then
+			all_ok = false
+			last_err = if not ok then tostring(res) else "storage_set_failed"
 		end
 	end
 
@@ -498,7 +581,7 @@ function M.save(cfg: any, keys_mod: any?): (boolean, string?)
 	return attempted and all_ok, last_err
 end
 
-function M.export_ini(cfg: any, keys_mod: any?): (string?, string?)
+function M.export_ini(cfg: any, keys_mod: any?, extras: any?): (string?, string?)
 	local ini_mod = try_require("rewindvi_ini")
 	if ini_mod == nil then
 		return nil, "rewindvi_ini unavailable"
@@ -509,7 +592,8 @@ function M.export_ini(cfg: any, keys_mod: any?): (string?, string?)
 	if type(fn) ~= "function" then
 		return nil, "rewindvi_ini serializer missing"
 	end
-	local ok, res = pcall(fn, clean, km)
+	local use_extras = if extras ~= nil then extras else _ini_extras
+	local ok, res = pcall(fn, clean, km, use_extras)
 	if not ok or type(res) ~= "string" then
 		return nil, tostring(res)
 	end
@@ -526,12 +610,15 @@ function M.apply_ini_text(text: string, cfg: any?, keys_mod: any?): (any?, { str
 	if type(ini_mod.apply_to_config) ~= "function" then
 		return nil, { "rewindvi_ini.apply_to_config missing" }
 	end
-	local ok, out, warnings = pcall(ini_mod.apply_to_config, text, base, km)
+	local ok, out, warnings, extras = pcall(ini_mod.apply_to_config, text, base, km)
 	if not ok then
 		return nil, { tostring(out) }
 	end
 	if type(out) ~= "table" then
 		return nil, if type(warnings) == "table" and #warnings > 0 then warnings else { "rewindvi_ini.apply_to_config returned non-table" }
+	end
+	if type(extras) == "table" then
+		_ini_extras = copy_value(extras)
 	end
 	return sanitize_config(out, km), warnings
 end

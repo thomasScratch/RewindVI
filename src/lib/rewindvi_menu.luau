@@ -113,17 +113,30 @@ end
 
 local function build_rows(): { any }
 	return {
-		-- Main settings (10 rows)
+		-- Main settings (11 rows)
 		{ kind = "bool", key = "dev_hud_visible", alias = "hud_visible", label = "Dev HUD", on_txt = "ON", off_txt = "OFF" },
 		{ kind = "speed", key = "slowmo_speed", alias = "timescale_factor", label = "Slow-Mo Speed" },
 		{ kind = "enum", key = "slowmo_backend", label = "Slow-Mo Backend", options = { "timescale", "focus" } },
 		{ kind = "bool", key = "slowmo_keep_on_action", label = "Keep Slow-Mo On Action", on_txt = "ON", off_txt = "OFF" },
 		{ kind = "bool_vel", key = "preserve_velocity", label = "Return Velocity", on_txt = "KEEP", off_txt = "ZERO" },
-		{ kind = "rw_speed", key = "rewind_speed_idx", label = "Rewind Speed" },
+		{ kind = "rw_speed", key = "rewind_speed_idx", label = "Rewind Speed [In Dev]" },
+		{ kind = "enum", key = "rewind_mode", label = "Rewind Mode [In Dev]", options = { "world", "player" } },
+		{ kind = "enum", key = "rewind_anim_mode", label = "Rewind Anim Mode [In Dev]", options = { "kinematic_vel", "frozen" } },
 		{ kind = "bool", key = "world_stream_enabled", label = "World Stream", on_txt = "ON", off_txt = "OFF" },
 		{ kind = "bool", key = "time_stop_freeze_world", label = "Freeze World On Stop", on_txt = "ON", off_txt = "OFF" },
+		{ kind = "enum", key = "time_stop_mode", label = "Time Stop Mode", options = { "all", "world_only" } },
 		{ kind = "int", key = "bookmark_slot", label = "Bookmark Slot", min = 0, max = 9 },
 		{ kind = "enum", key = "bookmark_in_veh_policy", label = "Bookmark Veh Policy", options = { "teleport_vehicle", "exit_vehicle" } },
+
+		-- After Bookmark Restore (7 rows)
+		{ kind = "header", label = "--- After Bookmark Restore ---" },
+		{ kind = "bool", key = "bm_post_repair_vehicle", label = "Repair Vehicle Fully", on_txt = "ON", off_txt = "OFF" },
+		{ kind = "bool", key = "bm_post_heal_player", label = "Restore Player Health", on_txt = "ON", off_txt = "OFF" },
+		{ kind = "bool", key = "bm_post_clear_wanted", label = "Clear Wanted Level", on_txt = "ON", off_txt = "OFF" },
+		{ kind = "bool", key = "bm_post_refill_stamina", label = "Refill Stamina", on_txt = "ON", off_txt = "OFF" },
+		{ kind = "bool", key = "bm_post_refill_focus", label = "Refill Focus", on_txt = "ON", off_txt = "OFF" },
+		{ kind = "bool", key = "bm_post_extinguish_fire", label = "Extinguish Fire", on_txt = "ON", off_txt = "OFF" },
+		{ kind = "bool", key = "bm_post_flip_upright", label = "Flip Vehicle Upright", on_txt = "ON", off_txt = "OFF" },
 
 		-- Keybinds (14 rows)
 		{ kind = "header", label = "--- Keybinds ---" },
@@ -132,9 +145,9 @@ local function build_rows(): { any }
 		{ kind = "kb", action = "slowmo", field = "key_slowmo", label = "KB Slow-Mo" },
 		{ kind = "kb", action = "slowmo_down", field = "key_slowmo_down", label = "KB Slow-Mo -" },
 		{ kind = "kb", action = "slowmo_up", field = "key_slowmo_up", label = "KB Slow-Mo +" },
-		{ kind = "kb", action = "rewind", field = "key_rewind", label = "KB Rewind" },
-		{ kind = "kb", action = "rewind_down", field = "key_speed_down", label = "KB Rewind -" },
-		{ kind = "kb", action = "rewind_up", field = "key_speed_up", label = "KB Rewind +" },
+		{ kind = "kb", action = "rewind", field = "key_rewind", label = "KB Rewind [In Dev]" },
+		{ kind = "kb", action = "rewind_down", field = "key_speed_down", label = "KB Rewind - [In Dev]" },
+		{ kind = "kb", action = "rewind_up", field = "key_speed_up", label = "KB Rewind + [In Dev]" },
 		{ kind = "kb", action = "bm_save", field = "key_bm_save", label = "KB BM Save" },
 		{ kind = "kb", action = "bm_restore", field = "key_bm_restore", label = "KB BM Restore" },
 		{ kind = "kb", action = "vel_toggle", field = "key_vel_toggle", label = "KB Vel Toggle" },
@@ -149,9 +162,9 @@ local function build_rows(): { any }
 		{ kind = "pad", action = "slowmo", field = "pad_slowmo", label = "Pad Slow-Mo" },
 		{ kind = "pad", action = "slowmo_down", field = "pad_slowmo_down", label = "Pad Slow-Mo -" },
 		{ kind = "pad", action = "slowmo_up", field = "pad_slowmo_up", label = "Pad Slow-Mo +" },
-		{ kind = "pad", action = "rewind", field = "pad_rewind", label = "Pad Rewind" },
-		{ kind = "pad", action = "rewind_down", field = "pad_speed_down", label = "Pad Rewind -" },
-		{ kind = "pad", action = "rewind_up", field = "pad_speed_up", label = "Pad Rewind +" },
+		{ kind = "pad", action = "rewind", field = "pad_rewind", label = "Pad Rewind [In Dev]" },
+		{ kind = "pad", action = "rewind_down", field = "pad_speed_down", label = "Pad Rewind - [In Dev]" },
+		{ kind = "pad", action = "rewind_up", field = "pad_speed_up", label = "Pad Rewind + [In Dev]" },
 		{ kind = "pad", action = "bm_save", field = "pad_bm_save", label = "Pad BM Save" },
 		{ kind = "pad", action = "bm_restore", field = "pad_bm_restore", label = "Pad BM Restore" },
 		{ kind = "pad", action = "vel_toggle", field = "pad_vel_toggle", label = "Pad Vel Toggle" },
@@ -625,6 +638,7 @@ function M:_start_capture(row: any, t_now: number)
 			action = row.action,
 			field = row.field,
 			label = row.label,
+			start_s = t_now,
 			deadline_s = t_now + CAPTURE_TIMEOUT_S,
 			waiting_release = true,
 			skip_frames = 1,
@@ -637,6 +651,7 @@ function M:_start_capture(row: any, t_now: number)
 			action = row.action,
 			field = row.field,
 			label = row.label,
+			start_s = t_now,
 			deadline_s = t_now + CAPTURE_TIMEOUT_S,
 			waiting_release = true,
 			skip_frames = 1,
@@ -714,6 +729,12 @@ function M:_activate_row(row: any, t_now: number)
 			end
 			if ok_load then
 				if loaded ~= nil and loaded ~= self.cfg then
+					if self.config ~= nil and type(self.config.sanitize) == "function" then
+						local ok_san, clean = pcall(self.config.sanitize, loaded, self:_get_keys())
+						if ok_san and type(clean) == "table" then
+							loaded = clean
+						end
+					end
 					replace_table_contents(self.cfg, loaded)
 				end
 				self.dirty = false
@@ -739,11 +760,17 @@ function M:_activate_row(row: any, t_now: number)
 					end
 				end
 				if defaults ~= nil and defaults ~= self.cfg then
+					if self.config ~= nil and type(self.config.sanitize) == "function" then
+						local ok_san, clean = pcall(self.config.sanitize, defaults, self:_get_keys())
+						if ok_san and type(clean) == "table" then
+							defaults = clean
+						end
+					end
 					replace_table_contents(self.cfg, defaults)
 				end
 				self:_refresh_conflicts()
-				local saved = self:_save_now()
 				self:_emit_change("__reset__", self.cfg)
+				local saved = self:_save_now()
 				self:set_status(saved and "Defaults restored" or "Defaults restored (save FAILED!)", not saved)
 			else
 				self.reset_confirm_until_s = t_now + RESET_CONFIRM_S
@@ -758,7 +785,7 @@ function M:_tick_capture(t_now: number, inp: any, pad_on: boolean, esc_edge: boo
 	if cap == nil then
 		return
 	end
-	if t_now >= cap.deadline_s then
+	if t_now >= cap.deadline_s or (type(cap.start_s) == "number" and t_now < cap.start_s) then
 		self.capture = nil
 		self:set_status("Capture timed out", true)
 		return

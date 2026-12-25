@@ -312,8 +312,21 @@ end)
 
 -- 5. Menu control blocking: DISABLE_ALL(0 & 2) + ENABLE(0, look/move ONLY), zero overlap, fallback path
 with_mock(function(m)
-	-- Verify zero poisoned aliases & exact verified hex hashes (+ world/streaming/switch hashes non-nil)
+	-- Verify exact DB-checked hashes + promoted rewind/timestop hashes + faulting-hash registry
 	assert_eq(H.GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD, "0x9CE61954D5D63565", "GET_GROUND_Z hash intact")
+	assert_true(Natives.FAULTING_HASHES[H.GET_CLOSEST_VEHICLE] ~= nil, "GET_CLOSEST_VEHICLE marked faulting")
+	assert_true(Natives.FAULTING_HASHES[H.GET_RANDOM_VEHICLE_IN_SPHERE] ~= nil, "GET_RANDOM_VEHICLE_IN_SPHERE marked faulting")
+	assert_true(Natives.FAULTING_HASHES[H.GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD] ~= nil, "GET_GROUND_Z marked faulting")
+	assert_eq(H.TASK_LEAVE_ANY_VEHICLE, "0xC090DDB8AFB2AB20", "TASK_LEAVE_ANY_VEHICLE promoted")
+	assert_eq(H.VI_GET_PLAYER_CHARACTER_HASH, "0x6BB683FC651CCE47", "VI_GET_PLAYER_CHARACTER_HASH promoted")
+	assert_eq(H.SET_VEHICLE_STEER_BIAS, "0x1611B03C7B2551EE", "SET_VEHICLE_STEER_BIAS promoted")
+	assert_eq(H.SET_ENTITY_ALPHA, "0xE2618458F20896D4", "SET_ENTITY_ALPHA promoted")
+	assert_eq(H.RESET_ENTITY_ALPHA, "0xB88626548BB4610B", "RESET_ENTITY_ALPHA promoted")
+	assert_eq(H.SET_PED_MOVE_RATE_OVERRIDE, "0x5AF5C62EF7A407F0", "SET_PED_MOVE_RATE_OVERRIDE promoted")
+	assert_eq(H.CLEAR_PED_MOVE_RATE_OVERRIDE, "0xA61F8F084BE6748A", "CLEAR_PED_MOVE_RATE_OVERRIDE promoted")
+	assert_eq(Natives.cal.rewind_wheel_spin_ok, true, "cal.rewind_wheel_spin_ok default true")
+	assert_eq(Natives.cal.eng_hp_is_int, nil, "cal.eng_hp_is_int default nil")
+	assert_eq(Natives.cal.petrol_hp_is_int, nil, "cal.petrol_hp_is_int default nil")
 	assert_eq(H.REQUEST_COLLISION_AT_COORD, "0x9D5FCC36F5C8DF0E", "REQUEST_COLLISION hash intact")
 	assert_eq(H.NEW_LOAD_SCENE_START_SPHERE, "0x40D0E830AEC0755A", "NEW_LOAD_SCENE_START_SPHERE hash intact")
 	assert_eq(H.NEW_LOAD_SCENE_STOP, "0x63C1863CA574FEE6", "NEW_LOAD_SCENE_STOP hash intact")
@@ -347,22 +360,31 @@ with_mock(function(m)
 	assert_eq(allowed_set[0x5B9FD4E2], nil, "INPUT_VEH_ACCELERATE NOT allowed")
 	assert_eq(allowed_set[0x6E1F639B], nil, "INPUT_VEH_BRAKE NOT allowed")
 
+	local blocked_set: { [number]: boolean } = {}
 	for i = 1, #Natives.MENU_FALLBACK_BLOCKED_CONTROLS do
 		local h = Natives.MENU_FALLBACK_BLOCKED_CONTROLS[i]
 		assert_eq(allowed_set[h], nil, string.format("fallback blocked 0x%08X does not overlap allowed", h))
+		assert_eq(blocked_set[h], nil, string.format("no duplicate fallback blocked hash 0x%08X", h))
+		blocked_set[h] = true
 	end
+	assert_eq(#Natives.MENU_FALLBACK_BLOCKED_CONTROLS, 84, "84 fallback blocked controls")
+	assert_eq(Natives.MENU_FALLBACK_RELATED_COUNT, 52, "52 related-safe phone/dpad/frontend entries")
+	assert_eq(blocked_set[0x4CF871D0], true, "INPUT_PHONE blocked")
+	assert_eq(blocked_set[0x68F04D71], true, "INPUT_PHONE_UP blocked")
+	assert_eq(blocked_set[0x911CB09E], true, "INPUT_GAME_MENU_UP blocked")
+	assert_eq(blocked_set[0x0DC15ADD], true, "INPUT_SCRIPT_PAD_UP blocked")
+	assert_eq(blocked_set[0x6319DB71], true, "INPUT_FRONTEND_UP blocked")
 
-	-- Normal path: DISABLE_ALL on groups 0 & 2, ENABLE on group 0 for all 12 look+move controls
+	-- Normal path: DISABLE_ALL on groups 0 & 2 + critical phone/dpad explicit disables on 0 & 2 + ENABLE 12 look+move on 0
 	m.reset_calls()
 	assert_eq(Natives.block_game_controls_except_look_move(), true, "normal control block ok")
 	assert_eq(m.count(H.DISABLE_ALL_CONTROL_ACTIONS), 2, "DISABLE_ALL called for groups 0 and 2")
 	assert_eq(m.calls[1].hash, H.DISABLE_ALL_CONTROL_ACTIONS, "first call DISABLE_ALL")
 	assert_eq(m.calls[1].args[1], 0, "first DISABLE_ALL group 0 (PLAYER)")
-	assert_eq(m.calls[2].hash, H.DISABLE_ALL_CONTROL_ACTIONS, "second call DISABLE_ALL")
-	assert_eq(m.calls[2].args[1], 2, "second DISABLE_ALL group 2 (FRONTEND)")
-	assert_eq(m.count(H.DISABLE_CONTROL_ACTION), 0, "no fallback DISABLE_CONTROL when DISABLE_ALL succeeds")
+	assert_eq(m.count(H.DISABLE_CONTROL_ACTION), #Natives.MENU_CRITICAL_PHONE_DPAD * 2, "critical phone/dpad disabled explicitly on groups 0 and 2 even when DISABLE_ALL succeeds")
 	assert_eq(m.count(H.ENABLE_CONTROL_ACTION), #Natives.MENU_ALLOWED_CONTROLS, "ENABLE called for all 12 allowed controls")
-	for i = 3, #m.calls do
+	local en_start = #m.calls - #Natives.MENU_ALLOWED_CONTROLS + 1
+	for i = en_start, #m.calls do
 		assert_eq(m.calls[i].hash, H.ENABLE_CONTROL_ACTION, "re-enable call hash")
 		assert_eq(m.calls[i].sig, "i32,u32,b->", "ENABLE sig exact")
 		assert_eq(m.calls[i].args[1], 0, "ENABLE group 0 (PLAYER)")
@@ -382,6 +404,20 @@ with_mock(function(m)
 	assert_eq(Natives.block_game_controls_except_look_move(), true, "fallback control block ok")
 	assert_eq(m.count(H.DISABLE_CONTROL_ACTION), #Natives.MENU_FALLBACK_BLOCKED_CONTROLS + #Natives.MENU_FALLBACK_FRONTEND_BLOCKED, "fallback disables all gameplay + frontend hashes")
 	assert_eq(m.count(H.ENABLE_CONTROL_ACTION), #Natives.MENU_ALLOWED_CONTROLS, "fallback still enables all 12 look+move controls")
+	-- Verify phone/dpad use disable_related=true while VEH_ACCELERATE uses disable_related=false
+	local saw_phone_rel = false
+	local saw_accel_norel = false
+	for i = 1, #m.calls do
+		if m.calls[i].hash == H.DISABLE_CONTROL_ACTION then
+			if m.calls[i].args[1] == 0 and m.calls[i].args[2] == 0x4CF871D0 and m.calls[i].args[3] == true then
+				saw_phone_rel = true
+			elseif m.calls[i].args[1] == 0 and m.calls[i].args[2] == 0x5B9FD4E2 and m.calls[i].args[3] == false then
+				saw_accel_norel = true
+			end
+		end
+	end
+	assert_eq(saw_phone_rel, true, "INPUT_PHONE uses disable_related=true")
+	assert_eq(saw_accel_norel, true, "INPUT_VEH_ACCELERATE uses disable_related=false")
 	nat_env.vise.native.call = orig_call
 
 	-- Thin wrappers reject negative/non-int control hashes cleanly
@@ -391,6 +427,190 @@ with_mock(function(m)
 	assert_eq(Natives.disable_all_controls(0), true, "disable_all_controls wrapper ok")
 	assert_eq(Natives.disable_control_action(0, 0x07CE1E61, false), true, "disable_control_action wrapper ok")
 	assert_eq(Natives.enable_control_action(0, 0xA987235F, true), true, "enable_control_action wrapper ok")
+end)
+
+-- 6. Bookmark restore post-action helpers & verified Xbox 1.0.2.1 hashes
+with_mock(function(m)
+	local ped = make_handle(21)
+	local veh = make_handle(22)
+	m.valid[ped] = true
+	m.valid[veh] = true
+
+	-- Verify exact DB-checked hashes (and confirm STOP_ENTITY_FIRE collision alias is NOT present)
+	assert_eq(H.SET_VEHICLE_FIXED, "0x562E51A9867EED7D", "SET_VEHICLE_FIXED exact")
+	assert_eq(H.SET_VEHICLE_DIRT_LEVEL, "0x116EA2F58A73CB9F", "SET_VEHICLE_DIRT_LEVEL exact")
+	assert_eq(H.SET_VEHICLE_TYRE_FIXED, "0xE96DF8FD94B93678", "SET_VEHICLE_TYRE_FIXED exact")
+	assert_eq(H.GET_PED_MAX_HEALTH, "0x17CDB10CB8FF5BE9", "GET_PED_MAX_HEALTH exact")
+	assert_eq(H.GET_ENTITY_MAX_HEALTH, "0x92E8F3C3EA28A89F", "GET_ENTITY_MAX_HEALTH exact")
+	assert_eq(H.SET_ENTITY_HEALTH, "0x742054EA53D89812", "SET_ENTITY_HEALTH exact")
+	assert_eq(H.CLEAR_PLAYER_WANTED_LEVEL, "0x6D738559B1B46693", "CLEAR_PLAYER_WANTED_LEVEL exact")
+	assert_eq(H.GET_PLAYER_WANTED_LEVEL, "0xF6740262543ACD06", "GET_PLAYER_WANTED_LEVEL exact")
+	assert_eq(H.VI_RAISE_PLAYER_WANTED_LEVEL, "0x88C97E5E37D82C5F", "VI_RAISE_PLAYER_WANTED_LEVEL exact")
+	assert_eq(H.RESTORE_PED_STAMINA, "0x76405DE098A97F2F", "RESTORE_PED_STAMINA exact")
+	assert_eq(H.STOP_FIRE_IN_RANGE, "0x42BDE8F724C70DB8", "STOP_FIRE_IN_RANGE exact")
+	assert_eq(H.STOP_ENTITY_FIRE, nil, "aliased STOP_ENTITY_FIRE omitted")
+	assert_eq(H.SET_VEHICLE_ON_GROUND_PROPERLY, "0xFE1F80AD8D9CCCDA", "SET_VEHICLE_ON_GROUND_PROPERLY exact")
+	assert_eq(H.GET_ENTITY_UPRIGHT_VALUE, "0xAE9F3C41A9C67419", "GET_ENTITY_UPRIGHT_VALUE exact")
+
+	local nat_env = getfenv(Natives.valid_entity)
+	local orig_call = nat_env.vise.native.call
+	local veh_eng = 300.0
+	local veh_body = 400.0
+	local veh_any_burst = true
+	local wanted_stars = 3
+	local ped_max_hp = 200
+	local ground_ok = false
+	local upright = -0.8
+	nat_env.vise.native.call = function(hash: string, sig: string, ...: any): any
+		local args = { ... }
+		if hash == H.GET_VEHICLE_ENGINE_HEALTH then table.insert(m.calls, { hash = hash, sig = sig, args = args }); return veh_eng
+		elseif hash == H.GET_VEHICLE_BODY_HEALTH then table.insert(m.calls, { hash = hash, sig = sig, args = args }); return veh_body
+		elseif hash == H.IS_VEHICLE_ANY_TYRE_BURST then table.insert(m.calls, { hash = hash, sig = sig, args = args }); return veh_any_burst
+		elseif hash == H.GET_PED_MAX_HEALTH then table.insert(m.calls, { hash = hash, sig = sig, args = args }); return ped_max_hp
+		elseif hash == H.GET_ENTITY_MAX_HEALTH then table.insert(m.calls, { hash = hash, sig = sig, args = args }); return 250
+		elseif hash == H.GET_PLAYER_WANTED_LEVEL then table.insert(m.calls, { hash = hash, sig = sig, args = args }); return wanted_stars
+		elseif hash == H.GET_ENTITY_COORDS then table.insert(m.calls, { hash = hash, sig = sig, args = args }); return 10.0, 20.0, 30.0
+		elseif hash == H.SET_VEHICLE_ON_GROUND_PROPERLY then table.insert(m.calls, { hash = hash, sig = sig, args = args }); return ground_ok
+		elseif hash == H.GET_ENTITY_UPRIGHT_VALUE then table.insert(m.calls, { hash = hash, sig = sig, args = args }); return upright
+		elseif hash == H.GET_ENTITY_ROTATION then table.insert(m.calls, { hash = hash, sig = sig, args = args }); return 180.0, 5.0, 90.0
+		end
+		return orig_call(hash, sig, ...)
+	end
+
+	m.reset_calls()
+	assert_eq(Natives.repair_vehicle_full(veh), true, "repair_vehicle_full ok")
+	assert_eq(m.count(H.SET_VEHICLE_FIXED), 1, "calls SET_VEHICLE_FIXED")
+	assert_eq(m.count(H.SET_VEHICLE_ENGINE_HEALTH), 1, "restores engine health < 1000")
+	assert_eq(m.count(H.SET_VEHICLE_BODY_HEALTH), 1, "restores body health < 1000")
+	assert_eq(m.count(H.SET_VEHICLE_DIRT_LEVEL), 1, "cleans dirt level")
+	assert_eq(m.count(H.SET_VEHICLE_TYRE_FIXED), 8, "fixes all 8 tyres when burst")
+
+	m.reset_calls()
+	assert_eq(Natives.heal_player(ped), true, "heal_player ok")
+	assert_eq(m.last_call(H.SET_ENTITY_HEALTH).args[2], 200, "heals to GET_PED_MAX_HEALTH")
+
+	ped_max_hp = 0
+	m.reset_calls()
+	assert_eq(Natives.heal_player(ped), true, "heal_player falls back to GET_ENTITY_MAX_HEALTH")
+	assert_eq(m.last_call(H.SET_ENTITY_HEALTH).args[2], 250, "heals to fallback max health 250")
+
+	m.reset_calls()
+	assert_eq(Natives.clear_wanted(ped), true, "clear_wanted ok")
+	assert_eq(m.count(H.CLEAR_PLAYER_WANTED_LEVEL), 1, "calls CLEAR_PLAYER_WANTED_LEVEL")
+	assert_eq(m.count(H.VI_RAISE_PLAYER_WANTED_LEVEL), 1, "fallback zeroes wanted when still > 0")
+
+	m.reset_calls()
+	assert_eq(Natives.refill_stamina(ped), true, "refill_stamina ok")
+	assert_eq(m.last_call(H.RESTORE_PED_STAMINA).args[2], 1.0, "restores stamina fraction 1.0")
+
+	Natives.cal.focus_slot = 0
+	Natives.cal.focus_m_max = 100.0
+	Natives.cal.focus_pin_mode = "meter"
+	m.reset_calls()
+	assert_eq(Natives.refill_focus(ped), true, "refill_focus ok")
+	assert_eq(m.last_call(H.SET_SPECIAL_ABILITY_METER).args[3], 100.0, "refills focus meter to m_max")
+
+	m.reset_calls()
+	assert_eq(Natives.extinguish_fire_around(veh, 10.0), true, "extinguish_fire_around ok")
+	assert_eq(m.count(H.STOP_FIRE_IN_RANGE), 1, "calls STOP_FIRE_IN_RANGE")
+	assert_near(m.last_call(H.STOP_FIRE_IN_RANGE).args[4], 10.0, 1e-6, "uses requested radius")
+
+	m.reset_calls()
+	assert_eq(Natives.flip_vehicle_upright(veh), true, "flip_vehicle_upright fallback ok")
+	assert_eq(m.count(H.SET_VEHICLE_ON_GROUND_PROPERLY), 1, "calls SET_VEHICLE_ON_GROUND_PROPERLY")
+	assert_eq(m.count(H.SET_ENTITY_ROTATION), 1, "fallback levels upside-down vehicle")
+	assert_near(m.last_call(H.SET_ENTITY_ROTATION).args[4], 90.0, 1e-6, "preserves yaw rz=90")
+
+	-- Invalid handle guards return false with zero native writes
+	m.reset_calls()
+	assert_eq(Natives.repair_vehicle_full(make_handle(999)), false, "repair invalid false")
+	assert_eq(Natives.heal_player(make_handle(999)), false, "heal invalid false")
+	assert_eq(Natives.clear_wanted(make_handle(999)), false, "clear_wanted invalid false")
+	assert_eq(Natives.refill_stamina(make_handle(999)), false, "refill_stamina invalid false")
+	assert_eq(Natives.refill_focus(make_handle(999)), false, "refill_focus invalid false")
+	assert_eq(Natives.extinguish_fire_around(make_handle(999)), false, "extinguish invalid false")
+	assert_eq(Natives.flip_vehicle_upright(make_handle(999)), false, "flip invalid false")
+
+	nat_env.vise.native.call = orig_call
+end)
+
+-- 7. Faulting-hash unconditional block + per-hash circuit breaker + native_fail_count
+with_mock(function(m)
+	Natives.reset_native_faults()
+	assert_eq(Natives.get_native_fail_count(), 0, "fail count starts 0")
+	m.reset_calls()
+
+	-- Live-faulting hashes MUST NEVER invoke vise.native.call!
+	local ok_gz, err_gz = Natives.safe_call(H.GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD, "v3,sbuf,sbuf->b", 0, 0, 10, Natives.bufs.ground_z, Natives.bufs.ground_n)
+	assert_eq(ok_gz, false, "faulting GET_GROUND_Z blocked")
+	assert_eq(err_gz, "faulting_hash_blocked", "explicit faulting_hash_blocked error")
+	local ok_cv = Natives.safe_call(H.GET_CLOSEST_VEHICLE, "v3,f32,u32,i32->h", 0, 0, 0, 10.0, 0, 0)
+	assert_eq(ok_cv, false, "faulting GET_CLOSEST_VEHICLE blocked")
+	local ok_rv = Natives.safe_call(H.GET_RANDOM_VEHICLE_IN_SPHERE, "v3,f32,u64,i32->h", 0, 0, 0, 10.0, 0, 0)
+	assert_eq(ok_rv, false, "faulting GET_RANDOM_VEHICLE_IN_SPHERE blocked")
+	assert_eq(#m.calls, 0, "zero underlying native calls issued for faulting hashes")
+	assert_eq(Natives.get_native_fail_count(), 3, "counted 1 blocked event per distinct faulting hash")
+	-- Repeat hit does not spam fail count
+	Natives.safe_call(H.GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD, "v3,sbuf,sbuf->b", 0, 0, 10, Natives.bufs.ground_z, Natives.bufs.ground_n)
+	assert_eq(Natives.get_native_fail_count(), 3, "repeat faulting hit does not inflate count")
+	assert_eq(Natives.is_hash_blocked(H.GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD), true, "is_hash_blocked true")
+
+	-- Dynamic circuit breaker opens after 3 CONSECUTIVE faults; success resets the streak.
+	local nat_env = getfenv(Natives.valid_entity)
+	local orig_call = nat_env.vise.native.call
+	local thrown_calls = 0
+	local flaky_calls = 0
+	local flaky_fail = true
+	nat_env.vise.native.call = function(hash: string, sig: string, ...: any): any
+		if hash == "0xDEADBEEF00000001" then
+			thrown_calls += 1
+			error("boom")
+		elseif hash == "0xDEADBEEF00000002" then
+			flaky_calls += 1
+			if flaky_fail then
+				error("transient")
+			end
+			return 42
+		end
+		return orig_call(hash, sig, ...)
+	end
+	-- 2 faults -> 1 success -> 2 faults MUST stay enabled!
+	flaky_fail = true
+	assert_eq(Natives.safe_call("0xDEADBEEF00000002", "->"), false, "flaky fault 1")
+	assert_eq(Natives.safe_call("0xDEADBEEF00000002", "->"), false, "flaky fault 2")
+	assert_eq(Natives.is_hash_blocked("0xDEADBEEF00000002"), false, "2 faults do not trip breaker")
+	flaky_fail = false
+	local ok_fl, val_fl = Natives.safe_call("0xDEADBEEF00000002", "->")
+	assert_eq(ok_fl, true, "flaky recovery succeeds")
+	assert_eq(val_fl, 42, "flaky recovery returns value")
+	assert_eq(Natives.get_hash_fail_counts()["0xDEADBEEF00000002"], 0, "success resets consecutive streak")
+	flaky_fail = true
+	assert_eq(Natives.safe_call("0xDEADBEEF00000002", "->"), false, "flaky fault 3 after reset")
+	assert_eq(Natives.safe_call("0xDEADBEEF00000002", "->"), false, "flaky fault 4 after reset")
+	assert_eq(Natives.is_hash_blocked("0xDEADBEEF00000002"), false, "2 faults -> 1 success -> 2 faults stays enabled")
+	assert_eq(flaky_calls, 5, "all 5 flaky calls executed")
+
+	-- 3 consecutive faults DO trip the circuit breaker.
+	for _ = 1, 5 do
+		Natives.safe_call("0xDEADBEEF00000001", "->")
+	end
+	assert_eq(thrown_calls, 3, "circuit-breaker stopped calling after 3 consecutive faults")
+	assert_eq(Natives.is_hash_blocked("0xDEADBEEF00000001"), true, "circuit-breaker marked hash blocked")
+	assert_eq(Natives.get_native_fail_count(), 10, "native_fail_count tracks 3 static + 4 flaky + 3 consecutive faults")
+
+	-- Optional calibration booleans eng_hp_is_int / petrol_hp_is_int / rewind_wheel_spin_ok
+	local app, rej = Natives.apply_calibration({ rewind_wheel_spin_ok = false, eng_hp_is_int = true, petrol_hp_is_int = false })
+	assert_eq(app, 3, "new rewind calibration fields applied")
+	assert_eq(rej, 0, "zero rejected")
+	assert_eq(Natives.cal.rewind_wheel_spin_ok, false, "rewind_wheel_spin_ok updated")
+	assert_eq(Natives.cal.eng_hp_is_int, true, "eng_hp_is_int updated")
+	assert_eq(Natives.cal.petrol_hp_is_int, false, "petrol_hp_is_int updated")
+	_, rej = Natives.apply_calibration({ rewind_wheel_spin_ok = "bad", eng_hp_is_int = 1, petrol_hp_is_int = 0 })
+	assert_eq(rej, 3, "invalid rewind calibration types rejected")
+
+	nat_env.vise.native.call = orig_call
+	Natives.reset_native_faults()
+	assert_eq(Natives.get_native_fail_count(), 0, "reset_native_faults clears counter")
 end)
 
 print(string.format("test_natives PASS (%d assertions passed, %d failed)", passed, failed))

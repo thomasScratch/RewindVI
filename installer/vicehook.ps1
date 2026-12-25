@@ -23,6 +23,10 @@ param(
   [ValidateSet('ViceHook', 'RunInstall', 'RunUninstall', 'VerifyPayload', 'Install', 'Uninstall', 'ResolveMods')]
   [string]$Action = 'ViceHook',
   [string]$ModsFolder,
+  [string]$UiMode = '',
+  [switch]$ConfirmUninstall,
+  [switch]$RemoveDeps,
+  [switch]$KeepDeps,
   [switch]$Yes,
   [switch]$DryRun,
   [switch]$Detailed
@@ -42,7 +46,12 @@ if ([Enum]::GetNames([Net.SecurityProtocolType]) -contains 'Tls13') {
 
 $ViceHookRepo = '0x000NULL/vicehook'
 $BundleUrl = "https://github.com/$ViceHookRepo/releases/latest/download/vicehook-bundle.json"
-$RequiredViceHookNames = @('ViceHook.dll', 'ViceLuau.asi')
+$RequiredViceHookBaseNames = @('ViceHook.dll', 'ViceLuau.asi')
+$ViceMenuAsiName = 'ViceMenu.asi'
+$RewindViAsiName = 'RewindVI_INI.asi'
+$SharedDepNames = @('ViceHook.dll', 'ViceLuau.asi', 'ViceMenu.asi')
+$OtherModExtensions = @('.asi', '.dll', '.luau', '.lua')
+$script:ManualGuidePrinted = $false
 $UserAgent = 'RewindVI-installer'
 $MaxJsonBytes = 1048576
 $MaxViceHookZipBytes = 262144000
@@ -388,6 +397,17 @@ function Trim-TrailingSlashSafe([string]$Path) {
   return $p
 }
 
+function Normalize-FullPath([string]$Path) {
+  if (-not $Path) { return '' }
+  $clean = $Path.Trim().Trim('"')
+  if (-not $clean) { return '' }
+  try {
+    return (Trim-TrailingSlashSafe ([IO.Path]::GetFullPath($clean)))
+  } catch {
+    return (Trim-TrailingSlashSafe $clean)
+  }
+}
+
 function Resolve-ModsFolderCandidate([string]$Given) {
   if (-not $Given) { return $null }
   $p = Trim-TrailingSlashSafe ($Given.Trim().Trim('"'))
@@ -417,24 +437,262 @@ function Resolve-ModsFolderCandidate([string]$Given) {
   return $null
 }
 
-function Get-DetectedModsCandidates {
-  $raw = @()
-  if ($env:LARP_MODS_DIR) { $raw += $env:LARP_MODS_DIR }
-  if ($env:LOCALAPPDATA) {
-    $raw += (Join-Path $env:LOCALAPPDATA 'VODKA\mods')
-    $raw += (Join-Path $env:LOCALAPPDATA 'larp\mods')
-    $raw += (Join-Path $env:LOCALAPPDATA 'victory\mods')
+function Get-LauncherLabel([string]$ResolvedPath, [string]$HintLabel) {
+  if ($ResolvedPath) {
+    $parent = Split-Path -Parent $ResolvedPath
+    $parentName = if ($parent) { Split-Path -Leaf $parent } else { '' }
+    if ($parentName -ieq 'VODKA' -or $ResolvedPath -match '(?i)\\VODKA\\') { return 'VODKA' }
+    if ($parentName -ieq 'larp' -or $ResolvedPath -match '(?i)\\larp\\') { return 'larp' }
+    if ($parentName -ieq 'victory' -or $ResolvedPath -match '(?i)\\victory\\') { return 'VIctory' }
+    if ($parentName -ieq 'darner' -or $ResolvedPath -match '(?i)\\darner\\') { return 'darner' }
+    if ($HintLabel) { return $HintLabel }
+    if ($parentName) { return $parentName }
   }
-  if ($env:DARNER_HOME) { $raw += (Join-Path $env:DARNER_HOME 'mods') }
-  if ($env:LOCALAPPDATA) { $raw += (Join-Path $env:LOCALAPPDATA 'darner\mods') }
+  if ($HintLabel) { return $HintLabel }
+  return 'Saved'
+}
+
+function Get-DetectedModsEntries {
+  $raw = @()
+  if ($env:LOCALAPPDATA) {
+    $stateFile = Join-Path $env:LOCALAPPDATA 'RewindVI\path.txt'
+    if (Test-Path -LiteralPath $stateFile -PathType Leaf) {
+      $saved = Read-TextTrimmed $stateFile
+      if ($saved) { $raw += @{ Path = $saved; Hint = 'Saved' } }
+    }
+  }
+  if ($env:LARP_MODS_DIR) { $raw += @{ Path = $env:LARP_MODS_DIR; Hint = 'larp' } }
+  if ($env:LOCALAPPDATA) {
+    $raw += @{ Path = (Join-Path $env:LOCALAPPDATA 'VODKA\mods'); Hint = 'VODKA' }
+    $raw += @{ Path = (Join-Path $env:LOCALAPPDATA 'larp\mods'); Hint = 'larp' }
+    $raw += @{ Path = (Join-Path $env:LOCALAPPDATA 'victory\mods'); Hint = 'VIctory' }
+  }
+  if ($env:DARNER_HOME) { $raw += @{ Path = (Join-Path $env:DARNER_HOME 'mods'); Hint = 'darner' } }
+  if ($env:LOCALAPPDATA) { $raw += @{ Path = (Join-Path $env:LOCALAPPDATA 'darner\mods'); Hint = 'darner' } }
+
+  # Quick top-level checks on common roots (no recursive disk crawl).
+  $roots = @()
+  if ($env:ProgramFiles) { $roots += $env:ProgramFiles }
+  if (${env:ProgramFiles(x86)}) { $roots += ${env:ProgramFiles(x86)} }
+  if ($env:USERPROFILE) { $roots += $env:USERPROFILE }
+  $knownDirs = @(
+    @{ Dir = 'VODKA'; Label = 'VODKA' },
+    @{ Dir = 'larp'; Label = 'larp' },
+    @{ Dir = 'VIctory'; Label = 'VIctory' },
+    @{ Dir = 'darner'; Label = 'darner' }
+  )
+  foreach ($root in $roots) {
+    if (-not $root -or -not (Test-Path -LiteralPath $root -PathType Container)) { continue }
+    foreach ($kd in $knownDirs) {
+      $dirPath = Join-Path $root $kd.Dir
+      if (Test-Path -LiteralPath $dirPath -PathType Container) {
+        $modsSub = Join-Path $dirPath 'mods'
+        if (Test-Path -LiteralPath $modsSub -PathType Container) {
+          $raw += @{ Path = $modsSub; Hint = $kd.Label }
+        }
+      }
+    }
+  }
 
   $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
   $out = @()
-  foreach ($c in $raw) {
-    $r = Resolve-ModsFolderCandidate $c
-    if ($r -and $seen.Add($r)) { $out += $r }
+  foreach ($item in $raw) {
+    $r = Resolve-ModsFolderCandidate $item.Path
+    if ($r -and $seen.Add($r)) {
+      $label = Get-LauncherLabel $r $item.Hint
+      $out += @{ Name = $label; Path = $r }
+    }
   }
   return $out
+}
+
+function Get-DetectedModsCandidates {
+  return @(Get-DetectedModsEntries | ForEach-Object { $_.Path })
+}
+
+function Get-RequiredViceHookNames([string]$SelectedUiMode) {
+  if ($SelectedUiMode -eq 'native') {
+    return @($RequiredViceHookBaseNames)
+  }
+  return @($RequiredViceHookBaseNames + $ViceMenuAsiName)
+}
+
+function Normalize-UiMode([string]$Raw) {
+  if (-not $Raw) { return '' }
+  $v = $Raw.Trim().Trim('"').Trim("'").ToLowerInvariant()
+  if ($v -eq 'vicemenu' -or $v -eq 'vice') { return 'vicemenu' }
+  if ($v -eq 'native') { return 'native' }
+  return ''
+}
+
+function Get-IniUiMode([string]$IniPath) {
+  if (-not $IniPath -or -not (Test-Path -LiteralPath $IniPath -PathType Leaf)) { return '' }
+  try {
+    $text = [IO.File]::ReadAllText($IniPath, [Text.Encoding]::UTF8)
+  } catch {
+    return ''
+  }
+  if ($null -eq $text) { return '' }
+  if ($text.Length -gt 0 -and $text[0] -eq [char]0xFEFF) { $text = $text.Substring(1) }
+  $inGeneral = $false
+  foreach ($rawLine in ($text -split "\r?\n")) {
+    $t = $rawLine.Trim()
+    if (-not $t -or $t.StartsWith(';') -or $t.StartsWith('#')) { continue }
+    if ($t -match '^\[([^\]]+)\]\s*(?:[;#].*)?$') {
+      $inGeneral = ($Matches[1].Trim() -ieq 'General')
+      continue
+    }
+    if ($inGeneral -and $t -match '^ui_mode\s*=\s*([^;#]*)(?:[;#].*)?$') {
+      $norm = Normalize-UiMode $Matches[1]
+      if ($norm) { return $norm }
+    }
+  }
+  return ''
+}
+
+function Set-IniUiMode([string]$IniPath, [string]$Mode) {
+  $norm = Normalize-UiMode $Mode
+  if (-not $norm) { throw "Invalid ui_mode value: `"$Mode`"" }
+  if (-not (Test-Path -LiteralPath $IniPath -PathType Leaf)) {
+    Write-Utf8NoBomAtomic $IniPath ("[General]`r`nui_mode = $norm`r`n")
+    return
+  }
+  $raw = [IO.File]::ReadAllText($IniPath, [Text.Encoding]::UTF8)
+  if ($null -eq $raw) { $raw = '' }
+  if ($raw.Length -gt 0 -and $raw[0] -eq [char]0xFEFF) { $raw = $raw.Substring(1) }
+  $eol = if ($raw.Contains("`r`n")) { "`r`n" } elseif ($raw.Contains("`n")) { "`n" } else { "`r`n" }
+  $hadTrailingNewline = ($raw.EndsWith("`n") -or $raw.EndsWith("`r"))
+  $splitLines = @($raw -split "\r?\n")
+  $lines = New-Object 'System.Collections.Generic.List[string]'
+  for ($i = 0; $i -lt $splitLines.Count; $i++) {
+    if ($hadTrailingNewline -and $i -eq ($splitLines.Count - 1) -and $splitLines[$i] -eq '') { continue }
+    $lines.Add($splitLines[$i])
+  }
+
+  $inGeneral = $false
+  $foundGeneral = $false
+  $generalInsertIdx = -1
+  $updated = $false
+  for ($i = 0; $i -lt $lines.Count; $i++) {
+    $line = $lines[$i]
+    $trim = $line.Trim()
+    if ($trim -match '^\[([^\]]+)\]\s*(?:[;#].*)?$') {
+      $inGeneral = ($Matches[1].Trim() -ieq 'General')
+      if ($inGeneral) {
+        $foundGeneral = $true
+        $generalInsertIdx = $i + 1
+      }
+      continue
+    }
+    if ($inGeneral) {
+      if (-not $updated -and $line -match '^(\s*ui_mode\s*=\s*)([^;#]*)(.*)$') {
+        $prefix = $Matches[1]
+        $valPart = $Matches[2]
+        $suffix = $Matches[3]
+        $trailWs = ''
+        if ($valPart -match '(\s+)$') { $trailWs = $Matches[1] }
+        $lines[$i] = "$prefix$norm$trailWs$suffix"
+        $updated = $true
+        $generalInsertIdx = $i + 1
+      } elseif ($trim -ne '') {
+        $generalInsertIdx = $i + 1
+      }
+    }
+  }
+
+  if (-not $updated) {
+    if ($foundGeneral) {
+      $lines.Insert($generalInsertIdx, "ui_mode = $norm")
+    } else {
+      if ($lines.Count -gt 0 -and $lines[$lines.Count - 1].Trim() -ne '') {
+        $lines.Add('')
+      }
+      $lines.Add('[General]')
+      $lines.Add("ui_mode = $norm")
+    }
+  }
+
+  $outText = ($lines.ToArray() -join $eol)
+  if ($hadTrailingNewline -or $lines.Count -gt 0) { $outText += $eol }
+  Write-Utf8NoBomAtomic $IniPath $outText
+}
+
+function Write-ManualInstallGuide([string]$TargetMods, [string]$SelectedUiMode, [string]$ScriptDir) {
+  if ($script:ManualGuidePrinted) { return }
+  $script:ManualGuidePrinted = $true
+  $modsDisp = if ($TargetMods) { $TargetMods } else { '<mods>' }
+  $srcDisp = if ($ScriptDir) { Join-Path $ScriptDir 'RewindVI' } else { 'RewindVI' }
+  $modeDisp = Normalize-UiMode $SelectedUiMode
+  $modeLine = if ($modeDisp) { "ui_mode = $modeDisp" } else { 'ui_mode = vicemenu   (or ui_mode = native)' }
+
+  Write-Host ''
+  Write-Host '------------------------------------------------------------------'
+  Write-Host 'Manual installation instructions:'
+  Write-Host '  1. Close the game and launcher if any DLL/ASI file is locked.'
+  Write-Host "  2. Copy these files into your mods folder (`"$modsDisp`"):"
+  Write-Host "       $srcDisp\RewindVI.luau        -> $modsDisp\scripts\RewindVI.luau"
+  Write-Host "       $srcDisp\lib\rewindvi_*.luau  -> $modsDisp\scripts\lib\"
+  Write-Host "       $srcDisp\RewindVI_INI.asi     -> $modsDisp\RewindVI_INI.asi"
+  Write-Host "  3. Install ViceHook runtime files into `"$modsDisp`"\ from:"
+  Write-Host '       https://github.com/0x000NULL/vicehook/releases/latest'
+  Write-Host "       - ViceHook.dll                -> $modsDisp\ViceHook.dll"
+  Write-Host "       - ViceLuau.asi                -> $modsDisp\ViceLuau.asi"
+  Write-Host "       - ViceMenu.asi                -> $modsDisp\ViceMenu.asi (required for ui_mode = vicemenu)"
+  Write-Host "  4. Create or edit `"$modsDisp\scripts\RewindVI.ini`" and add under [General]:"
+  Write-Host "       $modeLine"
+  Write-Host '     (Keep any existing settings in that file.)'
+  Write-Host '------------------------------------------------------------------'
+}
+
+function Resolve-UiModeSelection([string]$ExplicitUiMode, [string]$TargetMods) {
+  $raw = $ExplicitUiMode
+  if (-not $raw -and $env:REWINDVI_UI_MODE) { $raw = $env:REWINDVI_UI_MODE }
+  if ($raw) {
+    $norm = Normalize-UiMode $raw
+    if (-not $norm) {
+      Write-Host "ERROR: invalid -UiMode value `"$raw`" (expected vicemenu or native)."
+      return $null
+    }
+    return $norm
+  }
+
+  $iniPath = if ($TargetMods) { Join-Path $TargetMods 'scripts\RewindVI.ini' } else { '' }
+  $existing = Get-IniUiMode $iniPath
+
+  if ($env:REWINDVI_FROM_UPDATER -eq '1') {
+    if ($existing) { return $existing }
+    return 'vicemenu'
+  }
+  if ($Yes) {
+    if ($existing) { return $existing }
+    return 'vicemenu'
+  }
+  if ($DryRun) {
+    $dryMode = if ($existing) { $existing } else { 'vicemenu' }
+    Write-Host "[dry-run] UI mode defaulted to $dryMode (pass -UiMode vicemenu or -UiMode native to override)."
+    return $dryMode
+  }
+
+  $defaultNum = if ($existing -eq 'native') { '2' } else { '1' }
+  $defaultMode = if ($existing -eq 'native') { 'native' } else { 'vicemenu' }
+
+  Write-Host ''
+  Write-Host 'Select Settings UI mode:'
+  Write-Host '  [1] ViceMenu (default - installs ViceHook.dll, ViceLuau.asi, ViceMenu.asi; no ViceLua.asi)'
+  Write-Host '  [2] Native interface (no ViceMenu.asi, no ViceLua.asi, no extra deps;'
+  Write-Host '      skips GitHub completely if ViceHook.dll and ViceLuau.asi already exist)'
+  Write-Host 'Note: Dev HUD and top-right mode notifications always stay native.'
+  Write-Host 'Switch later only in scripts\RewindVI.ini (ui_mode = vicemenu or ui_mode = native).'
+  while ($true) {
+    Write-Host -NoNewline "Choice [$defaultNum]: "
+    $ans = Read-Host
+    if ($null -eq $ans) { return $defaultMode }
+    $t = $ans.Trim().ToLowerInvariant()
+    if (-not $t) { return $defaultMode }
+    if ($t -eq '1' -or $t -eq 'vicemenu' -or $t -eq 'vice') { return 'vicemenu' }
+    if ($t -eq '2' -or $t -eq 'native') { return 'native' }
+    Write-Host 'ERROR: please enter 1 (ViceMenu) or 2 (Native).'
+  }
 }
 
 function Get-RunningGameReason([string]$TargetMods) {
@@ -552,9 +810,9 @@ function Get-VerifiedManifestMap([string]$ScriptDir) {
   $rootPrefix = $rootFull + '\'
   $lines = [IO.File]::ReadAllLines($sumsPath, [Text.Encoding]::UTF8)
   $count = 0
-  foreach ($rawLine in $lines) {
-    $line = $rawLine
-    if ($count -eq 0 -and $line.Length -gt 0 -and $line[0] -eq [char]0xFEFF) {
+  for ($lineIdx = 0; $lineIdx -lt $lines.Count; $lineIdx++) {
+    $line = $lines[$lineIdx]
+    if ($lineIdx -eq 0 -and $line.Length -gt 0 -and $line[0] -eq [char]0xFEFF) {
       $line = $line.Substring(1)
     }
     if (-not $line -or -not $line.Trim()) { continue }
@@ -620,44 +878,92 @@ function Resolve-TargetModsInternal([string]$ExplicitMods) {
     }
     return $resolved
   }
-  if ($env:LOCALAPPDATA) {
-    $stateFile = Join-Path $env:LOCALAPPDATA 'RewindVI\path.txt'
-    if (Test-Path -LiteralPath $stateFile -PathType Leaf) {
-      $saved = Read-TextTrimmed $stateFile
-      $resolved = Resolve-ModsFolderCandidate $saved
-      if ($resolved) { return $resolved }
-    }
-  }
-  $cands = @(Get-DetectedModsCandidates)
+
+  $entries = @(Get-DetectedModsEntries)
   if ($Yes) {
-    if ($cands.Count -eq 0) {
+    if ($entries.Count -eq 0) {
       Write-Host 'ERROR: no mods folder found'
       return $null
     }
-    return $cands[0]
-  }
-  $default = if ($cands.Count -eq 1) { $cands[0] } else { '' }
-  while ($true) {
-    if ($default) {
-      Write-Host -NoNewline "Mods folder [$default]: "
-    } else {
-      Write-Host -NoNewline 'Mods folder: '
+    # Prefer saved path.txt (inserted first when valid), then an existing RewindVI install, else first detected launcher.
+    $savedResolved = $null
+    if ($env:LOCALAPPDATA) {
+      $stateFile = Join-Path $env:LOCALAPPDATA 'RewindVI\path.txt'
+      if (Test-Path -LiteralPath $stateFile -PathType Leaf) {
+        $savedResolved = Resolve-ModsFolderCandidate (Read-TextTrimmed $stateFile)
+      }
     }
+    if ($savedResolved) { return $savedResolved }
+    foreach ($e in $entries) {
+      $p = $e.Path
+      if ((Test-Path -LiteralPath (Join-Path $p 'scripts\RewindVI.luau') -PathType Leaf) -or
+          (Test-Path -LiteralPath (Join-Path $p 'RewindVI.version') -PathType Leaf) -or
+          (Test-Path -LiteralPath (Join-Path $p 'RewindVI_INI.asi') -PathType Leaf)) {
+        return $p
+      }
+    }
+    return $entries[0].Path
+  }
+
+  Write-Host 'Detected launchers / mods folders:'
+  for ($i = 0; $i -lt $entries.Count; $i++) {
+    $num = $i + 1
+    $e = $entries[$i]
+    Write-Host ("  [{0}] `"{1}`" `"{2}`"" -f $num, $e.Name, $e.Path)
+  }
+  $customNum = $entries.Count + 1
+  Write-Host ("  [{0}] Enter custom path (path)" -f $customNum)
+
+  while ($true) {
+    Write-Host -NoNewline ("Choice [1]: ")
     $ans = Read-Host
-    if ($null -eq $ans) { $ans = '' }
-    $ans = $ans.Trim().Trim('"')
-    if (-not $ans) { $ans = $default }
-    if (-not $ans) {
+    if ($null -eq $ans) {
       Write-Host 'ERROR: no path given'
       return $null
     }
-    $resolved = Resolve-ModsFolderCandidate $ans
-    if ($resolved) { return $resolved }
-    Write-Host "ERROR: not a mods folder: `"$ans`""
+    $trimmed = $ans.Trim().Trim('"')
+    if (-not $trimmed) {
+      if ($entries.Count -gt 0) { return $entries[0].Path }
+      $trimmed = [string]$customNum
+    }
+
+    if ($trimmed -match '^\d+$') {
+      [int]$choice = 0
+      if ([int]::TryParse($trimmed, [ref]$choice)) {
+        if ($choice -ge 1 -and $choice -le $entries.Count) {
+          return $entries[$choice - 1].Path
+        }
+        if ($choice -eq $customNum) {
+          while ($true) {
+            Write-Host -NoNewline 'Enter mods folder path: '
+            $custom = Read-Host
+            if ($null -eq $custom) {
+              Write-Host 'ERROR: no path given'
+              return $null
+            }
+            $customClean = $custom.Trim().Trim('"')
+            if (-not $customClean) {
+              Write-Host 'ERROR: no path given'
+              return $null
+            }
+            $resolved = Resolve-ModsFolderCandidate $customClean
+            if ($resolved) { return $resolved }
+            Write-Host "ERROR: not a mods folder: `"$customClean`""
+          }
+        }
+      }
+      Write-Host "ERROR: invalid choice `"$trimmed`" (enter 1..$customNum)."
+      continue
+    }
+
+    # Allow directly pasting a valid mods folder path at the choice prompt.
+    $direct = Resolve-ModsFolderCandidate $trimmed
+    if ($direct) { return $direct }
+    Write-Host "ERROR: invalid choice or mods folder: `"$trimmed`""
   }
 }
 
-function Get-LatestBundle {
+function Get-LatestBundle([string[]]$RequiredNames) {
   $text = Get-UrlText $BundleUrl
   $bundle = $text | ConvertFrom-Json
   if (-not $bundle -or -not $bundle.version -or -not $bundle.zip -or -not $bundle.files) {
@@ -675,7 +981,7 @@ function Get-LatestBundle {
   if ($zipSha -notmatch '^[0-9a-f]{64}$') {
     throw 'vicehook-bundle.json has invalid zip sha256'
   }
-  foreach ($name in $RequiredViceHookNames) {
+  foreach ($name in $RequiredNames) {
     $entry = @($bundle.files) | Where-Object { [IO.Path]::GetFileName([string]$_.to) -eq $name } | Select-Object -First 1
     if (-not $entry) { throw "vicehook-bundle.json does not list $name" }
     $es = ([string]$entry.sha256).Trim().ToLowerInvariant()
@@ -686,14 +992,15 @@ function Get-LatestBundle {
   return $bundle
 }
 
-function Invoke-ViceHookCore([string]$TargetMods) {
+function Invoke-ViceHookCore([string]$TargetMods, [string]$SelectedUiMode = 'vicemenu') {
   if (-not $TargetMods -or -not (Test-Path -LiteralPath $TargetMods -PathType Container)) {
     Write-Host "ERROR: mods folder not found: `"$TargetMods`""
     return 1
   }
   $TargetMods = Trim-TrailingSlashSafe (Get-Item -LiteralPath $TargetMods).FullName
+  $requiredNames = @(Get-RequiredViceHookNames $SelectedUiMode)
 
-  foreach ($name in $RequiredViceHookNames) {
+  foreach ($name in $requiredNames) {
     $p = Join-Path $TargetMods $name
     try { Assert-NoReparseInside $TargetMods $p } catch {
       Write-Host "ERROR: $($_.Exception.Message)"
@@ -705,25 +1012,54 @@ function Invoke-ViceHookCore([string]$TargetMods) {
     }
   }
 
-  $present = @($RequiredViceHookNames | Where-Object { Test-Path -LiteralPath (Join-Path $TargetMods $_) -PathType Leaf })
+  $present = @($requiredNames | Where-Object { Test-Path -LiteralPath (Join-Path $TargetMods $_) -PathType Leaf })
+  $missingOffline = @($requiredNames | Where-Object { $present -notcontains $_ })
+
+  # When ViceMenu is declined (native UI mode) and ViceHook.dll + ViceLuau.asi
+  # already exist locally, skip GitHub/network checks altogether.
+  if ($SelectedUiMode -eq 'native' -and $missingOffline.Count -eq 0) {
+    if ($DryRun) {
+      Write-Host "[dry-run] native UI mode: ViceHook.dll and ViceLuau.asi already exist in `"$TargetMods`"; skipping GitHub check (no ViceMenu.asi / ViceLua.asi installed)."
+    } else {
+      Write-Host 'Native UI mode: ViceHook.dll and ViceLuau.asi already present; skipping download (ViceMenu.asi and ViceLua.asi not installed).'
+    }
+    return 0
+  }
 
   try {
-    $bundle = Get-LatestBundle
+    $bundle = Get-LatestBundle $requiredNames
   } catch {
-    if ($present.Count -eq $RequiredViceHookNames.Count) {
+    if ($missingOffline.Count -eq 0) {
       # Offline (or GitHub is down): the files are there, carry on with them.
       if ($Detailed) { Write-Host "ViceHook check skipped (GitHub unreachable): $($_.Exception.Message)" }
       return 0
     }
-    $missing = @($RequiredViceHookNames | Where-Object { $present -notcontains $_ }) -join ', '
+    if ($SelectedUiMode -eq 'vicemenu' -and $missingOffline.Count -eq 1 -and $missingOffline[0] -eq $ViceMenuAsiName) {
+      Write-Host "ERROR: ViceMenu.asi is missing in `"$TargetMods`" and ViceHook could not be downloaded: $($_.Exception.Message)"
+      Write-Host "ERROR: Place ViceMenu.asi manually into `"$TargetMods`" (from https://github.com/0x000NULL/vicehook/releases/latest), or switch to ui_mode = native (pass -UiMode native or edit scripts\RewindVI.ini)."
+      return 1
+    }
+    $missing = $missingOffline -join ', '
     Write-Host "ERROR: RewindVI needs $missing in `"$TargetMods`" and ViceHook could not be downloaded: $($_.Exception.Message)"
     return 1
   }
 
   $files = @()
-  foreach ($name in $RequiredViceHookNames) {
+  foreach ($name in $requiredNames) {
     $entry = @($bundle.files) | Where-Object { [IO.Path]::GetFileName([string]$_.to) -eq $name } | Select-Object -First 1
     $files += $entry
+  }
+
+  # Check writability/locks before hashing existing targets so locked DLL/ASI
+  # files exit 8 cleanly instead of throwing an IOException from Get-Sha256.
+  $existingTargets = @($requiredNames | ForEach-Object { Join-Path $TargetMods $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
+  if ($existingTargets.Count -gt 0) {
+    try {
+      Assert-TargetsWritable $TargetMods $existingTargets ([bool]$DryRun) $false
+    } catch {
+      Write-Host "ERROR: $($_.Exception.Message)"
+      return 8
+    }
   }
 
   $missingFiles = @()
@@ -734,6 +1070,12 @@ function Invoke-ViceHookCore([string]$TargetMods) {
     $local = Join-Path $TargetMods $name
     if (-not (Test-Path -LiteralPath $local -PathType Leaf)) {
       $missingFiles += $name
+    } elseif ($DryRun) {
+      try {
+        if ((Get-Sha256 $local) -ne $expectSha) { $oldFiles += $name }
+      } catch {
+        Write-Host "[dry-run] WARN: could not hash `"$local`": $($_.Exception.Message)"
+      }
     } elseif ((Get-Sha256 $local) -ne $expectSha) {
       $oldFiles += $name
     }
@@ -766,13 +1108,14 @@ function Invoke-ViceHookCore([string]$TargetMods) {
       if ($answer -match '^\s*[yY]') { $replace = $true }
     }
     if ($replace) {
-      $toInstall = @($RequiredViceHookNames)
+      $toInstall = @($requiredNames)
+    } elseif ($missingFiles.Count -gt 0) {
+      Write-Host "ERROR: Refusing to install mixed ViceHook versions ($($missingFiles -join ', ') from $($bundle.version) alongside older $($oldFiles -join ', '))."
+      Write-Host "ERROR: Re-run and accept updating ViceHook, place matching files manually, or use -UiMode native."
+      return 1
     } else {
-      $toInstall = $missingFiles
-      if ($toInstall.Count -eq 0) {
-        Write-Host 'Keeping the existing ViceHook files.'
-        return 0
-      }
+      Write-Host 'Keeping the existing ViceHook files.'
+      return 0
     }
   } else {
     $toInstall = $missingFiles
@@ -930,12 +1273,17 @@ function Test-PayloadValid([string]$ScriptDir, [hashtable]$Manifest) {
   return 0
 }
 
-function Invoke-InstallCore([string]$ScriptDir, [string]$TargetMods, [hashtable]$Manifest) {
+function Invoke-InstallCore([string]$ScriptDir, [string]$TargetMods, [hashtable]$Manifest, [string]$SelectedUiMode = '') {
   $pvRc = Test-PayloadValid $ScriptDir $Manifest
   if ($pvRc -ne 0) { return $pvRc }
   if (-not $TargetMods -or -not (Test-Path -LiteralPath $TargetMods -PathType Container)) {
     Write-Host "ERROR: mods folder not found: `"$TargetMods`""
     return 1
+  }
+  $uiModeNorm = Normalize-UiMode $SelectedUiMode
+  if ($SelectedUiMode -and -not $uiModeNorm) {
+    Write-Host "ERROR: invalid ui_mode value: `"$SelectedUiMode`""
+    return 2
   }
   $TargetMods = Trim-TrailingSlashSafe (Get-Item -LiteralPath $TargetMods).FullName
   $payload = Join-Path $ScriptDir 'RewindVI'
@@ -954,6 +1302,7 @@ function Invoke-InstallCore([string]$ScriptDir, [string]$TargetMods, [hashtable]
   $dstScripts = Join-Path $TargetMods 'scripts'
   $dstLib = Join-Path $dstScripts 'lib'
   $dstEntry = Join-Path $dstScripts 'RewindVI.luau'
+  $dstIni = Join-Path $dstScripts 'RewindVI.ini'
   $dstAsi = Join-Path $TargetMods 'RewindVI_INI.asi'
   $dstVer = Join-Path $TargetMods 'RewindVI.version'
   $oldVer = if (Test-Path -LiteralPath $dstVer -PathType Leaf) { Read-TextTrimmed $dstVer } else { '' }
@@ -962,6 +1311,7 @@ function Invoke-InstallCore([string]$ScriptDir, [string]$TargetMods, [hashtable]
     Assert-NoReparseInside $TargetMods $dstScripts
     Assert-NoReparseInside $TargetMods $dstLib
     Assert-NoReparseInside $TargetMods $dstEntry
+    if ($uiModeNorm) { Assert-NoReparseInside $TargetMods $dstIni }
     Assert-NoReparseInside $TargetMods $dstAsi
     Assert-NoReparseInside $TargetMods $dstVer
   } catch {
@@ -1001,6 +1351,7 @@ function Invoke-InstallCore([string]$ScriptDir, [string]$TargetMods, [hashtable]
 
   if (-not $DryRun) {
     $scriptChecks = @($dstEntry, $dstVer)
+    if ($uiModeNorm) { $scriptChecks += $dstIni }
     foreach ($lf in $srcLibs) { $scriptChecks += (Join-Path $dstLib $lf.Name) }
     foreach ($sl in $staleLibs) { $scriptChecks += $sl.FullName }
     try {
@@ -1043,6 +1394,9 @@ function Invoke-InstallCore([string]$ScriptDir, [string]$TargetMods, [hashtable]
   if ($needAsiWrite -and (Test-Path -LiteralPath $dstAsi -PathType Leaf)) {
     $backupItems += @{ Dst = $dstAsi; Rel = 'RewindVI_INI.asi' }
   }
+  if ($uiModeNorm -and (Test-Path -LiteralPath $dstIni -PathType Leaf)) {
+    $backupItems += @{ Dst = $dstIni; Rel = 'scripts\RewindVI.ini' }
+  }
   if (Test-Path -LiteralPath $dstVer -PathType Leaf) { $backupItems += @{ Dst = $dstVer; Rel = 'RewindVI.version' } }
 
   if ($DryRun) {
@@ -1054,6 +1408,12 @@ function Invoke-InstallCore([string]$ScriptDir, [string]$TargetMods, [hashtable]
         Write-Host "[dry-run] copy `"$($op.Src)`" -> `"$($op.Dst)`""
       } else {
         Write-Host "[dry-run] delete `"$($op.Dst)`""
+      }
+    }
+    if ($uiModeNorm) {
+      Write-Host "[dry-run] would set ui_mode = $uiModeNorm in `"$dstIni`""
+      if ($uiModeNorm -eq 'vicemenu') {
+        Write-Host "Note: RewindVI's menu hotkey (key_menu) defaults to \ (0xDC) via menuPageOpen; moving ViceMenu's own hotkey off F4 uses open=0xDC in ViceMenu.ini."
       }
     }
     Write-Host 'Dry run complete.'
@@ -1105,6 +1465,18 @@ function Invoke-InstallCore([string]$ScriptDir, [string]$TargetMods, [hashtable]
       throw 'simulated post-copy failure for rollback test'
     }
 
+    if ($uiModeNorm) {
+      $hadIni = Test-Path -LiteralPath $dstIni -PathType Leaf
+      Set-IniUiMode $dstIni $uiModeNorm
+      if ($hadIni) {
+        $ik = $dstIni.ToLowerInvariant()
+        if (-not ($modified -contains $ik)) { $modified += $ik }
+      } else {
+        if (-not ($created -contains $dstIni)) { $created += $dstIni }
+      }
+      if ($Detailed) { Write-Host "Configured ui_mode = $uiModeNorm in `"$dstIni`"" }
+    }
+
     $hadVer = Test-Path -LiteralPath $dstVer -PathType Leaf
     Write-Utf8NoBomAtomic $dstVer $newVer
     if ($hadVer) {
@@ -1152,6 +1524,9 @@ function Invoke-InstallCore([string]$ScriptDir, [string]$TargetMods, [hashtable]
     return 4
   }
 
+  if ($uiModeNorm -eq 'vicemenu') {
+    Write-Host "Note: RewindVI's menu hotkey (key_menu) defaults to \ (0xDC) via menuPageOpen; moving ViceMenu's own hotkey off F4 uses open=0xDC in ViceMenu.ini."
+  }
   if ($oldVer -and -not $oldVer.Equals($newVer, [StringComparison]::OrdinalIgnoreCase)) {
     Write-Host "VERSION $oldVer -> $newVer"
   } else {
@@ -1160,16 +1535,99 @@ function Invoke-InstallCore([string]$ScriptDir, [string]$TargetMods, [hashtable]
   return 0
 }
 
-function Invoke-UninstallCore([string]$TargetMods) {
+function Test-ModFileName([string]$FileName) {
+  if (-not $FileName) { return $false }
+  $lower = $FileName.ToLowerInvariant()
+  if ($lower.EndsWith('.asi.disabled') -or $lower.EndsWith('.dll.disabled')) { return $true }
+  $ext = [IO.Path]::GetExtension($lower)
+  return ($OtherModExtensions -contains $ext)
+}
+
+function Get-OtherMods([string]$TargetMods) {
+  $found = New-Object 'System.Collections.Generic.List[string]'
+  $ignoreRoot = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+  $null = $ignoreRoot.Add($RewindViAsiName)
+  foreach ($s in $SharedDepNames) { $null = $ignoreRoot.Add($s) }
+
+  Get-ChildItem -LiteralPath $TargetMods -File -Force -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object {
+    if (-not $ignoreRoot.Contains($_.Name) -and (Test-ModFileName $_.Name)) {
+      $found.Add($_.Name)
+    }
+  }
+
+  $pluginsDir = Join-Path $TargetMods 'plugins'
+  if ((Test-Path -LiteralPath $pluginsDir -PathType Container) -and -not (Test-ReparsePoint $pluginsDir)) {
+    Get-ChildItem -LiteralPath $pluginsDir -File -Force -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object {
+      if (Test-ModFileName $_.Name) {
+        $found.Add('plugins\' + $_.Name)
+      }
+    }
+  }
+
+  $scriptsDir = Join-Path $TargetMods 'scripts'
+  if ((Test-Path -LiteralPath $scriptsDir -PathType Container) -and -not (Test-ReparsePoint $scriptsDir)) {
+    Get-ChildItem -LiteralPath $scriptsDir -File -Force -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object {
+      if (-not $_.Name.Equals('RewindVI.luau', [StringComparison]::OrdinalIgnoreCase) -and (Test-ModFileName $_.Name)) {
+        $found.Add('scripts\' + $_.Name)
+      }
+    }
+    $libDir = Join-Path $scriptsDir 'lib'
+    if ((Test-Path -LiteralPath $libDir -PathType Container) -and -not (Test-ReparsePoint $libDir)) {
+      Get-ChildItem -LiteralPath $libDir -File -Force -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object {
+        $isRewindLib = ($_.Name -match '(?i)^rewindvi_.*\.luau$')
+        if (-not $isRewindLib -and (Test-ModFileName $_.Name)) {
+          $found.Add('scripts\lib\' + $_.Name)
+        }
+      }
+    }
+    $pkgDir = Join-Path $scriptsDir 'packages'
+    if ((Test-Path -LiteralPath $pkgDir -PathType Container) -and -not (Test-ReparsePoint $pkgDir)) {
+      Get-ChildItem -LiteralPath $pkgDir -Directory -Force -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object {
+        if (-not (Test-ReparsePoint $_.FullName)) {
+          $found.Add('scripts\packages\' + $_.Name + '\')
+        }
+      }
+    }
+  }
+
+  return $found.ToArray()
+}
+
+function Write-OtherModsWarning([string]$TargetMods, [string[]]$OtherMods, [string[]]$SharedFound = @()) {
+  if (-not $OtherMods -or $OtherMods.Count -eq 0) { return }
+  $maxShow = 15
+  Write-Host ''
+  Write-Host "WARNING: $($OtherMods.Count) other mod file(s) detected in `"$TargetMods`":"
+  for ($i = 0; $i -lt [Math]::Min($OtherMods.Count, $maxShow); $i++) {
+    Write-Host "  - $($OtherMods[$i])"
+  }
+  if ($OtherMods.Count -gt $maxShow) {
+    Write-Host "  ... and $($OtherMods.Count - $maxShow) more."
+  }
+  $sharedLabel = if ($SharedFound -and $SharedFound.Count -gt 0) { $SharedFound -join ' / ' } else { 'shared ViceHook files' }
+  Write-Host "WARNING: Deleting $sharedLabel may BREAK those mods!"
+  Write-Host 'Other mod files themselves will NOT be modified or deleted.'
+}
+
+function Read-YesNo([string]$Prompt, [bool]$DefaultOnEmpty, [bool]$DefaultOnEof) {
+  Write-Host -NoNewline $Prompt
+  $ans = Read-Host
+  if ($null -eq $ans) { return $DefaultOnEof }
+  $t = $ans.Trim()
+  if (-not $t) { return $DefaultOnEmpty }
+  return ($t -match '^[yY]')
+}
+
+function Invoke-UninstallCore([string]$TargetMods, [string]$DepsMode = 'ask') {
   if (-not $TargetMods -or -not (Test-Path -LiteralPath $TargetMods -PathType Container)) {
     Write-Host "ERROR: mods folder not found: `"$TargetMods`""
     return 1
   }
-  $TargetMods = Trim-TrailingSlashSafe (Get-Item -LiteralPath $TargetMods).FullName
+  $TargetMods = Trim-TrailingSlashSafe (Get-Item -LiteralPath $TargetMods -Force).FullName
   $dstScripts = Join-Path $TargetMods 'scripts'
   $dstLib = Join-Path $dstScripts 'lib'
   $dstEntry = Join-Path $dstScripts 'RewindVI.luau'
-  $dstAsi = Join-Path $TargetMods 'RewindVI_INI.asi'
+  $dstAsi = Join-Path $TargetMods $RewindViAsiName
   $dstVer = Join-Path $TargetMods 'RewindVI.version'
 
   try {
@@ -1178,40 +1636,203 @@ function Invoke-UninstallCore([string]$TargetMods) {
     Assert-NoReparseInside $TargetMods $dstEntry
     Assert-NoReparseInside $TargetMods $dstAsi
     Assert-NoReparseInside $TargetMods $dstVer
+    foreach ($sName in $SharedDepNames) {
+      Assert-NoReparseInside $TargetMods (Join-Path $TargetMods $sName)
+    }
   } catch {
     Write-Host "ERROR: $($_.Exception.Message)"
     return 4
   }
 
-  $asiExists = Test-Path -LiteralPath $dstAsi -PathType Leaf
-  if ($asiExists) {
+  $coreFiles = New-Object 'System.Collections.Generic.List[string]'
+  if (Test-Path -LiteralPath $dstEntry -PathType Leaf) { $coreFiles.Add($dstEntry) }
+  if (Test-Path -LiteralPath $dstLib -PathType Container) {
+    Get-ChildItem -LiteralPath $dstLib -Filter 'rewindvi_*.luau' -File -Force -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object {
+      if ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        Write-Host "WARN: skipping symlink/reparse point: `"$($_.FullName)`""
+      } else {
+        $coreFiles.Add($_.FullName)
+      }
+    }
+  }
+  if (Test-Path -LiteralPath $dstVer -PathType Leaf) { $coreFiles.Add($dstVer) }
+
+  $hasRewindAsi = (Test-Path -LiteralPath $dstAsi -PathType Leaf)
+  $sharedDepPaths = New-Object 'System.Collections.Generic.List[string]'
+  foreach ($sName in $SharedDepNames) {
+    $sp = Join-Path $TargetMods $sName
+    if (Test-Path -LiteralPath $sp -PathType Leaf) {
+      $sharedDepPaths.Add($sp)
+    }
+  }
+
+  $stateFile = ''
+  $removeStateFile = $false
+  if ($env:LOCALAPPDATA) {
+    $candState = Join-Path $env:LOCALAPPDATA 'RewindVI\path.txt'
+    if ((Test-Path -LiteralPath $candState -PathType Leaf) -and -not (Test-ReparsePoint $candState)) {
+      $savedNorm = Normalize-FullPath (Read-TextTrimmed $candState)
+      $targetNorm = Normalize-FullPath $TargetMods
+      if ($savedNorm -and $savedNorm.Equals($targetNorm, [StringComparison]::OrdinalIgnoreCase)) {
+        $stateFile = $candState
+        $removeStateFile = $true
+      }
+    }
+  }
+
+  $otherMods = @(Get-OtherMods $TargetMods)
+
+  $preservedList = New-Object 'System.Collections.Generic.List[string]'
+  foreach ($relKeep in @(
+    'scripts\RewindVI.ini',
+    'RewindVI.ini',
+    'scripts\.data\RewindVI.json',
+    'ViceHook.ini',
+    'ViceMenu.ini',
+    'RewindVI-backup'
+  )) {
+    if (Test-Path -LiteralPath (Join-Path $TargetMods $relKeep)) {
+      $preservedList.Add($relKeep)
+    }
+  }
+
+  Write-Host ''
+  Write-Host "Target mods folder: `"$TargetMods`""
+  if ($coreFiles.Count -gt 0) {
+    Write-Host "RewindVI core files found: $($coreFiles.Count)"
+    if ($Detailed) {
+      foreach ($cf in $coreFiles) {
+        Write-Host "  - $($cf.Substring($TargetMods.Length).TrimStart('\'))"
+      }
+    }
+  } else {
+    Write-Host 'No RewindVI core script/version files found in this folder.'
+  }
+  if ($hasRewindAsi) {
+    Write-Host "RewindVI-specific dependency found: $RewindViAsiName"
+  }
+  if ($sharedDepPaths.Count -gt 0) {
+    $sharedNamesFound = @($sharedDepPaths | ForEach-Object { [IO.Path]::GetFileName($_) })
+    Write-Host "Shared ViceHook dependencies found: $($sharedNamesFound -join ', ')"
+  }
+  if ($preservedList.Count -gt 0) {
+    Write-Host "Preserved configs/backups: $($preservedList -join ', ')"
+  }
+
+  $interactive = (-not $Yes -and -not $DryRun)
+  if ($interactive) {
+    Write-Host ''
+    $proceed = Read-YesNo "Remove RewindVI from `"$TargetMods`"? (RewindVI.ini, RewindVI-backup\, and other mods are kept) [y/N] " $false $false
+    if (-not $proceed) {
+      Write-Host 'Cancelled.'
+      return 0
+    }
+  }
+
+  $removeRewindAsi = $false
+  $removeSharedDeps = $false
+
+  $sharedNamesFound = @($sharedDepPaths | ForEach-Object { [IO.Path]::GetFileName($_) })
+  if ($DepsMode -eq 'keep') {
+    $removeRewindAsi = $false
+    $removeSharedDeps = $false
+  } elseif ($DepsMode -eq 'remove') {
+    $removeRewindAsi = $hasRewindAsi
+    $removeSharedDeps = ($sharedDepPaths.Count -gt 0)
+    if ($removeSharedDeps -and $otherMods.Count -gt 0) {
+      Write-OtherModsWarning $TargetMods $otherMods $sharedNamesFound
+    }
+  } elseif ($Yes -or $DryRun) {
+    $removeRewindAsi = $hasRewindAsi
+    $removeSharedDeps = $false
+    if ($DryRun -and $sharedDepPaths.Count -gt 0) {
+      Write-Host ''
+      Write-Host '[dry-run] Interactive run would ask separately whether to delete shared ViceHook dependencies:'
+      foreach ($sp in $sharedDepPaths) {
+        Write-Host "  - $([IO.Path]::GetFileName($sp))"
+      }
+      if ($otherMods.Count -gt 0) {
+        Write-OtherModsWarning $TargetMods $otherMods $sharedNamesFound
+      }
+    }
+  } else {
+    if ($hasRewindAsi) {
+      Write-Host ''
+      Write-Host 'RewindVI-specific dependency (.asi) found:'
+      Write-Host "  - $RewindViAsiName"
+      Write-Host 'This file is used only by RewindVI.'
+      $removeRewindAsi = Read-YesNo "Delete ${RewindViAsiName}? [Y/n] " $true $false
+    }
+    if ($sharedDepPaths.Count -gt 0) {
+      Write-Host ''
+      Write-Host 'Shared ViceHook dependencies (.asi/.dll) found:'
+      foreach ($sn in $sharedNamesFound) {
+        Write-Host "  - $sn"
+      }
+      if ($otherMods.Count -gt 0) {
+        Write-OtherModsWarning $TargetMods $otherMods $sharedNamesFound
+      } else {
+        Write-Host 'No other .asi/.dll/.luau/.lua mods were detected in this folder.'
+      }
+      $removeSharedDeps = Read-YesNo "Also delete shared ViceHook dependencies ($($sharedNamesFound -join ', '))? [y/N] " $false $false
+    }
+  }
+
+  $binaryTargets = New-Object 'System.Collections.Generic.List[string]'
+  if ($removeRewindAsi -and $hasRewindAsi) { $binaryTargets.Add($dstAsi) }
+  if ($removeSharedDeps) {
+    foreach ($sp in $sharedDepPaths) { $binaryTargets.Add($sp) }
+  }
+
+  $allTargets = New-Object 'System.Collections.Generic.List[string]'
+  foreach ($cf in $coreFiles) { $allTargets.Add($cf) }
+  foreach ($bt in $binaryTargets) { $allTargets.Add($bt) }
+
+  # Always check running game and file locks when any binary target is selected,
+  # even if RewindVI_INI.asi is absent.
+  if ($binaryTargets.Count -gt 0) {
     try {
-      Assert-TargetsWritable $TargetMods @($dstAsi) ([bool]$DryRun) $true
+      Assert-TargetsWritable $TargetMods $binaryTargets.ToArray() ([bool]$DryRun) $true
     } catch {
       Write-Host "ERROR: $($_.Exception.Message)"
+      Write-Host 'Nothing was deleted. Close the game/launcher (or clear read-only flags) and try again.'
       return 8
     }
   }
 
-  $toRemove = @()
-  if (Test-Path -LiteralPath $dstEntry -PathType Leaf) { $toRemove += $dstEntry }
-  if (Test-Path -LiteralPath $dstLib -PathType Container) {
-    Get-ChildItem -LiteralPath $dstLib -Filter 'rewindvi_*.luau' -File -Force -ErrorAction SilentlyContinue | ForEach-Object {
-      if (-not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        $toRemove += $_.FullName
+  $hasCoreIssues = $false
+  foreach ($cf in $coreFiles) {
+    $it = Get-Item -LiteralPath $cf -Force
+    $issue = $null
+    if ($it.PSIsContainer) {
+      $issue = "path is a directory, expected a file: `"$cf`""
+    } elseif ($it.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+      $issue = "refusing to delete symlink/reparse point: `"$cf`""
+    } elseif ($it.IsReadOnly) {
+      $issue = "file is read-only: `"$cf`""
+    }
+    if ($issue) {
+      if ($DryRun) {
+        Write-Host "[dry-run] WARN: $issue"
+      } else {
+        Write-Host "ERROR: $issue"
+        $hasCoreIssues = $true
       }
     }
   }
-  if ($asiExists) { $toRemove += $dstAsi }
-  if (Test-Path -LiteralPath $dstVer -PathType Leaf) { $toRemove += $dstVer }
+  if ($hasCoreIssues) {
+    Write-Host 'Nothing was deleted. Fix the reported file issue(s) and try again.'
+    return 4
+  }
 
   $hadError = $false
-  foreach ($f in $toRemove) {
+  foreach ($f in $allTargets) {
     if ($DryRun) {
       Write-Host "[dry-run] delete `"$f`""
       continue
     }
     try {
+      Assert-NoReparseInside $TargetMods $f
       Remove-Item -LiteralPath $f -Force
       if ($Detailed) { Write-Host "Removed `"$f`"" }
     } catch {
@@ -1220,27 +1841,48 @@ function Invoke-UninstallCore([string]$TargetMods) {
     }
   }
 
-  # Only clear remembered path.txt when it points to THIS mods folder.
-  if ($env:LOCALAPPDATA) {
-    $stateFile = Join-Path $env:LOCALAPPDATA 'RewindVI\path.txt'
-    if (Test-Path -LiteralPath $stateFile -PathType Leaf) {
-      $saved = Trim-TrailingSlashSafe (Read-TextTrimmed $stateFile)
-      if ($saved -and $saved.Equals($TargetMods, [StringComparison]::OrdinalIgnoreCase)) {
-        if ($DryRun) {
-          Write-Host "[dry-run] delete `"$stateFile`""
-        } else {
+  if ($removeStateFile -and $stateFile) {
+    if ($DryRun) {
+      Write-Host "[dry-run] delete `"$stateFile`""
+    } else {
+      try {
+        if ((Test-Path -LiteralPath $stateFile -PathType Leaf) -and -not (Test-ReparsePoint $stateFile)) {
           Remove-Item -LiteralPath $stateFile -Force -ErrorAction SilentlyContinue
+          if ($Detailed) { Write-Host "Removed `"$stateFile`"" }
         }
+      } catch {
+        $hadError = $true
+        Write-Host "ERROR: could not delete `"$stateFile`": $($_.Exception.Message)"
       }
     }
   }
 
-  if ($hadError) { return 4 }
   if ($DryRun) {
+    if ($hasRewindAsi -and -not $removeRewindAsi) {
+      Write-Host "[dry-run] keep `"$dstAsi`""
+    }
+    if (-not $removeSharedDeps) {
+      foreach ($sp in $sharedDepPaths) {
+        Write-Host "[dry-run] keep `"$sp`""
+      }
+    }
     Write-Host 'Dry run complete.'
-  } else {
-    Write-Host 'OK'
+    return 0
   }
+
+  if ($hadError) { return 4 }
+
+  if ($hasRewindAsi -and -not $removeRewindAsi) {
+    Write-Host "Kept $RewindViAsiName"
+  }
+  if (-not $removeSharedDeps -and $sharedDepPaths.Count -gt 0) {
+    $keptShared = @($sharedDepPaths | ForEach-Object { [IO.Path]::GetFileName($_) })
+    Write-Host "Kept shared ViceHook dependencies: $($keptShared -join ', ')"
+  }
+  if ($preservedList.Count -gt 0) {
+    Write-Host "Kept configs/backups: $($preservedList -join ', ')"
+  }
+  Write-Host 'OK'
   return 0
 }
 
@@ -1268,62 +1910,113 @@ switch ($Action) {
   }
   'RunInstall' {
     $sd = $env:REWINDVI_SCRIPT_DIR
-    if (-not $sd -or -not (Test-Path -LiteralPath $sd -PathType Container)) {
-      Write-Host 'ERROR: package directory not found.'
-      exit 3
-    }
-    $targetMods = Resolve-TargetModsInternal $ModsFolder
-    if (-not $targetMods) { exit 1 }
-
-    $manifest = @{}
+    $targetMods = ''
+    $selectedUi = ''
     try {
-      $manifest = Get-VerifiedManifestMap $sd
+      if (-not $sd -or -not (Test-Path -LiteralPath $sd -PathType Container)) {
+        Write-Host 'ERROR: package directory not found.'
+        Write-ManualInstallGuide $targetMods $selectedUi $sd
+        exit 3
+      }
+      $targetMods = Resolve-TargetModsInternal $ModsFolder
+      if (-not $targetMods) {
+        Write-ManualInstallGuide $targetMods $selectedUi $sd
+        exit 1
+      }
+
+      $selectedUi = Resolve-UiModeSelection $UiMode $targetMods
+      if (-not $selectedUi) {
+        Write-ManualInstallGuide $targetMods $selectedUi $sd
+        exit 2
+      }
+
+      $manifest = @{}
+      try {
+        $manifest = Get-VerifiedManifestMap $sd
+      } catch {
+        Write-Host "ERROR: $($_.Exception.Message)"
+        Write-ManualInstallGuide $targetMods $selectedUi $sd
+        exit 5
+      }
+
+      # Validate payload structure, VERSION format, and PE header BEFORE touching ViceHook.
+      $pvRc = Test-PayloadValid $sd $manifest
+      if ($pvRc -ne 0) {
+        Write-ManualInstallGuide $targetMods $selectedUi $sd
+        exit $pvRc
+      }
+
+      $vhRc = Invoke-ViceHookCore $targetMods $selectedUi
+      if ($vhRc -ne 0) {
+        Write-ManualInstallGuide $targetMods $selectedUi $sd
+        if ($vhRc -eq 8) { exit 8 }
+        exit 6
+      }
+
+      $instRc = Invoke-InstallCore $sd $targetMods $manifest $selectedUi
+      if ($instRc -ne 0) {
+        Write-ManualInstallGuide $targetMods $selectedUi $sd
+      }
+      exit $instRc
     } catch {
-      Write-Host "ERROR: $($_.Exception.Message)"
-      exit 5
+      Write-Host "ERROR: unexpected installer failure: $($_.Exception.Message)"
+      Write-ManualInstallGuide $targetMods $selectedUi $sd
+      exit 1
     }
-
-    # Validate payload structure, VERSION format, and PE header BEFORE touching ViceHook.
-    $pvRc = Test-PayloadValid $sd $manifest
-    if ($pvRc -ne 0) { exit $pvRc }
-
-    $vhRc = Invoke-ViceHookCore $targetMods
-    if ($vhRc -ne 0) {
-      if ($vhRc -eq 8) { exit 8 }
-      exit 6
-    }
-
-    $instRc = Invoke-InstallCore $sd $targetMods $manifest
-    exit $instRc
   }
   'RunUninstall' {
+    if ($RemoveDeps -and $KeepDeps) {
+      Write-Host 'ERROR: -RemoveDeps and -KeepDeps cannot be used together'
+      exit 2
+    }
+    $depsMode = if ($RemoveDeps) { 'remove' } elseif ($KeepDeps) { 'keep' } else { 'ask' }
     $targetMods = Resolve-TargetModsInternal $ModsFolder
     if (-not $targetMods) { exit 1 }
-    $unRc = Invoke-UninstallCore $targetMods
+    $unRc = Invoke-UninstallCore $targetMods $depsMode
     exit $unRc
   }
   'Install' {
     $sd = $env:REWINDVI_SCRIPT_DIR
-    if (-not $sd -or -not (Test-Path -LiteralPath $sd -PathType Container)) {
-      Write-Host 'ERROR: package directory not found.'
-      exit 3
-    }
     $targetMods = if ($ModsFolder) { $ModsFolder } else { $env:REWINDVI_MODS_FOLDER }
-    $manifest = @{}
+    $selectedUi = if ($UiMode) { $UiMode } else { $env:REWINDVI_UI_MODE }
     try {
-      $manifest = Get-VerifiedManifestMap $sd
+      if (-not $sd -or -not (Test-Path -LiteralPath $sd -PathType Container)) {
+        Write-Host 'ERROR: package directory not found.'
+        Write-ManualInstallGuide $targetMods $selectedUi $sd
+        exit 3
+      }
+      $manifest = @{}
+      try {
+        $manifest = Get-VerifiedManifestMap $sd
+      } catch {
+        Write-Host "ERROR: $($_.Exception.Message)"
+        Write-ManualInstallGuide $targetMods $selectedUi $sd
+        exit 5
+      }
+      $instRc = Invoke-InstallCore $sd $targetMods $manifest $selectedUi
+      if ($instRc -ne 0) {
+        Write-ManualInstallGuide $targetMods $selectedUi $sd
+      }
+      exit $instRc
     } catch {
-      Write-Host "ERROR: $($_.Exception.Message)"
-      exit 5
+      Write-Host "ERROR: unexpected installer failure: $($_.Exception.Message)"
+      Write-ManualInstallGuide $targetMods $selectedUi $sd
+      exit 1
     }
-    exit (Invoke-InstallCore $sd $targetMods $manifest)
   }
   'Uninstall' {
+    if ($RemoveDeps -and $KeepDeps) {
+      Write-Host 'ERROR: -RemoveDeps and -KeepDeps cannot be used together'
+      exit 2
+    }
+    $depsMode = if ($RemoveDeps) { 'remove' } elseif ($KeepDeps) { 'keep' } else { 'ask' }
     $targetMods = if ($ModsFolder) { $ModsFolder } else { $env:REWINDVI_MODS_FOLDER }
-    exit (Invoke-UninstallCore $targetMods)
+    exit (Invoke-UninstallCore $targetMods $depsMode)
   }
   default {
     $targetMods = if ($ModsFolder) { $ModsFolder } else { $env:REWINDVI_MODS_FOLDER }
-    exit (Invoke-ViceHookCore $targetMods)
+    $selectedUi = if ($UiMode) { Normalize-UiMode $UiMode } else { Normalize-UiMode $env:REWINDVI_UI_MODE }
+    if (-not $selectedUi) { $selectedUi = 'vicemenu' }
+    exit (Invoke-ViceHookCore $targetMods $selectedUi)
   }
 }

@@ -47,3 +47,8 @@ loc.py
 # ---- Runtime artifacts (logs, crash dumps, saved state) ----
 *.log
 ViceHook-crash.txt
+
+# ---- Local secrets & unpublished release notes ----
+.env
+.env.*
+RELEASE_NOTES.md

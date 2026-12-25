@@ -14,11 +14,11 @@ Unofficial mod for GTA VI running on PC through VODKA or any other layer that ha
 ## Install
 
 1. Download `RewindVI-<version>.zip` from Releases and extract it anywhere.
-2. Run `install.bat`. It asks for your mods folder — paste the path and press Enter (`%LOCALAPPDATA%\VODKA\mods` for VODKA; a detected folder is offered in brackets, Enter accepts it). It prints `OK`. Replaced files (scripts, stale `rewindvi_*.luau`, `RewindVI_INI.asi`, `RewindVI.version`, and updated ViceHook binaries) are backed up to `<mods>\RewindVI-backup\<timestamp>\`. The window then waits — press any key to close it, so you can read the result.
+2. Run `install.bat`. It scans installed launchers (`VODKA`, `larp`, `VIctory`, `darner`, `LARP_MODS_DIR`, `DARNER_HOME`, and saved `path.txt`), prints a numbered list ending with `Enter custom path (path)`, then asks which Settings UI mode to use (`ViceMenu` default or `Native interface`) and writes `ui_mode = vicemenu|native` into `<mods>\scripts\RewindVI.ini` while preserving existing settings. It prints `OK`. Replaced files (scripts, stale `rewindvi_*.luau`, `RewindVI_INI.asi`, `RewindVI.version`, and updated ViceHook binaries) are backed up to `<mods>\RewindVI-backup\<timestamp>\`. The window then waits — press any key to close it, so you can read the result.
    - `RewindVI_INI.asi` (the settings file bridge) is installed beside `ViceHook.dll`. If an identical copy is already installed (same SHA-256), it is skipped so hot reload stays safe. If the game is running or the `.asi` is locked, read-only, a directory, or a reparse point, the installer refuses to overwrite it cleanly (exit `8`).
-   - ViceHook runtime files come from the official [ViceHook releases](https://github.com/0x000NULL/vicehook/releases), not from this project's repository. If `ViceHook.dll` / `ViceLuau.asi` are missing, the latest release is downloaded into the mods folder. If they are there but older than the latest release, the installer asks before replacing them (`-Yes` answers yes). If they already match the latest release, nothing is downloaded and nothing is asked.
-   - Writes use atomic `.tmp` staging with rollback on failure.
-   - Options: `install.bat [PATH]`, `-ModsFolder DIR`, `-Uninstall`, `-Update` (no-op compat), `-DryRun`, `-Verbose`, `-Yes`, `-Help`, `/?`.
+   - ViceHook runtime files come from the official [ViceHook releases](https://github.com/0x000NULL/vicehook/releases), not from this project's repository. If `ViceHook.dll` / `ViceLuau.asi` (and `ViceMenu.asi` when `ui_mode = vicemenu`) are missing, the latest release is downloaded into the mods folder. If they are there but older than the latest release, the installer asks before replacing them (`-Yes` answers yes). If they already match the latest release, nothing is downloaded and nothing is asked.
+   - Writes use atomic `.tmp` staging with rollback on failure. If any install step fails, `install.bat` prints the error reason along with step-by-step manual installation instructions.
+   - Options: `install.bat [PATH]`, `-ModsFolder DIR`, `-UiMode vicemenu|native`, `-Uninstall`, `-Update` (no-op compat), `-DryRun`, `-Verbose`, `-Yes`, `-Help`, `/?`.
 
 Already running RewindVI? Run `update.bat`. It reads the installed version from `<mods>\RewindVI.version`, checks the latest RewindVI GitHub release (`rewindvi-release.json`) over HTTPS (TLS 1.2/1.3, GitHub host allowlist, no embedded credentials, strict redirect checks), verifies size and SHA-256 (with Zip-Slip, symlink, ADS, duplicate-entry, and extraction-size guards), extracts it, and invokes `install.bat` via environment variables (`REWINDVI_FROM_UPDATER=1` and `REWINDVI_MODS_FOLDER`) so special characters in folder paths never pass through the `cmd.exe` command line. It prints `RewindVI <version> is up to date.` when nothing is newer, or `VERSION old -> new` after an update, preserves your `RewindVI.ini`, `ViceHook.*`, and other mods, and backs up replaced files. If RewindVI files are not installed (or the mods folder is empty), it asks `Run install.bat? [y/N]`. Options: `update.bat [PATH]`, `-ModsFolder DIR`, `-DryRun`, `-Verbose`, `-Yes`, `-Help`, `/?` (also supports `REWINDVI_RELEASE_URL` and `REWINDVI_REPO`). Its window also waits for a key before closing.
 
@@ -28,6 +28,8 @@ Manual install:
 1. Copy `RewindVI\RewindVI.luau` into `<mods>\scripts\`.
 2. Copy the 15 `RewindVI\lib\rewindvi_*.luau` files into `<mods>\scripts\lib\`.
 3. Copy `RewindVI\RewindVI_INI.asi` into `<mods>\` (beside `ViceHook.dll`). This companion ASI is required for `scripts\RewindVI.ini` persistence; without it, settings fall back to `scripts\.data\RewindVI.json`.
+4. Ensure `ViceHook.dll` and `ViceLuau.asi` (plus `ViceMenu.asi` if using `ui_mode = vicemenu`) from [ViceHook releases](https://github.com/0x000NULL/vicehook/releases/latest) are in `<mods>\`.
+5. Create or edit `<mods>\scripts\RewindVI.ini` and set `ui_mode = vicemenu` (or `ui_mode = native`) under `[General]`.
 
 ## Controls
 
@@ -35,12 +37,12 @@ All keyboard and gamepad bindings can be rebound live from the Settings menu or 
 
 | Action | Keyboard | Gamepad |
 |---|---|---|
-| Settings menu (open / close) | `\` (`Backslash`) | `LB` + `RS` |
+| Settings menu (open / close, both `ui_mode`s) | `\` (`Backslash`, `0xDC`) | `LB` + `RS` |
 | Time Stop (toggle) | `Z` *(alt: `PageUp`)* | `RB` + `Y` |
 | Slow-Mo (toggle) | `Alt` *(clean tap; alt: `PageDown`)* | `RB` + `X` |
 | Slow-Mo speed `-` / `+` *(while in Slow-Mo)* | `←` / `→` | `DOWN` / `UP` |
-| Rewind (hold) | `T` | `RB` + `A` |
-| Rewind speed `0.5×` / `1×` / `2×` / `4×` *(while rewinding)* | `-` / `=` | `DOWN` / `UP` |
+| Rewind *(in development)* | `T` | `RB` + `A` |
+| Rewind speed *(in development)* | `-` / `=` | `DOWN` / `UP` |
 | Save bookmark | `Home` | `RB` + `LS` |
 | Restore bookmark | `End` | `RB` + `RS` |
 | Keep / Zero return velocity | `Shift` + `Home` *(unbound direct key)* | `RB` + `B` |
@@ -50,6 +52,8 @@ All keyboard and gamepad bindings can be rebound live from the Settings menu or 
 **Menu navigation** (when the Settings menu is open): `↑` / `↓` (D-pad `↑` / `↓`) move, `←` / `→` (D-pad `←` / `→`) adjust, `Enter` (`A`) toggle / capture bind / run action, `Delete` (`X`) clear bind, `Esc` or `Backspace` (`B`) close menu or cancel capture.
 
 Notes on defaults:
+- Only **one** settings UI loads based on `[General].ui_mode` in `scripts\RewindVI.ini` (`vicemenu` or `native`, never both), and RewindVI's menu hotkey (`key_menu`) defaults to `\` (`Backslash`, `0xDC`) in **both** modes (never `F4`).
+- `ViceMenu.asi` itself keeps its own hotkey (`open=F4` in `ViceMenu.ini`, which overlaps `Kerosene.asi` if both are loaded). In `ui_mode = vicemenu`, pressing `\` opens RewindVI's ViceMenu page directly via `menuPageOpen`; if you also want to move ViceMenu's own hotkey to `\`, set `open=0xDC` (not `Backslash`) under `[keys]` in `ViceMenu.ini`.
 - Avoids keys and chords used by ViceHook (`` ` ``, `Insert`), ViceMenu (`F4`, `RB+RIGHT`), VISE (`RB+LEFT`), Kerosene (`F2/F3/F4/F11/F12`, `RB+LEFT`), VODKA (`F5–F11`, `[`/`]` aim sensitivity), VI Emotes (`DPAD_LEFT`), Drug Dealer (`LB+RIGHT`, `LB+DOWN`), and Web Swing (`LB+RIGHT`).
 - `Alt` triggers Slow-Mo only on a clean tap-release (`< 0.35 s`) with no chord modifier or other key freshly pressed during the hold, so `Alt+Tab`, `Alt+Enter`, `Alt+F4`, `Alt+U`, and `Alt+O` do not toggle Slow-Mo (tapping `Alt` while walking with held `W/A/S/D` still works).
 - If your layout maps `Z` to radar zoom, rebind Time Stop to `PageUp`.
@@ -58,13 +62,13 @@ Notes on defaults:
 
 ## Features
 
-- **Time Stop** — freezes the world (and optionally up to 16 tracked world vehicles) until you press the key again.
+- **Time Stop** — two modes (`time_stop_mode`): **`all`** (default) freezes the player, player's vehicle, and the world (plus optionally up to 16 tracked world vehicles); **`world_only`** lets the player walk and drive freely while pausing the clock and freezing up to 64 nearby vehicles and 64 nearby peds (with dynamic unfreeze if you enter a frozen car, and velocity restored on exit).
 - **Persistent Slow-Mo** — player-controlled slow motion that stays enabled across actions that normally cancel Jason's Focus, with automatic pause and resume through death, character switch, or mover changes. Adjust speed on the fly from `0.05×` to `1.00×` (default `0.30×`, step `0.05×`). Uses continuous `timescale` by default; an optional `focus` backend suppresses Focus screen/audio effects and keeps the meter pinned.
-- **Rewind** — BeamNG-style: hold the key and the last few minutes of your own movement, plus up to 16 nearby vehicles and peds, play backwards at `0.5×` / `1×` / `2×` / `4×`. Release to resume from that moment.
+- **Rewind *(in development)*** — currently disabled in the UI and runtime (`REWIND_ENABLED = false`; pressing the hotkey shows an in-development notice without recording snapshots). The `rewindvi_rewind.luau` and `rewindvi_ringbuf.luau` modules remain in `src\lib\` for contributors.
 - **Bookmarks & Return Velocity** — 10 persistent slots (`0..9`) with a **Keep / Zero** return velocity toggle (`preserve_velocity`): keep your saved momentum (`kinetic`, default) or arrive stopped (`static`) when restoring a bookmark or exiting rewind into Time Stop.
-- **Simple Settings HUD** — plain, unstyled top-left overlay (no ViceMenu, no mouse cursor) for toggling settings, Dev HUD, Return Velocity, Slow-Mo options, bookmark slot/policy, rebinding keyboard & gamepad controls (with conflict `[!]` and overlap `[~]` markers), and Save / Reload / Reset Defaults (2-step confirm).
+- **Settings UI (`ui_mode = vicemenu | native`)** — loads strictly one settings interface from `scripts\RewindVI.ini` (both default to `\` / `0xDC`): `vicemenu` registers a `ViceMenu > Plugins > RewindVI` page via `RewindVI_INI.asi` (without loading `rewindvi_menu.luau`), while `native` lazily loads the plain, unstyled top-left Luau overlay (no ViceMenu, no mouse cursor) for toggles, Dev HUD, Return Velocity, Slow-Mo options, bookmark slot/policy, live KB & gamepad bind capture (with conflict `[!]` and overlap `[~]` markers), and Save / Reload / Reset Defaults (2-step confirm).
 - **Toggleable Dev HUD** — compact corner status card with state, buffer fill/spans, bookmark slot + velocity policy, Slow-Mo telemetry, probe progress, and dev metrics (`hz`, `avg` ms, `mem` KB, `seg`), plus auto-expiring toasts. Toggle from the Settings menu or with `Shift+End` / `LB+LS`.
-- **Menu Input Blocking** — while the Settings menu is open (plus a `0.15–0.50 s` close-edge grace window until close keys release), game controls on player and frontend groups are blocked except camera look and walking/movement, and gameplay hotkeys are isolated so navigating or rebinding never triggers unintended game actions.
+- **Menu Input Blocking** — while the Settings menu is open (plus a `0.15–0.50 s` close-edge grace window until close keys release), `RewindVI_INI.asi` blocks game controls **every game frame** (not just on ~25 Hz Luau ticks) using `blockGameInput`, `blockGameKey`, and the `84`-control table except the `12` camera-look and walking/movement controls, and gameplay hotkeys are isolated so navigating (including arrows) or rebinding never triggers unintended game actions like the phone.
 - **`RewindVI.ini` Persistence** — human-readable INI settings stored at `<mods>\scripts\RewindVI.ini` through the companion `RewindVI_INI.asi` bridge, mirrored to `scripts\.data\RewindVI.json` via `vise.storage`.
 - **Stability & Recovery** — `pcall`-wrapped tick loop and per-step cleanup on error, panic, or unload; clock epoch-reset protection for long idle gaps; deferred Focus re-enable timers; debounced saves; atomic INI writes with retry/backoff and error codes; and installer backup/rollback.
 - **Panic** — one key (`Delete` or `RB+LB+BACK`) puts the world back to normal, whatever state the mod is in.
@@ -74,7 +78,8 @@ Notes on defaults:
 With `RewindVI_INI.asi` installed beside `ViceHook.dll`, settings are stored in `<mods>\scripts\RewindVI.ini` (and mirrored to `scripts\.data\RewindVI.json`). You can edit the file directly or use the in-game Settings menu (`\` / `LB+RS`).
 
 Sections:
-- `[General]` — `dev_hud_visible`, `preserve_velocity`, `world_stream_enabled`, `world_max_entities`, `world_scan_radius`, `time_stop_freeze_world`, `probe_enabled`, `probe_build_id`, `perf_log_interval_s`
+- `[General]` — `ui_mode` (`vicemenu` | `native`), `dev_hud_visible`, `preserve_velocity`, `world_stream_enabled`, `world_max_entities`, `world_scan_radius`, `time_stop_freeze_world`, `probe_enabled`, `probe_build_id`, `perf_log_interval_s`
+- `[TimeStop]` — `mode` (`all` | `world_only`)
 - `[SlowMo]` — `backend` (`timescale` | `focus`), `speed` (`0.05`–`1.00`), `speed_step` (`0.01`–`0.25`), `keep_on_action`, `restore_meter_on_exit`
 - `[Rewind]` — `speeds` (default `0.5, 1.0, 2.0, 4.0`), `speed_idx`
 - `[Bookmark]` — `slot` (`0`–`9`), `in_veh_policy` (`teleport_vehicle` | `exit_vehicle`), `distant_m`, `timeout_s`
@@ -103,13 +108,13 @@ Everything runs inside ViceHook's Luau VM (`vise.*` API) as flat scripts: `scrip
 | `rewindvi_math3d.luau` | Quantization, quaternion math, clamped Hermite, exit velocity |
 | `rewindvi_ringbuf.luau` | Pre-allocated binary ring buffers and sparse events |
 | `rewindvi_fsm.luau` | 5-state machine |
-| `rewindvi_timestop.luau` | Time Stop |
+| `rewindvi_timestop.luau` | Time Stop (`all` and `world_only` Free Player / Frozen World modes) |
 | `rewindvi_rewind.luau` | Rewind playback and restore |
 | `rewindvi_slowmo.luau` | Persistent Slow-Mo (`timescale` + `focus` backends) and FX suppression |
 | `rewindvi_bookmark.luau` | Bookmark save/restore and return velocity policy |
-| `rewindvi_hud.luau` | Toggleable Dev HUD overlay and toasts |
+| `rewindvi_hud.luau` | Toggleable Dev HUD overlay (`FROZEN(ALL)` / `FROZEN(WORLD)`) and toasts |
 | `rewindvi_menu.luau` | Unstyled Settings menu, bind capture, close-edge grace state |
-| `RewindVI_INI.asi` | Native Win32 bridge (`src\bridge\rewindvi_ini_bridge.c`, `KERNEL32.dll` + CRT only) for `scripts\RewindVI.ini` atomic read/write via ViceHook events |
+| `RewindVI_INI.asi` | Native Win32 bridge (`src\bridge\rewindvi_ini_bridge.c`, `KERNEL32.dll` + CRT only) for atomic `scripts\RewindVI.ini` read/write, per-frame menu input lock (`500 ms` watchdog), and read-only `worldGetAll` entity scan |
 
 ### Tick loop and error handling
 
@@ -158,12 +163,10 @@ Holding `T` (or `RB+A`) moves the cursor back through Stream A. Speeds are `{0.5
 
 ### Time Stop
 
-`Z` (or `RB+Y`) captures the mover's raw pose, rotation, linear/angular velocity and clock time, then:
+`Z` (or `RB+Y`) toggles Time Stop using `time_stop_mode` (Settings menu **"Time Stop Mode"** row right after **"Freeze World On Stop"**, or `[TimeStop]` `mode` in `RewindVI.ini`; Dev HUD displays `FROZEN(ALL)` / `FROZEN(WORLD)`):
 
-- freezes the mover (`FREEZE_ENTITY_POSITION(true)`) and, with `time_stop_freeze_world = true`, up to 16 tracked world vehicles;
-- pauses the game clock (`PAUSE_CLOCK(true, false)`) and re-asserts `SET_TIME_SCALE(s_stop)` every tick (the engine resets time scale each frame);
-- records the maximum drift from the anchor each tick and re-pins position + freeze whenever drift exceeds `REPIN_DRIFT_M = 0.01 m`;
-- on exit restores the saved clock date/time, unfreezes everything, sets velocity back, unpauses the clock and resets time scale effects. If entered from rewind, the rewind exit updates the Time Stop anchor instead of restoring velocity immediately.
+- **`all` (default):** captures the mover's raw pose, rotation, linear/angular velocity and clock time, freezes the mover (`FREEZE_ENTITY_POSITION(true)`) and (with `time_stop_freeze_world = true`) up to 16 tracked world vehicles, pauses the game clock (`PAUSE_CLOCK(true, false)`), re-asserts `SET_TIME_SCALE(s_stop)` every tick, and re-pins whenever drift exceeds `REPIN_DRIFT_M = 0.01 m`. On exit restores the saved clock date/time, unfreezes everything, restores velocity, unpauses the clock and resets time scale effects. If entered from rewind, the rewind exit updates the Time Stop anchor instead of restoring velocity immediately.
+- **`world_only` (Free Player / Frozen World):** keeps `SET_TIME_SCALE(1.0)` and leaves the player ped and current vehicle unfrozen so you can walk and drive freely, pauses and drift-pins the game clock, and runs a zero-alloc 4-pool freeze engine inside `RewindVI_INI.asi` (`worldGetAll`, 10 Hz discovery / 60 Hz re-assert, `500 ms` watchdog; up to `1024` vehicles, `1024` peds, `2048` objects, `256` pickups). Saved velocities are restored when leaving range, entering a frozen vehicle (unfreezes with zero velocity), exiting a vehicle (post-exit grace window protects the player's car from mid-exit freezing), or on exit / panic / error / unload (`model_u32`-guarded cleanup).
 
 ### Slow-Mo
 
@@ -186,9 +189,9 @@ In optional `focus` mode (`[SlowMo] backend = focus`):
 
 ### Settings menu, input blocking, and INI bridge
 
-- **Menu (`rewindvi_menu.luau`)**: plain dark panel drawn directly via `vise.ui.draw_rect` / `draw_text` (`14`-row scroll window, zero mouse, zero ViceMenu, avoids ViceLuau static widget bugs). Config changes debounce-save after `0.5 s`; bind changes save immediately. `capture` polls Win32 VKs (skipping mouse, `Esc`, Win/Apps, IME, and ViceLuau's gamepad VK leak range `0xC3..0xD2`) and up to 3-button gamepad combos with a `5.0 s` timeout.
-- **Control blocking (`rewindvi_natives.luau`)**: every tick while the menu is open (and across a `0.15–0.50 s` close-edge grace window until `Esc`, `Backspace`, `key_menu`, `B`, and `pad_menu` release), calls `DISABLE_ALL_CONTROL_ACTIONS(0)` and `DISABLE_ALL_CONTROL_ACTIONS(2)` (with verified fallback lists if either errors), then re-enables only the 12 camera-look and walking/movement control IDs on group `0`. Because RAGE resets control overrides every frame, closing the menu, panicking, erroring, or unloading restores normal controls automatically.
-- **INI bridge (`RewindVI_INI.asi` / `rewindvi_ini.luau`)**: exchanges `rewindvi:ini_ready`, `rewindvi:ini_load`, `rewindvi:ini_loaded`, `rewindvi:ini_save`, and `rewindvi:ini_saved` events with `RewindVI.luau`. Saves write to a unique `<path>.<pid>.<seq>.tmp` file, flush, and commit via `MoveFileExW(REPLACE_EXISTING|WRITE_THROUGH)` → `ReplaceFileW` (handles readers that hold `FILE_SHARE_READ|WRITE|DELETE`) → `MoveFileExW(REPLACE_EXISTING)` with bounded retry backoff (`{5, 10, 15, 25, 40, 60} ms`) and a guarded in-place fallback only for non-readonly, non-reparse sharing conflicts. Failures report exact Win32 codes (e.g. `rename_failed:5`) in `ViceHook.log`, status bar, and toast. A recursive `CRITICAL_SECTION` serializes concurrent or re-entrant events.
+- **Native menu (`rewindvi_menu.luau`, `ui_mode = native` only)**: plain dark panel drawn directly via `vise.ui.draw_rect` / `draw_text` (`14`-row scroll window, zero mouse, zero ViceMenu, avoids ViceLuau static widget bugs). Config changes debounce-save after `0.5 s`; bind changes save immediately. `capture` polls Win32 VKs (skipping mouse, `Esc`, Win/Apps, IME, and ViceLuau's gamepad VK leak range `0xC3..0xD2`) and up to 3-button gamepad combos with a `5.0 s` timeout. In `ui_mode = vicemenu`, `rewindvi_menu.luau` is never loaded and `RewindVI_INI.asi` registers the ViceMenu plugin page instead (opened directly by `\` / `0xDC` via `menuPageOpen`).
+- **Control blocking (`RewindVI_INI.asi` + `rewindvi_natives.luau`)**: because Luau ticks at ~25 Hz while the game renders at 60 FPS and RAGE resets `PAD::DISABLE_*` every frame, `RewindVI_INI.asi` runs the lock inside a `scriptWait(0u)` loop on the game script thread driven by a `150 ms` `rewindvi:menu_lock` heartbeat with an automatic **`500 ms` watchdog** (fails open on unload/error/stall). While active (menu open + `0.15–0.50 s` close-edge grace window until `Esc`, `Backspace`, `key_menu`, `B`, and `pad_menu` release), it applies `blockGameInput(VH_BLOCK_PAD_NAV | VH_BLOCK_MOUSE)` + `blockGameKey` (leaving `WASD`, `Ctrl`, `Alt`, `Win/Apps`, lock keys, `Insert`, `` ` ``, and `F1–F12` untouched so navigation, typing, and camera look work), calls `DISABLE_ALL_CONTROL_ACTIONS(0)` / `(2)`, disables the `84`-control player table (`52` frontend-shared with `disable_related=true` to stop arrow keys from leaking to the phone), and re-enables only the `12` camera-look and walking/movement control IDs on group `0`. Luau falls back to its own tick-level block only if the C bridge is absent.
+- **INI & world-scan bridge (`RewindVI_INI.asi` / `rewindvi_ini.luau`)**: exchanges `rewindvi:ini_ready`, `rewindvi:ini_load`, `rewindvi:ini_loaded`, `rewindvi:ini_save`, and `rewindvi:ini_saved` events (plus read-only `rewindvi:world_scan` → `rewindvi:world_entities` using `worldGetAll` for `world_only` Time Stop) with `RewindVI.luau`. Saves write to a unique `<path>.<pid>.<seq>.tmp` file, flush, and commit via `MoveFileExW(REPLACE_EXISTING|WRITE_THROUGH)` → `ReplaceFileW` (handles readers that hold `FILE_SHARE_READ|WRITE|DELETE`) → `MoveFileExW(REPLACE_EXISTING)` with bounded retry backoff (`{5, 10, 15, 25, 40, 60} ms`) and a guarded in-place fallback only for non-readonly, non-reparse sharing conflicts. Failures report exact Win32 codes (e.g. `rename_failed:5`) in `ViceHook.log`, status bar, and toast. A recursive `CRITICAL_SECTION` serializes concurrent or re-entrant events.
 
 ### Probe, HUD, and telemetry
 
@@ -198,14 +201,14 @@ In optional `focus` mode (`[SlowMo] backend = focus`):
 
 ## Uninstall
 
-Run `install.bat -Uninstall` (or pass `-ModsFolder <dir>`). It removes:
+Run `Uninstall.bat` (or `install.bat -Uninstall`; accepts `-ModsFolder <dir>`, `-DryRun`, `-Verbose`, `-Yes`). Interactive `Uninstall.bat` shows the launcher picker and asks for confirmation before removing:
 - `<mods>\scripts\RewindVI.luau`
 - `<mods>\scripts\lib\rewindvi_*.luau` (non-reparse files only)
 - `<mods>\RewindVI_INI.asi`
 - `<mods>\RewindVI.version`
 - matching `%LOCALAPPDATA%\RewindVI\path.txt`
 
-Preserved automatically: `scripts\RewindVI.ini`, `ViceHook.dll`, `ViceLuau.asi`, `RewindVI-backup\`, and all other mods or unrelated files in `scripts\lib\`.
+Preserved automatically: `scripts\RewindVI.ini`, `ViceHook.dll`, `ViceLuau.asi`, `ViceMenu.asi`, `RewindVI-backup\`, and all other mods or unrelated files in `scripts\lib\`.
 
 Manual uninstall: delete the files listed above and restore any backed-up files from `<mods>\RewindVI-backup\` if desired.
 
@@ -230,23 +233,23 @@ Manual uninstall: delete the files listed above and restore any backed-up files 
 | Game layer | VODKA 0.8.1 (`vodka-launcher.exe`) |
 | ViceHook | 0.28.1 (release `ee5d52a`) — `ViceHook.dll` + `ViceLuau.asi` in `%LOCALAPPDATA%\VODKA\mods` |
 | Shell / tools | Windows PowerShell 5.1.28000.3614, `curl.exe` 8.22.0 (built into Windows), Git 2.55.0, Python 3.14.7, MinGW-w64 `gcc` (C11) |
-| Mod build | RewindVI 1.0.0, Luau 0.751 (`tools\fetch_luau.ps1` installs `luau.exe`, `luau-compile.exe`, `luau-analyze.exe` into `tools\bin\`; the binaries are not committed), `RewindVI_INI.asi` (`67,930 B`, `KERNEL32.dll` + CRT only) |
-| Offline checks | `tools\check_luau.ps1` (16 `.luau` files, UTF-8 no BOM, `< 256 KiB`, compile + analyze), 9 Luau unit test suites (**47,011** assertions, 0 failed: `test_clock` 104, `test_config_hud_menu` 216, `test_fsm` 405, `test_keys_ini` 594, `test_math3d` 43035, `test_natives` 198, `test_rewind_bm_ts` 109, `test_ringbuf` 2204, `test_slowmo` 146), C bridge test `build\test_ini_bridge.exe` (**217 passed, 0 failed**), isolated Windows PowerShell 5.1 installer/updater/deploy smoke test (**106 passed, 0 failed**) |
-| CI workflow | GitHub Actions `.github/workflows/release.yml`: fetches Luau 0.751 via `tools\fetch_luau.ps1`, builds `RewindVI_INI.asi`, runs C + Luau tests, packages ZIP + `SHA256SUMS.txt`, runs smoke test on `windows-latest` (`pwsh`), publishes with `gh` on `ubuntu-latest` *(updated workflow not yet run on a remote runner)* |
+| Mod build | RewindVI 1.1.2 (Rewind marked in development / disabled), Luau 0.751 (`tools\fetch_luau.ps1` installs `luau.exe`, `luau-compile.exe`, `luau-analyze.exe` into `tools\bin\`; the binaries are not committed), `RewindVI_INI.asi` (`143,135 B`, `KERNEL32.dll` + CRT only) |
+| Offline checks | `tools\check_luau.ps1` (16 `.luau` files, UTF-8 no BOM, `< 256 KiB`, compile + analyze), 10 Luau unit test suites (**47,279** assertions, 0 failed: `test_clock` 104, `test_config_hud_menu` 331, `test_core_features` 96, `test_fsm` 408, `test_keys_ini` 1201, `test_math3d` 43035, `test_natives` 435, `test_rewind_bm_ts` 292, `test_ringbuf` 1219, `test_slowmo` 158), C bridge test `build\test_ini_bridge.exe` (**433 passed, 0 failed**) |
+| CI workflow | GitHub Actions `.github/workflows/release.yml`: fetches Luau 0.751 via `tools\fetch_luau.ps1`, builds `RewindVI_INI.asi`, runs C + Luau tests, packages ZIP + `SHA256SUMS.txt`, runs smoke test on `windows-latest` (`pwsh`), publishes with `gh` on `ubuntu-latest` |
 
 What the isolated Windows PowerShell 5.1 smoke test covers: CRLF/no-BOM/ASCII checks on `.bat`, no-BOM and AST parse on `.ps1`, YAML validation, unsafe URL rejections (`http://`, non-GitHub hosts, embedded credentials), dry-run, fresh install with `RewindVI_INI.asi` SHA-256 verification and identical-ASI hot-reload skip, rollback on failure, stale lib prune + backup, older ViceHook prompt (`n` keeps, live `y` download + backup verified), up-to-date no-op, real newer-release update preserving `RewindVI.ini` and other mods, corrupt SHA-256 / wrong size / Zip-Slip / Unix symlink / tampered ASI rejection, single window pause and `REWINDVI_NO_PAUSE=1`, uninstall preservation, missing-files prompt (`n`/`y`), special characters and spaces in mods paths (`(test) & [1]`, `mods&a^b!c`), locked/directory `RewindVI_INI.asi` rejection, and `tools\deploy.ps1`.
 
 ## Verified in game
 
-Live sessions on GTA VI `1.0.2.1` (VODKA 0.8.1, ViceHook 0.28.1) on the GIGABYTE G6X9MG laptop / Windows 11 build `28000` from the *Tested on* table confirmed:
+Verified in game by the maintainer on **GTA VI `1.0.2.1` (build `1794606036`)**, **VODKA `0.8.1`**, **ViceHook `0.28.1`** (`ViceHook.dll` + `ViceLuau.asi`), **Luau `0.751`**, and **RewindVI `1.1.2`** (`RewindVI_INI.asi` `143,135 B`) on the GIGABYTE G6X9MG laptop / Windows 11 build `28000` listed above:
 
-- **`RewindVI_INI.asi` handshake and save path** — `[RewindVI_INI] ready (scripts\RewindVI.ini)` at startup, settings survive a reload, and `ViceHook.log` shows no `INI save FAILED` lines (the `ReplaceFileW` commit and Win32 error reporting included).
-- **Settings menu and live input blocking** — the menu opens and closes with `\` and `LB` + `RS`; while it is open, gameplay controls are blocked except camera look and walking, `DISABLE_ALL_CONTROL_ACTIONS(0)` / `(2)` with the 12-control allowlist behaves as intended on build `1.0.2.1`, and closing the menu restores normal controls.
-- **`Alt` clean tap-release** — Slow-Mo toggles on a plain tap and does not fire on `Alt+Tab` / `Alt+Enter`.
-- **Rewind speed switching** — `RB` + `A` held rewind with D-pad `UP` / `DOWN` changing speed while the rewind is active.
-- **Panic** — `Delete` returns the world to normal from every state.
+- **`RewindVI_INI.asi` handshake and save path** — `[RewindVI_INI] ready` at startup, settings persist in `scripts\RewindVI.ini`, and `ViceHook.log` shows no `INI save FAILED` lines.
+- **Settings UI (`ui_mode = vicemenu | native`) and input blocking** — only the configured UI loads (`\` / `0xDC` default in both modes); gameplay controls are blocked every frame while open except camera look and walking, and closing the menu restores normal controls.
+- **`Alt` clean tap-release** — Slow-Mo toggles on a plain tap and ignores `Alt+Tab` / `Alt+Enter`.
+- **Time Stop (`all` / `world_only`), Slow-Mo (Jason & Lucia), Bookmarks, and Panic** — verified in game on the versions listed above; `Delete` returns the world to normal from every state.
+- **Rewind** — temporarily disabled (`REWIND_ENABLED = false`, marked `[In Dev]` / `RW: IN DEV`) while under development; the modules remain in `src\lib\` for contributors.
 
-**Known issue (gamepad):** opening the Settings menu with `LB` + `RS` also pulls out the in-game phone. Close it with `B` / `Back`; opening the menu with the keyboard (`\`) does not trigger it. The menu itself still opens and blocks controls correctly, so this is cosmetic.
+**Known issue (gamepad):** opening the Settings menu with `LB` + `RS` may also pull out the in-game phone on some layouts. Close it with `B` / `Back`; opening the menu with the keyboard (`\`) does not trigger it.
 
 ## License and disclaimer
 

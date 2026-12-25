@@ -54,6 +54,7 @@ end
 
 local function make_default_cfg(): any
 	return {
+		ui_mode = "vicemenu",
 		dev_hud_visible = true,
 		hud_visible = true,
 		preserve_velocity = true,
@@ -61,6 +62,7 @@ local function make_default_cfg(): any
 		world_stream_enabled = true,
 		world_max_entities = 16,
 		world_scan_radius = 85.0,
+		time_stop_mode = "all",
 		time_stop_freeze_world = true,
 		probe_enabled = true,
 		probe_build_id = 1794606036,
@@ -73,10 +75,19 @@ local function make_default_cfg(): any
 		restore_meter_on_exit = true,
 		rewind_speeds = { 0.5, 1.0, 2.0, 4.0 },
 		rewind_speed_idx = 2,
+		rewind_mode = "world",
+		rewind_anim_mode = "kinematic_vel",
 		bookmark_slot = 0,
 		bookmark_in_veh_policy = "teleport_vehicle",
 		bookmark_distant_m = 120.0,
 		bookmark_timeout_s = 5.0,
+		bm_post_repair_vehicle = true,
+		bm_post_heal_player = true,
+		bm_post_clear_wanted = false,
+		bm_post_refill_stamina = false,
+		bm_post_refill_focus = false,
+		bm_post_extinguish_fire = false,
+		bm_post_flip_upright = false,
 		key_menu = 0xDC,
 		key_freeze = 0x5A,
 		key_slowmo = 0x12,
@@ -123,8 +134,8 @@ local function test_vk_bidirectional_and_modifiers()
 		assert_eq(Keys.vk_to_name(vk), d, "vk_to_name digit " .. d)
 		assert_eq(Keys.name_to_vk(d), vk, "name_to_vk digit " .. d)
 	end
-	-- F1-F12
-	for i = 1, 12 do
+	-- F1-F24 (VICEMENU.md recommends F13-F24 as free keys)
+	for i = 1, 24 do
 		local vk = 0x6F + i
 		local fn = "F" .. tostring(i)
 		assert_eq(Keys.vk_to_name(vk), fn, "vk_to_name " .. fn)
@@ -176,6 +187,28 @@ local function test_vk_bidirectional_and_modifiers()
 	assert_eq(Keys.normalize_vk(0xA4), 0x12, "LAlt -> Alt")
 	assert_eq(Keys.normalize_vk(0xA5), 0x12, "RAlt -> Alt")
 	assert_eq(Keys.vk_to_name(0xA4), "Alt", "LAlt name -> Alt")
+
+	-- ViceMenu VH_ITEM_CHOICE key table consistency (0-based indices, no duplicate VKs, all safe/capturable except 0)
+	assert_eq(Keys.choice_index_to_vk(0), 0, "choice 0 is None")
+	assert_eq(Keys.vk_to_choice_index(0), 0, "None maps to choice 0")
+	local seen_vks: { [number]: boolean } = {}
+	for i = 1, #Keys.VICEMENU_KEY_CHOICES do
+		local entry = Keys.VICEMENU_KEY_CHOICES[i]
+		assert_eq(seen_vks[entry.vk], nil, "no duplicate VK in VICEMENU_KEY_CHOICES: " .. entry.name)
+		seen_vks[entry.vk] = true
+		assert_eq(Keys.vk_to_choice_index(entry.vk), i - 1, "vk_to_choice_index roundtrip " .. entry.name)
+		assert_eq(Keys.choice_index_to_vk(i - 1), entry.vk, "choice_index_to_vk roundtrip " .. entry.name)
+		assert_eq(Keys.vk_to_name(entry.vk), entry.name, "canonical name match " .. entry.name)
+		if entry.vk ~= 0 then
+			assert_eq(Keys.is_capturable_vk(entry.vk), true, "choice key capturable " .. entry.name)
+		end
+	end
+	assert_eq(Keys.vk_to_choice_index(0x2D), nil, "Insert excluded from ViceMenu choice list")
+	assert_eq(Keys.vk_to_choice_index(0xC0), nil, "Grave excluded from ViceMenu choice list")
+	assert_eq(Keys.vk_to_choice_index(0xE1), nil, "exotic VK returns nil so sync never overwrites it")
+	assert_eq(Keys.choice_index_to_vk(-1), nil, "negative choice idx -> nil")
+	assert_eq(Keys.choice_index_to_vk(999), nil, "out-of-range choice idx -> nil")
+	assert_eq(Keys.vk_to_choice_index(0x7C), Keys.vk_to_choice_index(Keys.name_to_vk("F13")), "F13 present in ViceMenu choice list")
 end
 
 local function test_capturable_vk_filter()
@@ -378,19 +411,29 @@ local function test_ini_schema_and_roundtrip()
 	assert_true(string.sub(text, 1, 3) ~= "\239\187\191", "serialized INI has no BOM")
 	assert_eq(string.find(text, "\r", 1, true), nil, "serialized INI uses LF")
 
-	-- Exact expected section order from #5
+	-- Exact expected section order from #5 (+ [TimeStop] between [General] and [SlowMo])
 	local s_gen = string.find(text, "[General]", 1, true)
+	local s_ts = string.find(text, "[TimeStop]", 1, true)
 	local s_sm = string.find(text, "[SlowMo]", 1, true)
 	local s_rw = string.find(text, "[Rewind]", 1, true)
 	local s_bm = string.find(text, "[Bookmark]", 1, true)
 	local s_kb = string.find(text, "[Keybinds]", 1, true)
 	local s_gp = string.find(text, "[Gamepad]", 1, true)
-	assert_true(s_gen and s_sm and s_rw and s_bm and s_kb and s_gp, "all 6 sections present")
-	assert_true(s_gen < s_sm and s_sm < s_rw and s_rw < s_bm and s_bm < s_kb and s_kb < s_gp, "deterministic section order")
+	assert_true(s_gen and s_ts and s_sm and s_rw and s_bm and s_kb and s_gp, "all 7 sections present")
+	assert_true(s_gen < s_ts and s_ts < s_sm and s_sm < s_rw and s_rw < s_bm and s_bm < s_kb and s_kb < s_gp, "deterministic section order")
 
 	-- Verify exact default lines match #5 schema
+	assert_true(string.find(text, "ui_mode = vicemenu", 1, true) ~= nil, "ui_mode = vicemenu line")
 	assert_true(string.find(text, "dev_hud_visible = true", 1, true) ~= nil, "dev_hud_visible line")
+	assert_true(string.find(text, "post_repair_vehicle = true", 1, true) ~= nil, "post_repair_vehicle line")
+	assert_true(string.find(text, "post_heal_player = true", 1, true) ~= nil, "post_heal_player line")
+	assert_true(string.find(text, "post_clear_wanted = false", 1, true) ~= nil, "post_clear_wanted line")
+	assert_true(string.find(text, "post_refill_stamina = false", 1, true) ~= nil, "post_refill_stamina line")
+	assert_true(string.find(text, "post_refill_focus = false", 1, true) ~= nil, "post_refill_focus line")
+	assert_true(string.find(text, "post_extinguish_fire = false", 1, true) ~= nil, "post_extinguish_fire line")
+	assert_true(string.find(text, "post_flip_upright = false", 1, true) ~= nil, "post_flip_upright line")
 	assert_true(string.find(text, "preserve_velocity = true", 1, true) ~= nil, "preserve_velocity line")
+	assert_true(string.find(text, "[TimeStop]\nmode = all", 1, true) ~= nil, "timestop mode = all line")
 	assert_true(string.find(text, "backend = timescale", 1, true) ~= nil, "backend line")
 	assert_true(string.find(text, "speed = 0.30", 1, true) ~= nil, "speed = 0.30 line")
 	assert_true(string.find(text, "speeds = 0.5, 1.0, 2.0, 4.0", 1, true) ~= nil, "speeds line")
@@ -400,11 +443,13 @@ local function test_ini_schema_and_roundtrip()
 
 	-- Full round-trip with customized values (start from totally different base_cfg)
 	local custom = {
+		ui_mode = "native",
 		dev_hud_visible = false,
 		preserve_velocity = false,
 		world_stream_enabled = false,
 		world_max_entities = 8,
 		world_scan_radius = 123.5,
+		time_stop_mode = "world_only",
 		time_stop_freeze_world = false,
 		probe_enabled = false,
 		probe_build_id = 42,
@@ -416,10 +461,19 @@ local function test_ini_schema_and_roundtrip()
 		restore_meter_on_exit = false,
 		rewind_speeds = { 0.25, 0.75, 1.5, 3.0, 6.0 },
 		rewind_speed_idx = 5,
+		rewind_mode = "player",
+		rewind_anim_mode = "frozen",
 		bookmark_slot = 7,
 		bookmark_in_veh_policy = "exit_vehicle",
 		bookmark_distant_m = 250.25,
 		bookmark_timeout_s = 12.0,
+		bm_post_repair_vehicle = false,
+		bm_post_heal_player = false,
+		bm_post_clear_wanted = true,
+		bm_post_refill_stamina = true,
+		bm_post_refill_focus = true,
+		bm_post_extinguish_fire = true,
+		bm_post_flip_upright = true,
 		key_menu = 0x70, -- F1
 		key_freeze = 0x5A, -- Z
 		key_slowmo = 0x39, -- 9
@@ -451,6 +505,7 @@ local function test_ini_schema_and_roundtrip()
 	local custom_ini = Ini.serialize(custom, Keys)
 	local roundtrip, warnings = Ini.apply_to_config(custom_ini, make_default_cfg(), Keys)
 	assert_eq(#warnings, 0, "custom round-trip has 0 warnings")
+	assert_eq(roundtrip.ui_mode, "native", "rt ui_mode")
 	assert_eq(roundtrip.dev_hud_visible, false, "rt dev_hud_visible")
 	assert_eq(roundtrip.hud_visible, false, "rt hud_visible synced")
 	assert_eq(roundtrip.preserve_velocity, false, "rt preserve_velocity")
@@ -458,6 +513,7 @@ local function test_ini_schema_and_roundtrip()
 	assert_eq(roundtrip.world_stream_enabled, false, "rt world_stream_enabled")
 	assert_eq(roundtrip.world_max_entities, 8, "rt world_max_entities")
 	assert_near(roundtrip.world_scan_radius, 123.5, 1e-6, "rt world_scan_radius")
+	assert_eq(roundtrip.time_stop_mode, "world_only", "rt time_stop_mode")
 	assert_eq(roundtrip.time_stop_freeze_world, false, "rt time_stop_freeze_world")
 	assert_eq(roundtrip.probe_enabled, false, "rt probe_enabled")
 	assert_eq(roundtrip.probe_build_id, 42, "rt probe_build_id")
@@ -470,10 +526,19 @@ local function test_ini_schema_and_roundtrip()
 	assert_eq(roundtrip.restore_meter_on_exit, false, "rt restore_meter_on_exit")
 	assert_arr_eq(roundtrip.rewind_speeds, { 0.25, 0.75, 1.5, 3.0, 6.0 }, "rt rewind_speeds")
 	assert_eq(roundtrip.rewind_speed_idx, 5, "rt rewind_speed_idx")
+	assert_eq(roundtrip.rewind_mode, "player", "rt rewind_mode")
+	assert_eq(roundtrip.rewind_anim_mode, "frozen", "rt rewind_anim_mode")
 	assert_eq(roundtrip.bookmark_slot, 7, "rt bookmark_slot")
 	assert_eq(roundtrip.bookmark_in_veh_policy, "exit_vehicle", "rt bookmark_in_veh_policy")
 	assert_near(roundtrip.bookmark_distant_m, 250.25, 1e-6, "rt bookmark_distant_m")
 	assert_near(roundtrip.bookmark_timeout_s, 12.0, 1e-6, "rt bookmark_timeout_s")
+	assert_eq(roundtrip.bm_post_repair_vehicle, false, "rt bm_post_repair_vehicle")
+	assert_eq(roundtrip.bm_post_heal_player, false, "rt bm_post_heal_player")
+	assert_eq(roundtrip.bm_post_clear_wanted, true, "rt bm_post_clear_wanted")
+	assert_eq(roundtrip.bm_post_refill_stamina, true, "rt bm_post_refill_stamina")
+	assert_eq(roundtrip.bm_post_refill_focus, true, "rt bm_post_refill_focus")
+	assert_eq(roundtrip.bm_post_extinguish_fire, true, "rt bm_post_extinguish_fire")
+	assert_eq(roundtrip.bm_post_flip_upright, true, "rt bm_post_flip_upright")
 	assert_eq(roundtrip.key_menu, 0x70, "rt key_menu")
 	assert_eq(roundtrip.key_slowmo_down, 0x30, "rt key_slowmo_down = digit 0")
 	assert_eq(roundtrip.key_bm_save, 0xC0, "rt key_bm_save = Grave")
@@ -494,9 +559,14 @@ local function test_ini_validation_warnings_and_aliases()
 	local base = make_default_cfg()
 	local raw = [[
 [General]
+ui_mode = VICE ; inline comment
 dev_hud_visible = maybe
 world_max_entities = 99
 mystery = 123
+
+[TimeStop]
+mode = hyperfreeze
+bogus_ts = 1
 
 [SlowMo]
 backend = turbo
@@ -536,8 +606,13 @@ foo = bar
 	assert_eq(base.bookmark_mode, "kinetic", "base_cfg bookmark_mode untouched")
 
 	-- Invalid values keep base; clamped values clamp; valid aliases apply
+	assert_eq(cfg.ui_mode, "vicemenu", "ui_mode alias VICE -> vicemenu")
 	assert_eq(cfg.dev_hud_visible, true, "invalid bool kept base")
-	assert_eq(cfg.world_max_entities, 16, "max entities clamped to 16")
+	local bad_ui_cfg, bad_ui_w = Ini.apply_to_config("[General]\nui_mode = holograms\n", base, Keys)
+	assert_eq(bad_ui_cfg.ui_mode, "vicemenu", "invalid ui_mode keeps base")
+	assert_true(#bad_ui_w == 1, "invalid ui_mode emits warning")
+	assert_eq(cfg.world_max_entities, 32, "max entities clamped to 32")
+	assert_eq(cfg.time_stop_mode, "all", "invalid [TimeStop].mode kept base")
 	assert_eq(cfg.slowmo_backend, "timescale", "invalid backend kept base")
 	assert_near(cfg.slowmo_speed, 0.05, 1e-6, "speed clamped to 0.05")
 	assert_near(cfg.timescale_factor, 0.05, 1e-6, "timescale_factor synced on clamp")
@@ -559,14 +634,42 @@ foo = bar
 	assert_arr_eq(cfg.pad_speed_up, { "Y" }, "speed_up alias + TRIANGLE -> Y")
 	assert_true(#warnings >= 12, "all validation/unknown warnings collected")
 
-	-- Confirm unknown section warning emitted
+	-- Confirm unknown section warning emitted AND unknown keys/sections preserved on re-serialize!
 	local saw_extra = false
 	for _, w in ipairs(warnings) do
-		if string.find(w, "extrasection", 1, true) ~= nil then
+		if string.find(w, "extrasection", 1, true) ~= nil and string.find(w, "preserved", 1, true) ~= nil then
 			saw_extra = true
 		end
 	end
-	assert_true(saw_extra, "unknown section warning reported")
+	assert_true(saw_extra, "unknown section preserved warning reported")
+
+	-- Re-serialize with extras and verify unknown keys + sections survive round-trip
+	local cfg_ext, w_ext, extras = Ini.apply_to_config(raw, base, Keys)
+	assert_true(#w_ext >= 12 and type(extras) == "table", "extras table returned")
+	local re_ini = Ini.serialize(cfg_ext, Keys, extras)
+	assert_true(string.find(re_ini, "mystery = 123", 1, true) ~= nil, "unknown key in [General] preserved")
+	assert_true(string.find(re_ini, "bogus_ts = 1", 1, true) ~= nil, "unknown key in [TimeStop] preserved")
+	assert_true(string.find(re_ini, "[extrasection]", 1, true) ~= nil, "unknown section preserved")
+	assert_true(string.find(re_ini, "foo = bar", 1, true) ~= nil, "unknown section entry preserved")
+
+	-- Corrupt/empty/missing keybind lines must NEVER wipe existing binds
+	local corrupt_kb = "[Keybinds]\nfreeze = \nrewind = ???\nslowmo = Escape\nbm_save = 0xC3\n"
+	local ck_cfg, ck_w = Ini.apply_to_config(corrupt_kb, base, Keys)
+	assert_eq(ck_cfg.key_freeze, base.key_freeze, "empty keybind keeps base")
+	assert_eq(ck_cfg.key_rewind, base.key_rewind, "garbage keybind keeps base")
+	assert_eq(ck_cfg.key_slowmo, base.key_slowmo, "Escape keybind keeps base")
+	assert_eq(ck_cfg.key_bm_save, base.key_bm_save, "pad-leak keybind keeps base")
+	assert_true(#ck_w >= 4, "corrupt keybinds emit warnings")
+
+	local both_unbound = "[Keybinds]\nmenu = None\npanic = None\n[Gamepad]\nmenu = None\npanic = None\n"
+	local _, bu_w = Ini.apply_to_config(both_unbound, base, Keys)
+	local saw_lockout_warn = false
+	for _, w in ipairs(bu_w) do
+		if string.find(w, "anti-lockout", 1, true) ~= nil then
+			saw_lockout_warn = true
+		end
+	end
+	assert_true(saw_lockout_warn, "anti-lockout warning emitted when both KB+Pad unbound")
 end
 
 local function test_alt_tap_guard()
@@ -630,6 +733,29 @@ local function test_alt_tap_guard()
 	assert_eq(Keys.step_alt_tap_guard(st, 7.00, kd, kp), false, "wait_release blocks held Alt")
 	down[0x12] = false
 	assert_eq(Keys.step_alt_tap_guard(st, 7.05, kd, kp), false, "wait_release clears cleanly without firing")
+
+	-- Non-ALT_CHORD_VKS key becoming down (without just_pressed firing at 25 Hz) STILL cancels Alt tap!
+	down[0x12] = true; pressed[0x12] = true
+	Keys.step_alt_tap_guard(st, 8.00, kd, kp)
+	pressed[0x12] = false
+	down[0x43] = true -- C held without pressed edge (missed between 60 FPS frame and 25 Hz tick)
+	Keys.step_alt_tap_guard(st, 8.05, kd, kp)
+	down[0x43] = false; down[0x12] = false
+	assert_eq(Keys.step_alt_tap_guard(st, 8.10, kd, kp), false, "Alt+C (missed pressed edge) suppressed")
+
+	-- abort_tap=true (focus loss / discontinuity / ViceMenu open) suppresses Alt-Tab false-positive
+	down[0x12] = true; pressed[0x12] = true
+	Keys.step_alt_tap_guard(st, 9.00, kd, kp)
+	pressed[0x12] = false
+	assert_eq(Keys.step_alt_tap_guard(st, 9.10, kd, kp, true), false, "abort_tap suppresses active Alt")
+	down[0x12] = false
+	assert_eq(Keys.step_alt_tap_guard(st, 9.15, kd, kp, false), false, "abort_tap prevents release misfire")
+
+	-- Backward clock jump cancels Alt tap safely
+	down[0x12] = true; pressed[0x12] = true
+	Keys.step_alt_tap_guard(st, 10.00, kd, kp)
+	pressed[0x12] = false; down[0x12] = false
+	assert_eq(Keys.step_alt_tap_guard(st, 9.90, kd, kp), false, "backward clock jump cancels Alt tap")
 end
 
 test_vk_bidirectional_and_modifiers()

@@ -301,9 +301,34 @@ local function fmt_speeds(val: any): string
 	return "0.5, 1.0, 2.0, 4.0"
 end
 
+local function append_extra_keys(lines: { string }, extra_keys: any?, lower_sec: string)
+	if type(extra_keys) ~= "table" then
+		return
+	end
+	local bucket = extra_keys[lower_sec]
+	if type(bucket) ~= "table" then
+		return
+	end
+	local names: { string } = {}
+	for k in pairs(bucket) do
+		names[#names + 1] = k
+	end
+	table.sort(names)
+	for i = 1, #names do
+		local k = names[i]
+		local v = bucket[k]
+		if type(v) == "string" then
+			lines[#lines + 1] = k .. " = " .. v
+		end
+	end
+end
+
 -- Serialize a config table into the exact deterministic commented RewindVI.ini schema.
-function M.serialize(cfg: any, keys_mod: any?): string
+-- Optional `extras` (3rd return value of apply_to_config) preserves unknown keys/sections verbatim.
+function M.serialize(cfg: any, keys_mod: any?, extras: any?): string
 	local c = if type(cfg) == "table" then cfg else {}
+	local extra_keys = if type(extras) == "table" then extras.keys else nil
+	local extra_secs = if type(extras) == "table" then extras.sections else nil
 
 	local dev_hud = c.dev_hud_visible
 	if dev_hud == nil then
@@ -317,10 +342,18 @@ function M.serialize(cfg: any, keys_mod: any?): string
 			preserve_vel = false
 		end
 	end
+	local ts_mode = if c.time_stop_mode == "world_only" or c.time_stop_mode == "all"
+		then c.time_stop_mode
+		else "all"
 	local slowmo_backend = if c.slowmo_backend == "focus" or c.slowmo_backend == "timescale"
 		then c.slowmo_backend
 		else "timescale"
 	local slowmo_speed = if c.slowmo_speed ~= nil then c.slowmo_speed else c.timescale_factor
+	local ui_mode_raw = if type(c.ui_mode) == "string" then string.lower(trim(c.ui_mode)) else "vicemenu"
+	if ui_mode_raw == "vice" then
+		ui_mode_raw = "vicemenu"
+	end
+	local ui_mode = if ui_mode_raw == "native" then "native" else "vicemenu"
 	local veh_policy = if c.bookmark_in_veh_policy == "exit_vehicle" or c.bookmark_in_veh_policy == "teleport_vehicle"
 		then c.bookmark_in_veh_policy
 		else "teleport_vehicle"
@@ -328,6 +361,7 @@ function M.serialize(cfg: any, keys_mod: any?): string
 	local lines: { string } = {
 		"; RewindVI settings (human-readable key names; \"None\" = unbound)",
 		"[General]",
+		"ui_mode = " .. ui_mode,
 		"dev_hud_visible = " .. fmt_bool(dev_hud, true),
 		"preserve_velocity = " .. fmt_bool(preserve_vel, true),
 		"world_stream_enabled = " .. fmt_bool(c.world_stream_enabled, true),
@@ -337,37 +371,99 @@ function M.serialize(cfg: any, keys_mod: any?): string
 		"probe_enabled = " .. fmt_bool(c.probe_enabled, true),
 		"probe_build_id = " .. fmt_int(c.probe_build_id, 1794606036),
 		"perf_log_interval_s = " .. fmt_float_clean(c.perf_log_interval_s, 10.0),
-		"",
-		"[SlowMo]",
-		"backend = " .. slowmo_backend,
-		"speed = " .. fmt_float_fixed2(slowmo_speed, 0.30),
-		"speed_step = " .. fmt_float_fixed2(c.slowmo_speed_step, 0.05),
-		"keep_on_action = " .. fmt_bool(c.slowmo_keep_on_action, true),
-		"restore_meter_on_exit = " .. fmt_bool(c.restore_meter_on_exit, true),
-		"",
-		"[Rewind]",
-		"speeds = " .. fmt_speeds(c.rewind_speeds),
-		"speed_idx = " .. fmt_int(c.rewind_speed_idx, 2),
-		"",
-		"[Bookmark]",
-		"slot = " .. fmt_int(c.bookmark_slot, 0),
-		"in_veh_policy = " .. veh_policy,
-		"distant_m = " .. fmt_float_clean(c.bookmark_distant_m, 120.0),
-		"timeout_s = " .. fmt_float_clean(c.bookmark_timeout_s, 5.0),
-		"",
-		"[Keybinds]",
 	}
+	append_extra_keys(lines, extra_keys, "general")
 
+	lines[#lines + 1] = ""
+	lines[#lines + 1] = "[TimeStop]"
+	lines[#lines + 1] = "mode = " .. ts_mode
+	append_extra_keys(lines, extra_keys, "timestop")
+
+	lines[#lines + 1] = ""
+	lines[#lines + 1] = "[SlowMo]"
+	lines[#lines + 1] = "backend = " .. slowmo_backend
+	lines[#lines + 1] = "speed = " .. fmt_float_fixed2(slowmo_speed, 0.30)
+	lines[#lines + 1] = "speed_step = " .. fmt_float_fixed2(c.slowmo_speed_step, 0.05)
+	lines[#lines + 1] = "keep_on_action = " .. fmt_bool(c.slowmo_keep_on_action, true)
+	lines[#lines + 1] = "restore_meter_on_exit = " .. fmt_bool(c.restore_meter_on_exit, true)
+	append_extra_keys(lines, extra_keys, "slowmo")
+
+	local rw_mode_raw = if type(c.rewind_mode) == "string" then string.lower(trim(c.rewind_mode)) else nil
+	local rw_mode: string
+	if rw_mode_raw == "player" or rw_mode_raw == "world" then
+		rw_mode = rw_mode_raw
+	elseif c.world_stream_enabled == false then
+		rw_mode = "player"
+	else
+		rw_mode = "world"
+	end
+	local rw_anim_raw = if type(c.rewind_anim_mode) == "string" then string.lower(trim(c.rewind_anim_mode)) else "kinematic_vel"
+	local rw_anim_mode = if rw_anim_raw == "frozen" then "frozen" else "kinematic_vel"
+
+	lines[#lines + 1] = ""
+	lines[#lines + 1] = "[Rewind]"
+	lines[#lines + 1] = "speeds = " .. fmt_speeds(c.rewind_speeds)
+	lines[#lines + 1] = "speed_idx = " .. fmt_int(c.rewind_speed_idx, 2)
+	lines[#lines + 1] = "mode = " .. rw_mode
+	lines[#lines + 1] = "anim_mode = " .. rw_anim_mode
+	append_extra_keys(lines, extra_keys, "rewind")
+
+	lines[#lines + 1] = ""
+	lines[#lines + 1] = "[Bookmark]"
+	lines[#lines + 1] = "slot = " .. fmt_int(c.bookmark_slot, 0)
+	lines[#lines + 1] = "in_veh_policy = " .. veh_policy
+	lines[#lines + 1] = "distant_m = " .. fmt_float_clean(c.bookmark_distant_m, 120.0)
+	lines[#lines + 1] = "timeout_s = " .. fmt_float_clean(c.bookmark_timeout_s, 5.0)
+	lines[#lines + 1] = "post_repair_vehicle = " .. fmt_bool(c.bm_post_repair_vehicle, true)
+	lines[#lines + 1] = "post_heal_player = " .. fmt_bool(c.bm_post_heal_player, true)
+	lines[#lines + 1] = "post_clear_wanted = " .. fmt_bool(c.bm_post_clear_wanted, false)
+	lines[#lines + 1] = "post_refill_stamina = " .. fmt_bool(c.bm_post_refill_stamina, false)
+	lines[#lines + 1] = "post_refill_focus = " .. fmt_bool(c.bm_post_refill_focus, false)
+	lines[#lines + 1] = "post_extinguish_fire = " .. fmt_bool(c.bm_post_extinguish_fire, false)
+	lines[#lines + 1] = "post_flip_upright = " .. fmt_bool(c.bm_post_flip_upright, false)
+	append_extra_keys(lines, extra_keys, "bookmark")
+
+	lines[#lines + 1] = ""
+	lines[#lines + 1] = "[Keybinds]"
 	for i = 1, #KEYBIND_FIELDS do
 		local f = KEYBIND_FIELDS[i]
 		lines[#lines + 1] = f.ini .. " = " .. fmt_key(c[f.cfg], keys_mod)
 	end
+	append_extra_keys(lines, extra_keys, "keybinds")
 
 	lines[#lines + 1] = ""
 	lines[#lines + 1] = "[Gamepad]"
 	for i = 1, #GAMEPAD_FIELDS do
 		local f = GAMEPAD_FIELDS[i]
 		lines[#lines + 1] = f.ini .. " = " .. fmt_pad(c[f.cfg], keys_mod)
+	end
+	append_extra_keys(lines, extra_keys, "gamepad")
+
+	if type(extra_secs) == "table" then
+		local sec_names: { string } = {}
+		for sec_name, kv in pairs(extra_secs) do
+			if sec_name ~= "" and type(kv) == "table" then
+				sec_names[#sec_names + 1] = sec_name
+			end
+		end
+		table.sort(sec_names)
+		for i = 1, #sec_names do
+			local sec_name = sec_names[i]
+			local kv = extra_secs[sec_name]
+			lines[#lines + 1] = ""
+			lines[#lines + 1] = "[" .. sec_name .. "]"
+			local keys: { string } = {}
+			for k in pairs(kv) do
+				keys[#keys + 1] = k
+			end
+			table.sort(keys)
+			for j = 1, #keys do
+				local k = keys[j]
+				if type(kv[k]) == "string" then
+					lines[#lines + 1] = k .. " = " .. kv[k]
+				end
+			end
+		end
 	end
 
 	return table.concat(lines, "\n") .. "\n"
@@ -479,7 +575,13 @@ local function pick_raw(sec: { [string]: string }, keys: { string }, seen: { [st
 	return chosen
 end
 
-local function warn_unknown_keys(sec_name: string, sec: { [string]: string }?, seen: { [string]: boolean }, warnings: { string })
+local function warn_unknown_keys(
+	sec_name: string,
+	sec: { [string]: string }?,
+	seen: { [string]: boolean },
+	warnings: { string },
+	extra_keys: { [string]: { [string]: string } }
+)
 	if sec == nil then
 		return
 	end
@@ -490,16 +592,27 @@ local function warn_unknown_keys(sec_name: string, sec: { [string]: string }?, s
 		end
 	end
 	table.sort(unknowns)
-	for i = 1, #unknowns do
-		warnings[#warnings + 1] = string.format("unknown key [%s].%s (ignored)", sec_name, unknowns[i])
+	if #unknowns > 0 then
+		local bucket: { [string]: string } = {}
+		extra_keys[sec_name] = bucket
+		for i = 1, #unknowns do
+			local k = unknowns[i]
+			bucket[k] = sec[k]
+			warnings[#warnings + 1] = string.format("unknown key [%s].%s (preserved)", sec_name, k)
+		end
 	end
 end
 
 -- Apply INI text onto a copy of base_cfg without mutating base_cfg.
--- Never throws; returns (cfg, warnings). Invalid fields keep base_cfg values and emit warnings.
-function M.apply_to_config(ini_text: any, base_cfg: any, keys_mod: any?): (any, { string })
+-- Never throws; returns (cfg, warnings, extras). Invalid fields keep base_cfg values and emit warnings.
+-- Unknown keys and sections are preserved in `extras` for round-trip serialization.
+function M.apply_to_config(ini_text: any, base_cfg: any, keys_mod: any?): (any, { string }, { keys: { [string]: { [string]: string } }, sections: { [string]: { [string]: string } } })
 	local cfg = if type(base_cfg) == "table" then copy_value(base_cfg) else {}
 	local warnings: { string } = {}
+	local extras = {
+		keys = {} :: { [string]: { [string]: string } },
+		sections = {} :: { [string]: { [string]: string } },
+	}
 
 	local parsed = M.parse(ini_text)
 	for i = 1, #parsed.errors do
@@ -509,6 +622,7 @@ function M.apply_to_config(ini_text: any, base_cfg: any, keys_mod: any?): (any, 
 	local sections = parsed.sections
 	local known_sections: { [string]: boolean } = {
 		general = true,
+		timestop = true,
 		slowmo = true,
 		rewind = true,
 		bookmark = true,
@@ -521,6 +635,18 @@ function M.apply_to_config(ini_text: any, base_cfg: any, keys_mod: any?): (any, 
 	local has_preserve_vel = false
 	if g ~= nil then
 		local seen: { [string]: boolean } = {}
+		local uim = pick_raw(g, { "ui_mode" }, seen)
+		if uim ~= nil then
+			local low = string.lower(trim(uim))
+			if low == "vice" then
+				low = "vicemenu"
+			end
+			if low == "vicemenu" or low == "native" then
+				cfg.ui_mode = low
+			else
+				warnings[#warnings + 1] = string.format("[General].ui_mode: invalid value '%s'", uim)
+			end
+		end
 		if apply_bool(g, "dev_hud_visible", "hud_visible", cfg, "dev_hud_visible", "[General].dev_hud_visible", warnings, seen) then
 			cfg.hud_visible = cfg.dev_hud_visible
 		end
@@ -534,7 +660,7 @@ function M.apply_to_config(ini_text: any, base_cfg: any, keys_mod: any?): (any, 
 		apply_bool(g, "world_stream_enabled", nil, cfg, "world_stream_enabled", "[General].world_stream_enabled", warnings, seen)
 		local wm = pick_raw(g, { "world_max_entities" }, seen)
 		if wm ~= nil then
-			local v = parse_num_clamped(wm, 0, 16, true, "[General].world_max_entities", warnings)
+			local v = parse_num_clamped(wm, 0, 32, true, "[General].world_max_entities", warnings)
 			if v ~= nil then cfg.world_max_entities = v end
 		end
 		local wr = pick_raw(g, { "world_scan_radius" }, seen)
@@ -554,7 +680,23 @@ function M.apply_to_config(ini_text: any, base_cfg: any, keys_mod: any?): (any, 
 			local v = parse_num_clamped(pi, 0.5, 300.0, false, "[General].perf_log_interval_s", warnings)
 			if v ~= nil then cfg.perf_log_interval_s = v end
 		end
-		warn_unknown_keys("general", g, seen, warnings)
+		warn_unknown_keys("general", g, seen, warnings, extras.keys)
+	end
+
+	-- [TimeStop]
+	local ts_sec = sections.timestop
+	if ts_sec ~= nil then
+		local seen: { [string]: boolean } = {}
+		local tm = pick_raw(ts_sec, { "mode", "time_stop_mode" }, seen)
+		if tm ~= nil then
+			local low = string.lower(trim(tm))
+			if low == "all" or low == "world_only" then
+				cfg.time_stop_mode = low
+			else
+				warnings[#warnings + 1] = string.format("[TimeStop].mode: invalid value '%s'", tm)
+			end
+		end
+		warn_unknown_keys("timestop", ts_sec, seen, warnings, extras.keys)
 	end
 
 	-- [SlowMo]
@@ -591,7 +733,7 @@ function M.apply_to_config(ini_text: any, base_cfg: any, keys_mod: any?): (any, 
 			seen.slowmo_keep_on_action = true
 		end
 		apply_bool(sm, "restore_meter_on_exit", nil, cfg, "restore_meter_on_exit", "[SlowMo].restore_meter_on_exit", warnings, seen)
-		warn_unknown_keys("slowmo", sm, seen, warnings)
+		warn_unknown_keys("slowmo", sm, seen, warnings, extras.keys)
 	end
 
 	-- [Rewind]
@@ -615,7 +757,25 @@ function M.apply_to_config(ini_text: any, base_cfg: any, keys_mod: any?): (any, 
 		elseif type(cfg.rewind_speed_idx) == "number" and cfg.rewind_speed_idx > max_idx then
 			cfg.rewind_speed_idx = max_idx
 		end
-		warn_unknown_keys("rewind", rw, seen, warnings)
+		local rm_raw = pick_raw(rw, { "mode", "rewind_mode" }, seen)
+		if rm_raw ~= nil then
+			local low = string.lower(trim(rm_raw))
+			if low == "world" or low == "player" then
+				cfg.rewind_mode = low
+			else
+				warnings[#warnings + 1] = string.format("[Rewind].mode: invalid value '%s'", rm_raw)
+			end
+		end
+		local ram_raw = pick_raw(rw, { "anim_mode", "rewind_anim_mode" }, seen)
+		if ram_raw ~= nil then
+			local low = string.lower(trim(ram_raw))
+			if low == "kinematic_vel" or low == "frozen" then
+				cfg.rewind_anim_mode = low
+			else
+				warnings[#warnings + 1] = string.format("[Rewind].anim_mode: invalid value '%s'", ram_raw)
+			end
+		end
+		warn_unknown_keys("rewind", rw, seen, warnings, extras.keys)
 	end
 
 	-- [Bookmark]
@@ -646,6 +806,20 @@ function M.apply_to_config(ini_text: any, base_cfg: any, keys_mod: any?): (any, 
 			local v = parse_num_clamped(ts, 1.0, 30.0, false, "[Bookmark].timeout_s", warnings)
 			if v ~= nil then cfg.bookmark_timeout_s = v end
 		end
+		apply_bool(bm, "post_repair_vehicle", "bm_post_repair_vehicle", cfg, "bm_post_repair_vehicle", "[Bookmark].post_repair_vehicle", warnings, seen)
+		if bm.bm_post_repair_vehicle ~= nil then seen.bm_post_repair_vehicle = true end
+		apply_bool(bm, "post_heal_player", "bm_post_heal_player", cfg, "bm_post_heal_player", "[Bookmark].post_heal_player", warnings, seen)
+		if bm.bm_post_heal_player ~= nil then seen.bm_post_heal_player = true end
+		apply_bool(bm, "post_clear_wanted", "bm_post_clear_wanted", cfg, "bm_post_clear_wanted", "[Bookmark].post_clear_wanted", warnings, seen)
+		if bm.bm_post_clear_wanted ~= nil then seen.bm_post_clear_wanted = true end
+		apply_bool(bm, "post_refill_stamina", "bm_post_refill_stamina", cfg, "bm_post_refill_stamina", "[Bookmark].post_refill_stamina", warnings, seen)
+		if bm.bm_post_refill_stamina ~= nil then seen.bm_post_refill_stamina = true end
+		apply_bool(bm, "post_refill_focus", "bm_post_refill_focus", cfg, "bm_post_refill_focus", "[Bookmark].post_refill_focus", warnings, seen)
+		if bm.bm_post_refill_focus ~= nil then seen.bm_post_refill_focus = true end
+		apply_bool(bm, "post_extinguish_fire", "bm_post_extinguish_fire", cfg, "bm_post_extinguish_fire", "[Bookmark].post_extinguish_fire", warnings, seen)
+		if bm.bm_post_extinguish_fire ~= nil then seen.bm_post_extinguish_fire = true end
+		apply_bool(bm, "post_flip_upright", "bm_post_flip_upright", cfg, "bm_post_flip_upright", "[Bookmark].post_flip_upright", warnings, seen)
+		if bm.bm_post_flip_upright ~= nil then seen.bm_post_flip_upright = true end
 		local legacy_mode = pick_raw(bm, { "mode", "bookmark_mode" }, seen)
 		if legacy_mode ~= nil and not has_preserve_vel then
 			local low = string.lower(trim(legacy_mode))
@@ -659,7 +833,7 @@ function M.apply_to_config(ini_text: any, base_cfg: any, keys_mod: any?): (any, 
 				warnings[#warnings + 1] = string.format("[Bookmark].mode: invalid value '%s'", legacy_mode)
 			end
 		end
-		warn_unknown_keys("bookmark", bm, seen, warnings)
+		warn_unknown_keys("bookmark", bm, seen, warnings, extras.keys)
 	end
 
 	-- [Keybinds]
@@ -697,7 +871,7 @@ function M.apply_to_config(ini_text: any, base_cfg: any, keys_mod: any?): (any, 
 				end
 			end
 		end
-		warn_unknown_keys("keybinds", kb, seen, warnings)
+		warn_unknown_keys("keybinds", kb, seen, warnings, extras.keys)
 	end
 
 	-- [Gamepad]
@@ -724,10 +898,10 @@ function M.apply_to_config(ini_text: any, base_cfg: any, keys_mod: any?): (any, 
 				end
 			end
 		end
-		warn_unknown_keys("gamepad", gp, seen, warnings)
+		warn_unknown_keys("gamepad", gp, seen, warnings, extras.keys)
 	end
 
-	-- Warn on unknown sections (non-empty; orphan keys already reported by parse()).
+	-- Preserve unknown sections (non-empty; orphan keys already reported by parse()).
 	local extra_secs: { string } = {}
 	for sec_name in pairs(sections) do
 		if sec_name ~= "" and not known_sections[sec_name] then
@@ -736,10 +910,20 @@ function M.apply_to_config(ini_text: any, base_cfg: any, keys_mod: any?): (any, 
 	end
 	table.sort(extra_secs)
 	for i = 1, #extra_secs do
-		warnings[#warnings + 1] = string.format("unknown section [%s] (ignored)", extra_secs[i])
+		local sec_name = extra_secs[i]
+		extras.sections[sec_name] = copy_value(sections[sec_name])
+		warnings[#warnings + 1] = string.format("unknown section [%s] (preserved)", sec_name)
 	end
 
-	return cfg, warnings
+	-- Warn (and rely on config.sanitize anti-lockout) if both KB and Pad binds for menu/panic are cleared.
+	if cfg.key_menu == 0 and (type(cfg.pad_menu) ~= "table" or #cfg.pad_menu == 0) then
+		warnings[#warnings + 1] = "both [Keybinds].menu and [Gamepad].menu are unbound (anti-lockout will restore default)"
+	end
+	if cfg.key_panic == 0 and (type(cfg.pad_panic) ~= "table" or #cfg.pad_panic == 0) then
+		warnings[#warnings + 1] = "both [Keybinds].panic and [Gamepad].panic are unbound (anti-lockout will restore default)"
+	end
+
+	return cfg, warnings, extras
 end
 
 return M

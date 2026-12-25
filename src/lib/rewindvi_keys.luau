@@ -141,8 +141,8 @@ for i = 0, 25 do
 	VK_TO_NAME[0x41 + i] = string.char(65 + i)
 end
 
--- Function keys F1-F12 (0x70..0x7B)
-for i = 1, 12 do
+-- Function keys F1-F24 (0x70..0x87; VICEMENU.md recommends F13-F24 as free keys)
+for i = 1, 24 do
 	VK_TO_NAME[0x6F + i] = "F" .. tostring(i)
 end
 
@@ -264,6 +264,66 @@ for i = 0, 9 do
 end
 for alias, vk in pairs(VK_ALIASES) do
 	NAME_TO_VK[alias] = vk
+end
+
+-- Canonical ordered key choices for ViceMenu VH_ITEM_CHOICE (0-based index matches C bridge!).
+-- Excludes Escape (cancel), Win/Apps/IME, mouse, gamepad VK leak 0xC3..0xD2,
+-- and ViceHook defaults Insert (0x2D reload) / Grave (0xC0 console).
+M.VICEMENU_KEY_CHOICES = {
+	{ vk = 0x00, name = "None" },
+	{ vk = 0x41, name = "A" }, { vk = 0x42, name = "B" }, { vk = 0x43, name = "C" }, { vk = 0x44, name = "D" },
+	{ vk = 0x45, name = "E" }, { vk = 0x46, name = "F" }, { vk = 0x47, name = "G" }, { vk = 0x48, name = "H" },
+	{ vk = 0x49, name = "I" }, { vk = 0x4A, name = "J" }, { vk = 0x4B, name = "K" }, { vk = 0x4C, name = "L" },
+	{ vk = 0x4D, name = "M" }, { vk = 0x4E, name = "N" }, { vk = 0x4F, name = "O" }, { vk = 0x50, name = "P" },
+	{ vk = 0x51, name = "Q" }, { vk = 0x52, name = "R" }, { vk = 0x53, name = "S" }, { vk = 0x54, name = "T" },
+	{ vk = 0x55, name = "U" }, { vk = 0x56, name = "V" }, { vk = 0x57, name = "W" }, { vk = 0x58, name = "X" },
+	{ vk = 0x59, name = "Y" }, { vk = 0x5A, name = "Z" },
+	{ vk = 0x30, name = "0" }, { vk = 0x31, name = "1" }, { vk = 0x32, name = "2" }, { vk = 0x33, name = "3" },
+	{ vk = 0x34, name = "4" }, { vk = 0x35, name = "5" }, { vk = 0x36, name = "6" }, { vk = 0x37, name = "7" },
+	{ vk = 0x38, name = "8" }, { vk = 0x39, name = "9" },
+	{ vk = 0x70, name = "F1" }, { vk = 0x71, name = "F2" }, { vk = 0x72, name = "F3" }, { vk = 0x73, name = "F4" },
+	{ vk = 0x74, name = "F5" }, { vk = 0x75, name = "F6" }, { vk = 0x76, name = "F7" }, { vk = 0x77, name = "F8" },
+	{ vk = 0x78, name = "F9" }, { vk = 0x79, name = "F10" }, { vk = 0x7A, name = "F11" }, { vk = 0x7B, name = "F12" },
+	{ vk = 0x7C, name = "F13" }, { vk = 0x7D, name = "F14" }, { vk = 0x7E, name = "F15" }, { vk = 0x7F, name = "F16" },
+	{ vk = 0x80, name = "F17" }, { vk = 0x81, name = "F18" }, { vk = 0x82, name = "F19" }, { vk = 0x83, name = "F20" },
+	{ vk = 0x84, name = "F21" }, { vk = 0x85, name = "F22" }, { vk = 0x86, name = "F23" }, { vk = 0x87, name = "F24" },
+	{ vk = 0x25, name = "Left" }, { vk = 0x26, name = "Up" }, { vk = 0x27, name = "Right" }, { vk = 0x28, name = "Down" },
+	{ vk = 0x21, name = "PageUp" }, { vk = 0x22, name = "PageDown" }, { vk = 0x24, name = "Home" }, { vk = 0x23, name = "End" },
+	{ vk = 0x2E, name = "Delete" }, { vk = 0x09, name = "Tab" }, { vk = 0x20, name = "Space" }, { vk = 0x0D, name = "Enter" },
+	{ vk = 0x08, name = "Backspace" }, { vk = 0x10, name = "Shift" }, { vk = 0x11, name = "Ctrl" }, { vk = 0x12, name = "Alt" },
+	{ vk = 0x13, name = "Pause" }, { vk = 0x14, name = "CapsLock" }, { vk = 0x91, name = "ScrollLock" }, { vk = 0x2C, name = "PrintScreen" },
+	{ vk = 0xDB, name = "LBracket" }, { vk = 0xDC, name = "Backslash" }, { vk = 0xDD, name = "RBracket" },
+	{ vk = 0xBA, name = "Semicolon" }, { vk = 0xDE, name = "Apostrophe" }, { vk = 0xBC, name = "Comma" },
+	{ vk = 0xBE, name = "Period" }, { vk = 0xBF, name = "Slash" }, { vk = 0xBD, name = "Minus" }, { vk = 0xBB, name = "Equals" },
+	{ vk = 0x60, name = "Numpad0" }, { vk = 0x61, name = "Numpad1" }, { vk = 0x62, name = "Numpad2" },
+	{ vk = 0x63, name = "Numpad3" }, { vk = 0x64, name = "Numpad4" }, { vk = 0x65, name = "Numpad5" },
+	{ vk = 0x66, name = "Numpad6" }, { vk = 0x67, name = "Numpad7" }, { vk = 0x68, name = "Numpad8" },
+	{ vk = 0x69, name = "Numpad9" }, { vk = 0x6A, name = "NumpadMul" }, { vk = 0x6B, name = "NumpadAdd" },
+	{ vk = 0x6D, name = "NumpadSub" }, { vk = 0x6F, name = "NumpadDiv" },
+}
+
+local VICEMENU_VK_TO_IDX: { [number]: number } = {}
+for i = 1, #M.VICEMENU_KEY_CHOICES do
+	VICEMENU_VK_TO_IDX[M.VICEMENU_KEY_CHOICES[i].vk] = i - 1
+end
+
+-- Map a normalized Win32 VK code to its 0-based ViceMenu choice index, or nil if unlisted.
+function M.vk_to_choice_index(vk: any): number?
+	local n = M.normalize_vk(vk)
+	return VICEMENU_VK_TO_IDX[n]
+end
+
+-- Map a 0-based ViceMenu choice index to its Win32 VK code, or nil if out of range.
+function M.choice_index_to_vk(idx: any): number?
+	if type(idx) ~= "number" or idx ~= idx or idx == math.huge or idx == -math.huge then
+		return nil
+	end
+	local i = math.floor(idx) + 1
+	local entry = M.VICEMENU_KEY_CHOICES[i]
+	if entry == nil then
+		return nil
+	end
+	return entry.vk
 end
 
 -- Uppercase canonical + Xbox/PlayStation alias -> canonical gamepad button name.
@@ -685,29 +745,51 @@ function M.find_pad_overlaps(cfg: any, include_contextual: boolean?): { [string]
 end
 
 -- Clean tap-release guard for VK_MENU (Alt = 0x12) so Alt+Tab/Enter/F4/U/O/Space/Ctrl/Shift
--- (and any other freshly pressed key while Alt is held) never toggle Slow-Mo, while tapping Alt
--- while already holding W/A/S/D to walk still works.
--- Mutates caller-owned state table `{ active, start_s, dirty, wait_release }` (zero allocations).
+-- (and any other key pressed or newly held while Alt is down, plus focus-loss/discontinuity gaps)
+-- never toggle Slow-Mo, while tapping Alt while already holding W/A/S/D to walk still works.
+-- Mutates caller-owned state table `{ active, start_s, dirty, wait_release, held_before? }` (zero per-tick allocations).
 function M.reset_alt_tap_guard(state: any, wait_release: boolean?)
 	state.active = false
 	state.start_s = 0.0
 	state.dirty = false
 	state.wait_release = (wait_release == true)
+	if type(state.held_before) == "table" then
+		for k in pairs(state.held_before) do
+			state.held_before[k] = nil
+		end
+	end
 end
 
-local function is_alt_chord_hit(key_down_fn: any, key_pressed_fn: any): boolean
+local function snapshot_held_keys(held_tbl: { [number]: boolean }, key_down_fn: any)
+	for k in pairs(held_tbl) do
+		held_tbl[k] = nil
+	end
+	for vk = 0x08, 0xFE do
+		if vk ~= 0x12 and vk ~= 0xA4 and vk ~= 0xA5 and (vk < 0xC3 or vk > 0xD2) then
+			if key_down_fn(vk) == true then
+				held_tbl[vk] = true
+			end
+		end
+	end
+end
+
+local function is_alt_chord_hit(key_down_fn: any, key_pressed_fn: any, held_before: { [number]: boolean }?): boolean
 	for i = 1, #M.ALT_CHORD_VKS do
 		local vk = M.ALT_CHORD_VKS[i]
 		if key_down_fn(vk) == true or key_pressed_fn(vk) == true then
 			return true
 		end
 	end
-	-- Also cancel if ANY other keyboard key is freshly pressed during the Alt hold
-	-- (covers Alt+\, Alt+Home, Alt+End, Alt+W tap, etc. without blocking Alt while walking with held W).
+	-- Also cancel if ANY other keyboard key is freshly pressed OR becomes down during the Alt hold
+	-- (covers Alt+C/R/\/Home/End and sub-tick chords missed by `just_pressed` at 20-33 Hz,
+	-- without blocking Alt while walking with already-held W/A/S/D).
 	-- Skips mouse (0x01..0x06), Alt (0x12/0xA4/0xA5), and ViceLuau gamepad VK leak (0xC3..0xD2).
 	for vk = 0x08, 0xFE do
 		if vk ~= 0x12 and vk ~= 0xA4 and vk ~= 0xA5 and (vk < 0xC3 or vk > 0xD2) then
 			if key_pressed_fn(vk) == true then
+				return true
+			end
+			if held_before ~= nil and not held_before[vk] and key_down_fn(vk) == true then
 				return true
 			end
 		end
@@ -715,9 +797,24 @@ local function is_alt_chord_hit(key_down_fn: any, key_pressed_fn: any): boolean
 	return false
 end
 
-function M.step_alt_tap_guard(state: any, now_s: number, key_down_fn: any, key_pressed_fn: any): boolean
+function M.step_alt_tap_guard(state: any, now_s: number, key_down_fn: any, key_pressed_fn: any, abort_tap: boolean?): boolean
 	local alt_down = (key_down_fn(0x12) == true) or (key_down_fn(0xA4) == true) or (key_down_fn(0xA5) == true)
 	local alt_pressed = (key_pressed_fn(0x12) == true) or (key_pressed_fn(0xA4) == true) or (key_pressed_fn(0xA5) == true)
+
+	if state.held_before == nil then
+		state.held_before = {}
+	end
+	local held_before: { [number]: boolean } = state.held_before
+
+	if abort_tap == true then
+		state.dirty = true
+		if not alt_down then
+			M.reset_alt_tap_guard(state, false)
+		else
+			state.wait_release = true
+		end
+		return false
+	end
 
 	if state.wait_release then
 		if not alt_down then
@@ -726,21 +823,14 @@ function M.step_alt_tap_guard(state: any, now_s: number, key_down_fn: any, key_p
 		return false
 	end
 
-	local chord_hit = false
-	if state.active or alt_down or alt_pressed then
-		chord_hit = is_alt_chord_hit(key_down_fn, key_pressed_fn)
-	end
-
 	if state.active then
-		if chord_hit then
+		if now_s < state.start_s or (not state.dirty and is_alt_chord_hit(key_down_fn, key_pressed_fn, held_before)) then
 			state.dirty = true
 		end
 		if not alt_down then
 			local held_s = now_s - state.start_s
 			local clean = (not state.dirty) and (held_s >= 0.0) and (held_s < M.ALT_TAP_MAX_S)
-			state.active = false
-			state.start_s = 0.0
-			state.dirty = false
+			M.reset_alt_tap_guard(state, false)
 			return clean
 		end
 		return false
@@ -748,18 +838,20 @@ function M.step_alt_tap_guard(state: any, now_s: number, key_down_fn: any, key_p
 
 	if alt_pressed then
 		if alt_down then
+			snapshot_held_keys(held_before, key_down_fn)
 			state.active = true
 			state.start_s = now_s
-			state.dirty = chord_hit
+			state.dirty = is_alt_chord_hit(key_down_fn, key_pressed_fn, held_before)
 			return false
 		else
 			-- Sub-tick press+release between frames: fire only if no chord key was active
-			return not chord_hit
+			return not is_alt_chord_hit(key_down_fn, key_pressed_fn, nil)
 		end
 	elseif alt_down then
+		snapshot_held_keys(held_before, key_down_fn)
 		state.active = true
 		state.start_s = now_s
-		state.dirty = chord_hit
+		state.dirty = is_alt_chord_hit(key_down_fn, key_pressed_fn, held_before)
 	end
 	return false
 end

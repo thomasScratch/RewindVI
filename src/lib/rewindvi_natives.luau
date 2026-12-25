@@ -27,6 +27,7 @@ M.H = {
 	SET_CLOCK_DATE = "0xA9D6BE1DFD52CF6D", -- "i32,i32,i32->"
 
 	-- Jason Focus (Dead Eye / Special Ability)
+	VI_GET_PLAYER_CHARACTER_HASH = "0x6BB683FC651CCE47", -- "i32->i32" (0 -> Jason 0x072B3FF4, Lucia 0xD058819F, 0 swapped)
 	IS_SPECIAL_ABILITY_ACTIVE = "0x82569A0F4E9DDC34", -- "h,i32->b" (ped handle, slot)
 	IS_SPECIAL_ABILITY_ENABLED = "0xA062B76B21937A68", -- "h,i32->b" (ped handle, slot)
 	SPECIAL_ABILITY_SET_ACTIVATE = "0xD4EA5753445EBFF9", -- "h,i32->"
@@ -85,30 +86,86 @@ M.H = {
 	HAS_COLLISION_LOADED_AROUND_POSITION = "0xEC63BA54940423B9", -- "v3->b"
 	GET_ENTITY_HEALTH = "0x158C3F087DC97878", -- "h->i32"
 	SET_ENTITY_HEALTH = "0x742054EA53D89812", -- "h,i32,h,b,b->" (7 cells)
+	GET_ENTITY_MAX_HEALTH = "0x92E8F3C3EA28A89F", -- "h,b->i32" (verified-high, 3 cells)
+	GET_ENTITY_UPRIGHT_VALUE = "0xAE9F3C41A9C67419", -- "h->f32" (verified-medium: 1.0 standing, <0 upside down)
 
 	-- Peds, Tasks & Vehicles
+	GET_PED_MAX_HEALTH = "0x17CDB10CB8FF5BE9", -- "h->i32" (corroborated, 2 cells)
+	RESTORE_PED_STAMINA = "0x76405DE098A97F2F", -- "h,f32->" (guide, live 2026-11-26: refills sprint stamina)
+	CLEAR_PLAYER_WANTED_LEVEL = "0x6D738559B1B46693", -- "h->" (verified-medium, player ped handle)
+	GET_PLAYER_WANTED_LEVEL = "0xF6740262543ACD06", -- "h->i32" (verified-medium, player ped handle)
+	VI_RAISE_PLAYER_WANTED_LEVEL = "0x88C97E5E37D82C5F", -- "h,i32->" (inferred-medium, live: (ped, 0) clears stars)
+	IS_ENTITY_ON_FIRE = "0x31DA83C1E4283C8E", -- "h->b" (corroborated)
+	-- NOTE: FIRE::STOP_ENTITY_FIRE (0x3BF3E1677C6F8AE2) is aliased to SET_ENTITY_COLLISION (fall-through risk) and intentionally omitted!
+	STOP_FIRE_IN_RANGE = "0x42BDE8F724C70DB8", -- "v3,f32->" (corroborated, 3 cells)
 	GET_VEHICLE_PED_IS_USING = "0xE5D157829F6B52FE", -- "h,b->h"
+	GET_VEHICLE_PED_IS_ENTERING = "0x27C85A0306D96E51", -- "h,b->h"
+	GET_PED_LAST_VEHICLE_ALT = "0x1BAF6545A8D34CFD", -- "h->h" (gated on IS_PED_IN_ANY_VEHICLE)
+	IS_PED_IN_ANY_VEHICLE = "0xE2DA35F466854298", -- "h,b,b,b->b"
+	IS_PED_EXITING_TRANSPORT = "0x9FEA8FB799F9C643", -- "h,h->b"
+	IS_PED_ENTERING_TRANSPORT = "0xF403FF699E619C67", -- "h,h,b->b"
+	IS_PED_JUMPING_OUT_OF_VEHICLE = "0xDFBB49C9BCC22001", -- "h->b"
+	TASK_LEAVE_ANY_VEHICLE = "0xC090DDB8AFB2AB20", -- "h,i32,i32->" (ped, delayMs, flags)
 	IS_PED_ON_FOOT = "0x4C80A64DFE011982", -- "h->b"
 	IS_PED_RAGDOLL = "0xA7E3A4AAB81B1688", -- "h->b"
+	IS_PED_WALKING = "0xD464F8E521B3E7B4", -- "h->b"
+	IS_PED_RUNNING = "0xE890D75D3AD79003", -- "h->b"
+	GET_PED_DESIRED_MOVE_BLEND_RATIO = "0x357AEC127AE82B59", -- "h->f32"
+	FORCE_PED_AI_AND_ANIMATION_UPDATE = "0xEDB7D5E5DDF7BC7F", -- "h,b,b->"
+	FORCE_INSTANT_LEG_IK_SETUP = "0x0592F83B12C38952", -- "h->"
+	SET_FORCE_FOOTSTEP_UPDATE = "0x8132D53686975CF3", -- "h,i32->"
+	SET_PED_MOVE_RATE_OVERRIDE = "0x5AF5C62EF7A407F0", -- "h,f32->"
+	CLEAR_PED_MOVE_RATE_OVERRIDE = "0xA61F8F084BE6748A", -- "h->"
+	SET_ENTITY_ALPHA = "0xE2618458F20896D4", -- "h,i32,b->"
+	RESET_ENTITY_ALPHA = "0xB88626548BB4610B", -- "h->"
+	SET_ENTITY_HAS_GRAVITY = "0x5EF7C058F31248D7", -- "h,b->"
 	CLEAR_PED_TASKS = "0xE9500D321E10C3ED", -- "h,b,b->"
 	CLEAR_PED_TASKS_IMMEDIATELY = "0x834CDF67555CB075", -- "h,b,b->" (hex: dup name)
-	TASK_LEAVE_VEHICLE = "0x5B6F41FD2C24319E", -- "h,h,i32,h,u64,i32->" (ambiguous! verify in-game)
+	TASK_LEAVE_VEHICLE = "0x5B6F41FD2C24319E", -- "h,h,i32,h,u64,i32->" (ambiguous! prefer TASK_LEAVE_ANY_VEHICLE)
 	SET_VEHICLE_FORWARD_SPEED = "0x60ED09180606D50B", -- "h,f32,b->"
 	SET_VEHICLE_GRAVITY = "0x588ADBCC60B33179", -- "h,b->"
+	GET_IS_VEHICLE_ENGINE_RUNNING = "0xD33613CFE552CF8A", -- "h->b"
+	SET_VEHICLE_ENGINE_ON = "0x3465D18749B305EB", -- "h,b,b,b->"
+	GET_VEHICLE_PETROL_TANK_HEALTH = "0x92AF6741E1A564CA", -- "h->f32" (DB says INT -> auto-guarded)
+	SET_VEHICLE_PETROL_TANK_HEALTH = "0x1C4136B3954D6E71", -- "h,f32->"
 	GET_VEHICLE_BODY_HEALTH = "0x81CC3E91BDEEC47A", -- "h->f32"
 	SET_VEHICLE_BODY_HEALTH = "0x0D73985FAA33551B", -- "h,f32->"
 	GET_VEHICLE_ENGINE_HEALTH = "0xBC4DDF7E6F240053", -- "h->f32"
 	SET_VEHICLE_ENGINE_HEALTH = "0x74B9AB107423A466", -- "h,f32->"
+	GET_VEHICLE_DIRT_LEVEL = "0x08DEC77710F86AAA", -- "h->f32"
+	SET_VEHICLE_DIRT_LEVEL = "0x116EA2F58A73CB9F", -- "h,f32->" (corroborated, 3 cells)
+	GET_NUMBER_OF_VEHICLE_DOORS = "0x187C68171888220C", -- "h->i32"
+	IS_VEHICLE_DOOR_BROKEN = "0xFD52CBFD168644A9", -- "h,i32->b"
+	IS_VEHICLE_DOOR_DAMAGED = "0x1CCF9BB8A9653CFA", -- "h,i32->b"
+	GET_VEHICLE_DOOR_ANGLE_RATIO = "0x098A5D55219FEBD4", -- "h,i32->f32"
+	SET_VEHICLE_DOOR_BROKEN = "0x5E39287F699930DF", -- "h,i32,b->"
+	SET_VEHICLE_DOOR_SHUT = "0xE02F15F695C3DB46", -- "h,i32,b->"
+	SET_VEHICLE_DOOR_CONTROL = "0x457EB1302A80EF14", -- "h,i32,i32,f32->"
+	ARE_ALL_VEHICLE_WINDOWS_INTACT = "0x5BC35F59B5296BF2", -- "h->b"
+	IS_VEHICLE_WINDOW_INTACT = "0xC1FA4ED3F186EF59", -- "h,i32->b"
+	SMASH_VEHICLE_WINDOW = "0x6E20D1C36CF323AE", -- "h,i32->"
+	ARE_ALL_VEHICLE_BUMPERS_INTACT = "0xF775565A7369F548", -- "h->b"
+	GET_IS_LEFT_VEHICLE_HEADLIGHT_DAMAGED = "0x91C3DD274DB23C2B", -- "h->b"
+	GET_IS_RIGHT_VEHICLE_HEADLIGHT_DAMAGED = "0xBC956B2BF73179A5", -- "h->b"
+	GET_VEHICLE_NUM_OF_BROKEN_OFF_PARTS = "0x0C94A506AA60A6C2", -- "h->i32"
+	GET_VEHICLE_PERMANENT_DEFORMATION = "0x67DBA2EBEC606795", -- "h->f32"
+	IS_VEHICLE_WHEEL_DESTROYED = "0xD1B461FC37233075", -- "h,u64->b"
+	GET_VEHICLE_STEERING_ANGLE = "0x44C7D18B3358FD04", -- "h->f32"
+	SET_VEHICLE_STEER_BIAS = "0x1611B03C7B2551EE", -- "h,f32->"
+	IS_VEHICLE_ON_ALL_WHEELS = "0xD69AB11FF2A2EE6A", -- "h->b"
+	SET_VEHICLE_ON_GROUND_PROPERLY = "0xFE1F80AD8D9CCCDA", -- "h,b,i32,b->b" (corroborated, 5 cells)
 	IS_VEHICLE_TYRE_BURST = "0x0522993D57192214", -- "h,i32,b->b"
 	IS_VEHICLE_ANY_TYRE_BURST = "0xF6EEA69D3C3FC26A", -- "h->b"
 	SET_VEHICLE_TYRE_BURST = "0x7EBEF0D1E7E88C8D", -- "h,i32,b,f32->"
 	SET_VEHICLE_TYRE_FIXED = "0xE96DF8FD94B93678", -- "h,i32->"
 	SET_VEHICLE_FIXED = "0x562E51A9867EED7D", -- "h->"
-	GET_CLOSEST_VEHICLE = "0xC9BAE7E4AD0BA2FC", -- "v3,f32,u32,i32->h"
-	GET_RANDOM_VEHICLE_IN_SPHERE = "0x9BF5426069120B2A", -- "v3,f32,u64,i32->h"
+	-- LIVE-FAULTING 0xC0000005 on build 1794606036 (listed in M.FAULTING_HASHES; blocked in safe_call!):
+	GET_CLOSEST_VEHICLE = "0xC9BAE7E4AD0BA2FC", -- "v3,f32,u32,i32->h" [FAULTS 0xC0000005 read 0x8]
+	GET_RANDOM_VEHICLE_IN_SPHERE = "0x9BF5426069120B2A", -- "v3,f32,u64,i32->h" [FAULTS 0xC0000005 read 0x650]
 
 	-- World, Streaming, Interior & Camera (read-only)
-	GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD = "0x9CE61954D5D63565", -- "v3,sbuf,sbuf->b"
+	-- LIVE-FAULTING 0xC0000005 on build 1794606036 (listed in M.FAULTING_HASHES; blocked in safe_call!):
+	GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD = "0x9CE61954D5D63565", -- "v3,sbuf,sbuf->b" [FAULTS 0xC0000005 read 0xFFFFFFFFFFFFFFFF]
 	REQUEST_COLLISION_AT_COORD = "0x9D5FCC36F5C8DF0E", -- "v3->"
 	NEW_LOAD_SCENE_START_SPHERE = "0x40D0E830AEC0755A", -- "v3,f32,i32->b"
 	NEW_LOAD_SCENE_STOP = "0x63C1863CA574FEE6", -- "->" (hex: dup name)
@@ -150,10 +207,67 @@ M.MENU_ALLOWED_CONTROLS = {
 	0xB4E465B4, -- INPUT_MOVE_RIGHT_ONLY (RDR2 JOAAT; verify in-game)
 }
 
--- Pre-allocated fallback list used ONLY if DISABLE_ALL_CONTROL_ACTIONS(0) errors.
--- Excludes all camera look and walking hashes above.
+-- Pre-allocated fallback list matching RewindVI_INI.asi RVI_MENU_BLOCKED_PLAYER_CTRL (84 hashes).
+-- Zero overlap with MENU_ALLOWED_CONTROLS. Entries 1..52 also run on group 2 (FRONTEND_CONTROL).
+-- First 52 entries are phone/cellphone/game_menu/script_pad/frontend (safe for disable_related=true).
 M.MENU_FALLBACK_BLOCKED_CONTROLS = {
-	-- Gameplay hashes from live vi_emotes.luau (build 1.0.2.1)
+	-- Phone (Arrow Up maps to D-pad Up = Phone in VODKA!)
+	0x4CF871D0, -- INPUT_PHONE (vi_emotes verified + JOAAT)
+	0x68F04D71, -- INPUT_PHONE_UP
+	0x03136198, -- INPUT_PHONE_DOWN
+	0x7CDDBE3E, -- INPUT_PHONE_LEFT
+	0xA1A6ECB5, -- INPUT_PHONE_RIGHT
+	0xB5380F59, -- INPUT_PHONE_SELECT
+	0x4FA6140C, -- INPUT_PHONE_CANCEL
+	0x977E4D98, -- INPUT_PHONE_OPTION
+	0x3D192A64, -- INPUT_PHONE_EXTRA_OPTION
+	0xBDE29C83, -- INPUT_PHONE_CAMERA_FOCUS_LOCK
+	0xD2EE3B1E, -- INPUT_CELLPHONE_UP
+	0x82196002, -- INPUT_CELLPHONE_DOWN
+	0x3ABBE990, -- INPUT_CELLPHONE_LEFT
+	0xD25EFDCD, -- INPUT_CELLPHONE_RIGHT
+	0xDC264018, -- INPUT_CELLPHONE_SELECT
+	0xDD833287, -- INPUT_CELLPHONE_CANCEL
+	-- D-pad / Game Menu (verified live in vi_emotes.luau)
+	0x911CB09E, -- INPUT_GAME_MENU_UP
+	0x4403F97F, -- INPUT_GAME_MENU_DOWN
+	0xAD7FCC5B, -- INPUT_GAME_MENU_LEFT
+	0x65F9EC5B, -- INPUT_GAME_MENU_RIGHT
+	0x43DBF61F, -- INPUT_GAME_MENU_ACCEPT
+	0x308588E6, -- INPUT_GAME_MENU_CANCEL
+	0xFBD7B3E6, -- INPUT_GAME_MENU_OPTION
+	0xD596CFB0, -- INPUT_GAME_MENU_EXTRA_OPTION
+	0xCBD5B26E, -- INPUT_GAME_MENU_TAB_LEFT
+	0x110AD1D2, -- INPUT_GAME_MENU_TAB_RIGHT
+	-- Script Pad / Script Buttons (verified live in vi_emotes.luau)
+	0x0DC15ADD, -- INPUT_SCRIPT_PAD_UP
+	0xB1DA5574, -- INPUT_SCRIPT_PAD_DOWN
+	0x1AF81D9E, -- INPUT_SCRIPT_PAD_LEFT
+	0x82A9B758, -- INPUT_SCRIPT_PAD_RIGHT
+	0x37933367, -- INPUT_SCRIPT_RDOWN
+	0x22A3B800, -- INPUT_SCRIPT_RRIGHT
+	0xA4DB0458, -- INPUT_SCRIPT_RLEFT
+	0x771D6E13, -- INPUT_SCRIPT_RUP
+	0xE624C062, -- INPUT_SCRIPT_LB
+	0x91E9231C, -- INPUT_SCRIPT_RB
+	0x2B314A1E, -- INPUT_SCRIPT_LT
+	0x26E9CD17, -- INPUT_SCRIPT_RT
+	-- Frontend (verified live in vi_emotes.luau + pause)
+	0x6319DB71, -- INPUT_FRONTEND_UP
+	0x05CA7C52, -- INPUT_FRONTEND_DOWN
+	0xA65EBAB4, -- INPUT_FRONTEND_LEFT
+	0xDEB34313, -- INPUT_FRONTEND_RIGHT
+	0xC7B5340A, -- INPUT_FRONTEND_ACCEPT
+	0x156F7119, -- INPUT_FRONTEND_CANCEL
+	0x6DB8C62F, -- INPUT_FRONTEND_X
+	0x7C0162C0, -- INPUT_FRONTEND_Y
+	0xE885EF16, -- INPUT_FRONTEND_LB
+	0x17BEC168, -- INPUT_FRONTEND_RB
+	0x51104035, -- INPUT_FRONTEND_LT
+	0x6FED71BC, -- INPUT_FRONTEND_RT
+	0xD82E0BD2, -- INPUT_FRONTEND_PAUSE
+	0x4A903C11, -- INPUT_FRONTEND_PAUSE_ALTERNATE
+	-- Gameplay / Vehicle (disable_related=false so shared WASD/look keys are untouched)
 	0xAC4BD4F1, -- INPUT_OPEN_WHEEL_MENU (LB/L1)
 	0xDE794E3E, -- INPUT_COVER (RB/R1)
 	0xE30CD707, -- INPUT_RELOAD (B/Circle)
@@ -165,28 +279,82 @@ M.MENU_FALLBACK_BLOCKED_CONTROLS = {
 	0xD0842EDF, -- INPUT_SELECT_NEXT_WEAPON
 	0xF78D7337, -- INPUT_SELECT_PREV_WEAPON
 	0x972F8D1E, -- INPUT_CHARACTER_WHEEL
-	0x4CF871D0, -- INPUT_PHONE
 	0x0F39B3D4, -- INPUT_SELECT_RADAR_MODE
 	0xB73BCA77, -- INPUT_CONTEXT
 	0xF19BE385, -- INPUT_CONTEXT_SECONDARY
-	0xF6BB7378, -- interact (vi_emotes)
+	0xF6BB7378, -- INPUT_INTERACT_POS (vi_emotes)
 	0xDB096B85, -- INPUT_DUCK / LS (vi_emotes)
-	0x7F8D09B8, -- RS (vi_emotes)
-	-- Additional RDR2 JOAAT hashes (sprint, pause/cancel, vehicle exit/throttle/brake)
+	0x7F8D09B8, -- INPUT_NEXT_CAMERA / RS (vi_emotes)
 	0x8FFC75D6, -- INPUT_SPRINT
-	0xD82E0BD2, -- INPUT_FRONTEND_PAUSE
-	0x4A903C11, -- INPUT_FRONTEND_PAUSE_ALTERNATE
-	0x308588E6, -- INPUT_GAME_MENU_CANCEL (B/Circle)
+	0xCF8A4ECA, -- INPUT_REVEAL_HUD
+	0xE31C6A41, -- INPUT_MAP
 	0xFEFAB9B4, -- INPUT_VEH_EXIT
 	0x5B9FD4E2, -- INPUT_VEH_ACCELERATE
 	0x6E1F639B, -- INPUT_VEH_BRAKE
+	0x4915AC0A, -- INPUT_VEH_RADIO_WHEEL
+	0x22E0F7E7, -- INPUT_VEH_NEXT_RADIO
+	0x9785CE13, -- INPUT_VEH_PREV_RADIO
+	0x63A0D258, -- INPUT_VEH_HORN
+	0x65D24C98, -- INPUT_VEH_HANDBRAKE
+	0xF1301666, -- INPUT_VEH_HEADLIGHT
+	0xD3D76761, -- INPUT_VEH_CIN_CAM
+	0x26E9DC00, -- vi_emotes live LT
+	0x8CC9CD42, -- vi_emotes live RT
 }
 
--- Minimal frontend fallback used ONLY if DISABLE_ALL_CONTROL_ACTIONS(2) errors.
-M.MENU_FALLBACK_FRONTEND_BLOCKED = {
+-- Safe subset for disable_related=true on group 0 (phone/cellphone/game_menu/script_pad/frontend).
+M.MENU_FALLBACK_RELATED_COUNT = 52
+
+-- Critical phone + D-pad + pause hashes disabled explicitly even if DISABLE_ALL_CONTROL_ACTIONS returns without error
+-- (0xEF835089D65467A5 is VH-conf: unnamed, so Luau fallback must not trust it alone).
+M.MENU_CRITICAL_PHONE_DPAD = {
+	0x4CF871D0, -- INPUT_PHONE
+	0x68F04D71, -- INPUT_PHONE_UP
+	0x03136198, -- INPUT_PHONE_DOWN
+	0x7CDDBE3E, -- INPUT_PHONE_LEFT
+	0xA1A6ECB5, -- INPUT_PHONE_RIGHT
+	0xB5380F59, -- INPUT_PHONE_SELECT
+	0x4FA6140C, -- INPUT_PHONE_CANCEL
+	0x911CB09E, -- INPUT_GAME_MENU_UP
+	0x4403F97F, -- INPUT_GAME_MENU_DOWN
+	0xAD7FCC5B, -- INPUT_GAME_MENU_LEFT
+	0x65F9EC5B, -- INPUT_GAME_MENU_RIGHT
+	0x0DC15ADD, -- INPUT_SCRIPT_PAD_UP
+	0xB1DA5574, -- INPUT_SCRIPT_PAD_DOWN
+	0x1AF81D9E, -- INPUT_SCRIPT_PAD_LEFT
+	0x82A9B758, -- INPUT_SCRIPT_PAD_RIGHT
+	0x6319DB71, -- INPUT_FRONTEND_UP
+	0x05CA7C52, -- INPUT_FRONTEND_DOWN
+	0xA65EBAB4, -- INPUT_FRONTEND_LEFT
+	0xDEB34313, -- INPUT_FRONTEND_RIGHT
 	0xD82E0BD2, -- INPUT_FRONTEND_PAUSE
 	0x4A903C11, -- INPUT_FRONTEND_PAUSE_ALTERNATE
 	0x308588E6, -- INPUT_GAME_MENU_CANCEL
+}
+
+-- Frontend fallback used ONLY if DISABLE_ALL_CONTROL_ACTIONS(2) errors (covers phone/dpad/game_menu/frontend/pause).
+M.MENU_FALLBACK_FRONTEND_BLOCKED = {
+	0x4CF871D0, -- INPUT_PHONE
+	0x68F04D71, -- INPUT_PHONE_UP
+	0x03136198, -- INPUT_PHONE_DOWN
+	0x7CDDBE3E, -- INPUT_PHONE_LEFT
+	0xA1A6ECB5, -- INPUT_PHONE_RIGHT
+	0xB5380F59, -- INPUT_PHONE_SELECT
+	0x4FA6140C, -- INPUT_PHONE_CANCEL
+	0x911CB09E, -- INPUT_GAME_MENU_UP
+	0x4403F97F, -- INPUT_GAME_MENU_DOWN
+	0xAD7FCC5B, -- INPUT_GAME_MENU_LEFT
+	0x65F9EC5B, -- INPUT_GAME_MENU_RIGHT
+	0x43DBF61F, -- INPUT_GAME_MENU_ACCEPT
+	0x308588E6, -- INPUT_GAME_MENU_CANCEL
+	0x6319DB71, -- INPUT_FRONTEND_UP
+	0x05CA7C52, -- INPUT_FRONTEND_DOWN
+	0xA65EBAB4, -- INPUT_FRONTEND_LEFT
+	0xDEB34313, -- INPUT_FRONTEND_RIGHT
+	0xC7B5340A, -- INPUT_FRONTEND_ACCEPT
+	0x156F7119, -- INPUT_FRONTEND_CANCEL
+	0xD82E0BD2, -- INPUT_FRONTEND_PAUSE
+	0x4A903C11, -- INPUT_FRONTEND_PAUSE_ALTERNATE
 }
 
 -- Runtime calibration defaults (mutated in-place by apply_calibration / rewindvi_probe).
@@ -206,9 +374,64 @@ M.cal = {
 	col_disable_arg = false, -- polarity for disabled arg in (ent, col, keepPhys)
 	vel_set_mode = "entity_vel", -- "entity_vel" | "forward_proj" | "none"
 	use_world_stream = true,
+	rewind_wheel_spin_ok = true,
+	eng_hp_is_int = nil, -- auto-detected boolean by rewindvi_rewind
+	petrol_hp_is_int = nil, -- auto-detected boolean by rewindvi_rewind
 	probe_done = false,
 	probe_build = 0,
 }
+
+-- Hashes proven to fault 0xC0000005 on Xbox Series 1.0.2.1 build 1794606036 (ViceHook.log:123-136,330-331).
+-- safe_call() blocks these unconditionally and logs once so they are NEVER called silently.
+local NATIVE_FAIL_TRIP_COUNT = 3
+M.FAULTING_HASHES = {
+	["0xC9BAE7E4AD0BA2FC"] = "GET_CLOSEST_VEHICLE (0xC0000005 read 0x8 on 1794606036)",
+	["0x9BF5426069120B2A"] = "GET_RANDOM_VEHICLE_IN_SPHERE (0xC0000005 read 0x650 on 1794606036)",
+	["0x9CE61954D5D63565"] = "GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD (0xC0000005 read 0xFFFFFFFFFFFFFFFF on 1794606036)",
+}
+
+local native_fail_count = 0
+local hash_fail_counts: { [string]: number } = {}
+local hash_disabled: { [string]: boolean } = {}
+local hash_logged_once: { [string]: boolean } = {}
+
+local function log_native_once(hash: string, msg: string)
+	if hash_logged_once[hash] then
+		return
+	end
+	hash_logged_once[hash] = true
+	if vise ~= nil and type(vise.log) == "function" then
+		pcall(vise.log, msg)
+	end
+end
+
+function M.get_native_fail_count(): number
+	return native_fail_count
+end
+
+function M.get_hash_fail_counts(): { [string]: number }
+	return hash_fail_counts
+end
+
+function M.is_hash_blocked(hash: any): boolean
+	if type(hash) ~= "string" then
+		return false
+	end
+	return M.FAULTING_HASHES[hash] ~= nil or hash_disabled[hash] == true
+end
+
+function M.reset_native_faults()
+	native_fail_count = 0
+	for k in hash_fail_counts do
+		hash_fail_counts[k] = nil
+	end
+	for k in hash_disabled do
+		hash_disabled[k] = nil
+	end
+	for k in hash_logged_once do
+		hash_logged_once[k] = nil
+	end
+end
 
 -- Pre-allocated sbuf scratch buffers (allocated ONCE at module load; zero per-tick alloc).
 local q0 = buffer.create(8)
@@ -278,7 +501,37 @@ local function safe_call(hash: string, sig: string, ...: any): (boolean, any, an
 	if not is_available() then
 		return false, nil, nil, nil
 	end
-	return pcall(vise.native.call, hash, sig, ...)
+	local fault_reason = M.FAULTING_HASHES[hash]
+	if fault_reason ~= nil then
+		if not hash_logged_once[hash] then
+			native_fail_count += 1
+			hash_fail_counts[hash] = (hash_fail_counts[hash] or 0) + 1
+			log_native_once(hash, "[RewindVI][NAT] blocked faulting hash " .. hash .. ": " .. fault_reason)
+		end
+		return false, "faulting_hash_blocked", nil, nil
+	end
+	if hash_disabled[hash] then
+		return false, "hash_circuit_open", nil, nil
+	end
+	local ok, r1, r2, r3 = pcall(vise.native.call, hash, sig, ...)
+	if not ok then
+		native_fail_count += 1
+		local c = (hash_fail_counts[hash] or 0) + 1
+		hash_fail_counts[hash] = c
+		log_native_once(hash, "[RewindVI][NAT] fail " .. tostring(hash) .. ": " .. tostring(r1))
+		if c >= NATIVE_FAIL_TRIP_COUNT then
+			hash_disabled[hash] = true
+			if vise ~= nil and type(vise.log) == "function" then
+				pcall(vise.log, "[RewindVI][NAT] circuit-breaker opened for " .. tostring(hash) .. " after " .. tostring(c) .. " consecutive faults")
+			end
+		end
+		return false, r1, nil, nil
+	end
+	-- Reset consecutive fault counter on success so transient bad-handle errors never disable a live native.
+	if hash_fail_counts[hash] ~= nil and hash_fail_counts[hash] ~= 0 then
+		hash_fail_counts[hash] = 0
+	end
+	return true, r1, r2, r3
 end
 M.safe_call = safe_call
 
@@ -319,12 +572,17 @@ local function validate_cal_field(k: string, v: any): boolean
 		or k == "rotvel_is_angular"
 		or k == "col_disable_arg"
 		or k == "use_world_stream"
+		or k == "rewind_wheel_spin_ok"
+		or k == "eng_hp_is_int"
+		or k == "petrol_hp_is_int"
 		or k == "probe_done"
 	then
 		return type(v) == "boolean"
 	end
 	return false
 end
+
+local OPTIONAL_CAL_KEYS = { "focus_audio_mode", "eng_hp_is_int", "petrol_hp_is_int" }
 
 local function apply_calibration(src: any): (number, number)
 	if type(src) ~= "table" then
@@ -334,7 +592,7 @@ local function apply_calibration(src: any): (number, number)
 	local applied = 0
 	local rejected = 0
 	for k, _ in dst do
-		if k ~= "focus_audio_mode" then
+		if k ~= "focus_audio_mode" and k ~= "eng_hp_is_int" and k ~= "petrol_hp_is_int" then
 			local v = src[k]
 			if v ~= nil then
 				if validate_cal_field(k, v) then
@@ -346,12 +604,16 @@ local function apply_calibration(src: any): (number, number)
 			end
 		end
 	end
-	if src.focus_audio_mode ~= nil then
-		if validate_cal_field("focus_audio_mode", src.focus_audio_mode) then
-			dst.focus_audio_mode = src.focus_audio_mode
-			applied += 1
-		else
-			rejected += 1
+	for i = 1, #OPTIONAL_CAL_KEYS do
+		local k = OPTIONAL_CAL_KEYS[i]
+		local v = src[k]
+		if v ~= nil then
+			if validate_cal_field(k, v) then
+				dst[k] = v
+				applied += 1
+			else
+				rejected += 1
+			end
 		end
 	end
 	return applied, rejected
@@ -973,6 +1235,8 @@ end
 
 local MENU_ALLOWED_CONTROLS = M.MENU_ALLOWED_CONTROLS
 local MENU_FALLBACK_BLOCKED_CONTROLS = M.MENU_FALLBACK_BLOCKED_CONTROLS
+local MENU_FALLBACK_RELATED_COUNT = M.MENU_FALLBACK_RELATED_COUNT
+local MENU_CRITICAL_PHONE_DPAD = M.MENU_CRITICAL_PHONE_DPAD
 local MENU_FALLBACK_FRONTEND_BLOCKED = M.MENU_FALLBACK_FRONTEND_BLOCKED
 local PAD_GROUP_PLAYER = M.PAD_GROUP_PLAYER
 local PAD_GROUP_FRONTEND = M.PAD_GROUP_FRONTEND
@@ -998,9 +1262,11 @@ function M.enable_control_action(pad_idx: number, control_u32: number, enable_re
 	return (safe_call(H.ENABLE_CONTROL_ACTION, "i32,u32,b->", g, control_u32, if enable_related == nil then true else enable_related == true))
 end
 
--- Per-frame control guard while Settings menu is open (zero heap allocations).
--- Disables all player & frontend controls (0 & 2), then re-enables ONLY camera look & walking on group 0.
--- Safe to stop calling on close/panic/error/unload because RAGE resets control overrides each frame.
+-- Luau fallback control guard while Settings menu is open (zero heap allocations).
+-- NOTE: ViceLuau ticks at ~20-34 Hz on a 60 FPS game, so RewindVI_INI.asi handles the real
+-- per-frame lock via blockGameInput + blockGameKey + PAD::* when present. This fallback
+-- explicitly blocks phone/dpad/frontend hashes even if DISABLE_ALL_CONTROL_ACTIONS (VH unnamed)
+-- returns without error, and always re-enables ONLY camera look & walking on group 0.
 function M.block_game_controls_except_look_move(): boolean
 	if not is_available() then
 		return false
@@ -1009,16 +1275,25 @@ function M.block_game_controls_except_look_move(): boolean
 	if not ok_p then
 		local any_fb = false
 		for i = 1, #MENU_FALLBACK_BLOCKED_CONTROLS do
-			if safe_call(H.DISABLE_CONTROL_ACTION, "i32,u32,b->", PAD_GROUP_PLAYER, MENU_FALLBACK_BLOCKED_CONTROLS[i], false) then
+			local rel = (i <= MENU_FALLBACK_RELATED_COUNT)
+			if safe_call(H.DISABLE_CONTROL_ACTION, "i32,u32,b->", PAD_GROUP_PLAYER, MENU_FALLBACK_BLOCKED_CONTROLS[i], rel) then
 				any_fb = true
 			end
 		end
 		ok_p = any_fb
+	else
+		for i = 1, #MENU_CRITICAL_PHONE_DPAD do
+			safe_call(H.DISABLE_CONTROL_ACTION, "i32,u32,b->", PAD_GROUP_PLAYER, MENU_CRITICAL_PHONE_DPAD[i], true)
+		end
 	end
 	local ok_f = safe_call(H.DISABLE_ALL_CONTROL_ACTIONS, "i32->", PAD_GROUP_FRONTEND)
 	if not ok_f then
 		for i = 1, #MENU_FALLBACK_FRONTEND_BLOCKED do
-			safe_call(H.DISABLE_CONTROL_ACTION, "i32,u32,b->", PAD_GROUP_FRONTEND, MENU_FALLBACK_FRONTEND_BLOCKED[i], false)
+			safe_call(H.DISABLE_CONTROL_ACTION, "i32,u32,b->", PAD_GROUP_FRONTEND, MENU_FALLBACK_FRONTEND_BLOCKED[i], true)
+		end
+	else
+		for i = 1, #MENU_CRITICAL_PHONE_DPAD do
+			safe_call(H.DISABLE_CONTROL_ACTION, "i32,u32,b->", PAD_GROUP_FRONTEND, MENU_CRITICAL_PHONE_DPAD[i], true)
 		end
 	end
 	for i = 1, #MENU_ALLOWED_CONTROLS do
@@ -1038,6 +1313,136 @@ function M.reset_focus_safety(ped: any?)
 		safe_call(H.DEACTIVATE_AUDIO_SLOWMO_MODE, "i32->", audio_mode)
 	end
 	M.clear_all_timecycle_overrides()
+end
+
+-- ---- Bookmark Restore Post-Action Helpers (all guarded + pcall!) -----------------------
+
+function M.repair_vehicle_full(veh: any): boolean
+	if not valid_entity(veh) then
+		return false
+	end
+	local ok_fix = safe_call(H.SET_VEHICLE_FIXED, "h->", veh)
+	local ok_eh, eh = safe_call(H.GET_VEHICLE_ENGINE_HEALTH, "h->f32", veh)
+	if (not ok_eh) or (not is_finite(eh)) or eh < 1000.0 then
+		safe_call(H.SET_VEHICLE_ENGINE_HEALTH, "h,f32->", veh, 1000.0)
+	end
+	local ok_bh, bh = safe_call(H.GET_VEHICLE_BODY_HEALTH, "h->f32", veh)
+	if (not ok_bh) or (not is_finite(bh)) or bh < 1000.0 then
+		safe_call(H.SET_VEHICLE_BODY_HEALTH, "h,f32->", veh, 1000.0)
+	end
+	safe_call(H.SET_VEHICLE_DIRT_LEVEL, "h,f32->", veh, 0.0)
+	local ok_any, any_burst = safe_call(H.IS_VEHICLE_ANY_TYRE_BURST, "h->b", veh)
+	if (not ok_any) or any_burst == true then
+		for i = 0, 7 do
+			safe_call(H.SET_VEHICLE_TYRE_FIXED, "h,i32->", veh, i)
+		end
+	end
+	return ok_fix
+end
+
+function M.heal_player(ped: any): boolean
+	if not valid_entity(ped) then
+		return false
+	end
+	local ok_m, max_hp = safe_call(H.GET_PED_MAX_HEALTH, "h->i32", ped)
+	if not (ok_m and is_finite(max_hp) and max_hp > 0 and max_hp <= 100000) then
+		ok_m, max_hp = safe_call(H.GET_ENTITY_MAX_HEALTH, "h,b->i32", ped, false)
+	end
+	if not (ok_m and is_finite(max_hp) and max_hp > 0 and max_hp <= 100000) then
+		return false
+	end
+	return M.set_health(ped, max_hp, nil, false, false)
+end
+
+function M.clear_wanted(ped: any): boolean
+	if not valid_entity(ped) then
+		return false
+	end
+	local ok = safe_call(H.CLEAR_PLAYER_WANTED_LEVEL, "h->", ped)
+	local ok_w, stars = safe_call(H.GET_PLAYER_WANTED_LEVEL, "h->i32", ped)
+	if (not ok) or (ok_w and is_finite(stars) and stars > 0) then
+		local ok2 = safe_call(H.VI_RAISE_PLAYER_WANTED_LEVEL, "h,i32->", ped, 0)
+		ok = ok or ok2
+	end
+	return ok
+end
+
+function M.refill_stamina(ped: any): boolean
+	if not valid_entity(ped) then
+		return false
+	end
+	return (safe_call(H.RESTORE_PED_STAMINA, "h,f32->", ped, 1.0))
+end
+
+function M.refill_focus(ped: any, m_max_hint: number?): boolean
+	if not valid_entity(ped) then
+		return false
+	end
+	local slot = M.cal.focus_slot
+	if not (is_int(slot) and slot >= 0 and slot <= 7) then
+		return false
+	end
+	local target = if is_finite(m_max_hint) and (m_max_hint :: number) > 0 then (m_max_hint :: number) else M.cal.focus_m_max
+	if not (is_finite(target) and target > 0) then
+		return false
+	end
+	local pin_mode = M.cal.focus_pin_mode or "meter"
+	if pin_mode == "charge" then
+		local ok_r, cur = safe_call(H.VI_GET_SPECIAL_ABILITY_AMOUNT, "h,i32->f32", ped, slot)
+		if ok_r and is_finite(cur) then
+			local delta = math.max(0.0, target - cur)
+			if delta <= 0.0 then
+				return true
+			end
+			return (safe_call(H.VI_CHARGE_SPECIAL_ABILITY, "h,i32,f32,b,b->", ped, slot, delta, true, true))
+		end
+		return false
+	elseif pin_mode == "part" then
+		return (safe_call(H.VI_FILL_SPECIAL_ABILITY_PART, "h,i32,i32->", ped, slot, math.max(1, math.floor(target))))
+	end
+	local ok_m = safe_call(H.SET_SPECIAL_ABILITY_METER, "h,i32,f32->", ped, slot, target)
+	if ok_m then
+		return true
+	end
+	local ok_r, cur = safe_call(H.VI_GET_SPECIAL_ABILITY_AMOUNT, "h,i32->f32", ped, slot)
+	if ok_r and is_finite(cur) then
+		local delta = math.max(0.0, target - cur)
+		if delta <= 0.0 then
+			return true
+		end
+		if safe_call(H.VI_CHARGE_SPECIAL_ABILITY, "h,i32,f32,b,b->", ped, slot, delta, true, true) then
+			return true
+		end
+	end
+	return (safe_call(H.VI_FILL_SPECIAL_ABILITY_PART, "h,i32,i32->", ped, slot, math.max(1, math.floor(target))))
+end
+
+function M.extinguish_fire_around(ent: any, radius: number?): boolean
+	if not valid_entity(ent) then
+		return false
+	end
+	local ok_c, x, y, z = M.get_coords(ent, true)
+	if not ok_c then
+		return false
+	end
+	local r = if is_finite(radius) and (radius :: number) > 0 then (radius :: number) else 8.0
+	return (safe_call(H.STOP_FIRE_IN_RANGE, "v3,f32->", x, y, z, r))
+end
+
+function M.flip_vehicle_upright(veh: any): boolean
+	if not valid_entity(veh) then
+		return false
+	end
+	local ok_g, placed = safe_call(H.SET_VEHICLE_ON_GROUND_PROPERLY, "h,b,i32,b->b", veh, false, 0, false)
+	local ok_u, upright = safe_call(H.GET_ENTITY_UPRIGHT_VALUE, "h->f32", veh)
+	local still_tilted = (not ok_g) or (placed == false) or (ok_u and is_finite(upright) and upright < 0.3)
+	if still_tilted then
+		local ok_r, _rx, _ry, rz = M.get_rotation(veh, 2)
+		if ok_r and is_finite(rz) then
+			return M.set_rotation(veh, 0.0, 0.0, rz, 2, true)
+		end
+	end
+	return ok_g
 end
 
 return M

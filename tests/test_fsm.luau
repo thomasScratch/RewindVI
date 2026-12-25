@@ -569,6 +569,7 @@ local function test_config_defaults_and_offline_storage()
 	assert_eq(cfg.key_panic, 0x2E, "DELETE")
 	assert_eq(cfg.key_shift, 0x10, "SHIFT")
 	assert_eq(cfg.slowmo_backend, "timescale", "default backend is timescale")
+	assert_eq(cfg.time_stop_mode, "all", "default time_stop_mode is all")
 	assert_eq(cfg.world_max_entities, 16, "max 16 world entities")
 	assert_eq(cfg.probe_build_id, 1794606036, "build id")
 	assert_eq(cfg.self_test_error_trigger, false, "error trigger off by default")
@@ -600,6 +601,7 @@ local function test_config_defaults_and_offline_storage()
 	-- Sanitization clamps hostile/invalid values (v2 config rules)
 	local bad = ConfigMod.sanitize({
 		slowmo_backend = "invalid",
+		time_stop_mode = "invalid",
 		world_max_entities = 999,
 		rewind_speed_idx = 42,
 		bookmark_mode = "bogus",
@@ -607,7 +609,10 @@ local function test_config_defaults_and_offline_storage()
 		key_freeze = 0xC3,
 	})
 	assert_eq(bad.slowmo_backend, "timescale", "invalid backend clamped to timescale")
-	assert_eq(bad.world_max_entities, 16, "world_max_entities clamped to 16")
+	assert_eq(bad.time_stop_mode, "all", "invalid time_stop_mode fallback to all")
+	local wo_cfg = ConfigMod.sanitize({ time_stop_mode = "world_only" })
+	assert_eq(wo_cfg.time_stop_mode, "world_only", "time_stop_mode=world_only accepted")
+	assert_eq(bad.world_max_entities, 32, "world_max_entities clamped to 32")
 	assert_eq(bad.rewind_speed_idx, 4, "rewind_speed_idx clamped to len")
 	assert_eq(bad.bookmark_mode, "kinetic", "invalid bookmark_mode fallback matches preserve_velocity=true")
 	assert_eq(bad.bookmark_timeout_s, 1.0, "timeout clamped min 1.0")

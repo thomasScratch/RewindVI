@@ -31,12 +31,11 @@ local FALLBACK_H = {
 	FREEZE_ENTITY_POSITION = "0x294E68AB82610485",
 	HAS_COLLISION_LOADED_AROUND_ENTITY = "0xAD4630A3414E9FF6",
 	GET_INTERIOR_FROM_ENTITY = "0xA89B909E4BE89767",
-	GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD = "0x9CE61954D5D63565",
 	REQUEST_COLLISION_AT_COORD = "0x9D5FCC36F5C8DF0E",
 	NEW_LOAD_SCENE_START_SPHERE = "0x40D0E830AEC0755A",
 	NEW_LOAD_SCENE_STOP = "0x63C1863CA574FEE6",
 	GET_VEHICLE_PED_IS_USING = "0xE5D157829F6B52FE",
-	TASK_LEAVE_VEHICLE = "0x5B6F41FD2C24319E",
+	TASK_LEAVE_ANY_VEHICLE = "0xC090DDB8AFB2AB20",
 	GET_GAMEPLAY_CAM_RELATIVE_HEADING = "0xFB7667553B540AC9",
 	GET_GAMEPLAY_CAM_RELATIVE_PITCH = "0x57FC07D866552144",
 }
@@ -76,6 +75,13 @@ local function raw_call(hash: string, sig: string, ...): (boolean, any, any, any
 	return pcall(vise.native.call, hash, sig, ...)
 end
 
+local function nat_call(natives: any, hash: string, sig: string, ...): (boolean, any, any, any)
+	if natives and type(natives.safe_call) == "function" then
+		return natives.safe_call(hash, sig, ...)
+	end
+	return raw_call(hash, sig, ...)
+end
+
 local function valid_entity(natives: any, h: any): boolean
 	if h == nil then
 		return false
@@ -111,7 +117,7 @@ local function read_model_u32(natives: any, hashes: any, h: any): number
 			return m
 		end
 	end
-	local ok_m, m = raw_call(hashes.GET_ENTITY_MODEL, "h->u32", h)
+	local ok_m, m = nat_call(natives, hashes.GET_ENTITY_MODEL, "h->u32", h)
 	if ok_m and is_finite_num(m) then
 		return m
 	end
@@ -127,13 +133,14 @@ local function model_matches(natives: any, hashes: any, h: any, expected: number
 		if ok_p and ok_m == true and is_finite_num(cur) then
 			return cur == expected
 		end
-		return true
+		-- Fail closed when expected model is non-zero and model read fails (#12).
+		return false
 	end
-	local ok_m, cur = raw_call(hashes.GET_ENTITY_MODEL, "h->u32", h)
+	local ok_m, cur = nat_call(natives, hashes.GET_ENTITY_MODEL, "h->u32", h)
 	if ok_m and is_finite_num(cur) then
 		return cur == expected
 	end
-	return true
+	return false
 end
 
 local function copy_storage_slots(): { [string]: any }
@@ -270,6 +277,7 @@ function M.new(natives: any, math3d: any, cfg: any)
 			elapsed_s = 0.0,
 			mode = init_mode,
 			preserve_velocity = (init_mode == "kinetic"),
+			cfg = nil,
 		},
 		_rollback = {
 			active = false,
@@ -311,8 +319,11 @@ function M:_probe_ground_z(x: number, y: number, probe_z: number): (boolean, num
 		return false, nil
 	end
 	buffer.writef32(self._gz_buf, 0, 0.0)
-	local ok, found = raw_call(
-		self._H.GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD,
+	local gz_hash = (self._natives and self._natives.H and self._natives.H.GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD)
+		or "0x9CE61954D5D63565"
+	local ok, found = nat_call(
+		self._natives,
+		gz_hash,
 		"v3,sbuf,sbuf->b",
 		x, y, probe_z,
 		self._gz_buf,
@@ -338,7 +349,7 @@ function M:_resolve_safe_target_z(mover: any, rec: any): number
 	-- Falls back to GET_INTERIOR_FROM_ENTITY only for legacy records missing rec.interior.
 	local interior: any = rec.interior
 	if interior == nil then
-		local ok_int, cur_int = raw_call(self._H.GET_INTERIOR_FROM_ENTITY, "h->i32", mover)
+		local ok_int, cur_int = nat_call(self._natives, self._H.GET_INTERIOR_FROM_ENTITY, "h->i32", mover)
 		if not ok_int or not is_finite_num(cur_int) then
 			return tz
 		end
@@ -366,11 +377,11 @@ function M:_apply_orientation(ent: any, is_veh: boolean, qx: number, qy: number,
 	if self._math3d and self._math3d.quat_to_euler and is_finite_num(qw) then
 		local rx, ry, rz = self._math3d.quat_to_euler(qx, qy, qz, qw, is_deg)
 		if is_finite_num(rx) and is_finite_num(ry) and is_finite_num(rz) then
-			rot_applied = raw_call(self._H.SET_ENTITY_ROTATION, "h,v3,i32,b->", ent, rx, ry, rz, 2, true)
+			rot_applied = nat_call(self._natives, self._H.SET_ENTITY_ROTATION, "h,v3,i32,b->", ent, rx, ry, rz, 2, true)
 		end
 	end
 	if (not is_veh or not rot_applied) and is_finite_num(heading) then
-		raw_call(self._H.SET_ENTITY_HEADING, "h,f32->", ent, heading)
+		nat_call(self._natives, self._H.SET_ENTITY_HEADING, "h,f32->", ent, heading)
 	end
 end
 
@@ -379,9 +390,9 @@ function M:_apply_velocity(ent: any, is_veh: boolean, vx: number, vy: number, vz
 		pcall(self._natives.set_mover_velocity, ent, is_veh, vx, vy, vz, wx, wy, wz)
 		return
 	end
-	raw_call("0x91692E90E3664484", "h,v3->", ent, vx, vy, vz)
+	nat_call(self._natives, "0x91692E90E3664484", "h,v3->", ent, vx, vy, vz)
 	if is_veh then
-		raw_call("0x6C024422F1CAC1EA", "h,v3->", ent, wx, wy, wz)
+		nat_call(self._natives, "0x6C024422F1CAC1EA", "h,v3->", ent, wx, wy, wz)
 	end
 end
 
@@ -480,6 +491,52 @@ function M:get_summary(slot: number?): string
 end
 
 -- Returns (ok_in_memory, status_msg, ok_persisted).
+function M:_apply_post_actions(ped: any, mover: any, is_veh: boolean, eff_cfg: any?)
+	local c = eff_cfg or self._cfg or {}
+	local n = self._natives
+	if n == nil then
+		return
+	end
+	local eff_ped = if valid_entity(n, ped) then ped elseif (not is_veh) and valid_entity(n, mover) then mover else nil
+	local eff_veh: any = nil
+	if is_veh and valid_entity(n, mover) then
+		eff_veh = mover
+	elseif eff_ped ~= nil and type(n.get_vehicle_using) == "function" then
+		local ok_v, v = pcall(n.get_vehicle_using, eff_ped)
+		if ok_v and valid_entity(n, v) then
+			eff_veh = v
+		end
+	end
+
+	-- Fire & upright first so repairs finish on a clean, upright vehicle.
+	if c.bm_post_extinguish_fire == true and type(n.extinguish_fire_around) == "function" then
+		if valid_entity(n, mover) then
+			pcall(n.extinguish_fire_around, mover, 8.0)
+		end
+		if eff_ped ~= nil and eff_ped ~= mover then
+			pcall(n.extinguish_fire_around, eff_ped, 8.0)
+		end
+	end
+	if c.bm_post_flip_upright == true and eff_veh ~= nil and type(n.flip_vehicle_upright) == "function" then
+		pcall(n.flip_vehicle_upright, eff_veh)
+	end
+	if c.bm_post_repair_vehicle == true and eff_veh ~= nil and type(n.repair_vehicle_full) == "function" then
+		pcall(n.repair_vehicle_full, eff_veh)
+	end
+	if c.bm_post_heal_player == true and eff_ped ~= nil and type(n.heal_player) == "function" then
+		pcall(n.heal_player, eff_ped)
+	end
+	if c.bm_post_clear_wanted == true and eff_ped ~= nil and type(n.clear_wanted) == "function" then
+		pcall(n.clear_wanted, eff_ped)
+	end
+	if c.bm_post_refill_stamina == true and eff_ped ~= nil and type(n.refill_stamina) == "function" then
+		pcall(n.refill_stamina, eff_ped)
+	end
+	if c.bm_post_refill_focus == true and eff_ped ~= nil and type(n.refill_focus) == "function" then
+		pcall(n.refill_focus, eff_ped)
+	end
+end
+
 function M:save(slot: number?, ped: any, mover: any, is_veh: boolean, timestop_anchor: any?): (boolean, string, boolean)
 	local s = if slot ~= nil then clamp_slot(slot) else self.active_slot
 	if s == nil then
@@ -501,7 +558,7 @@ function M:save(slot: number?, ped: any, mover: any, is_veh: boolean, timestop_a
 		px, py, pz, qx, qy, qz, qw, heading, vx, vy, vz, wx, wy, wz = extract_anchor(timestop_anchor)
 		from_anchor = true
 	else
-		local ok_c, cx, cy, cz = raw_call(self._H.GET_ENTITY_COORDS, "h,b->v3", mover, true)
+		local ok_c, cx, cy, cz = nat_call(self._natives, self._H.GET_ENTITY_COORDS, "h,b->v3", mover, true)
 		if ok_c then
 			px, py, pz = cx, cy, cz
 		end
@@ -511,16 +568,16 @@ function M:save(slot: number?, ped: any, mover: any, is_veh: boolean, timestop_a
 				qx, qy, qz, qw = a, b, c, d
 			end
 		end
-		local ok_h, hval = raw_call(self._H.GET_ENTITY_HEADING, "h->f32", mover)
+		local ok_h, hval = nat_call(self._natives, self._H.GET_ENTITY_HEADING, "h->f32", mover)
 		if ok_h and is_finite_num(hval) then
 			heading = hval
 		end
-		local ok_v, uvx, uvy, uvz = raw_call(self._H.GET_ENTITY_SPEED_VECTOR, "h,b->v3", mover, false)
+		local ok_v, uvx, uvy, uvz = nat_call(self._natives, self._H.GET_ENTITY_SPEED_VECTOR, "h,b->v3", mover, false)
 		if ok_v then
 			vx, vy, vz = uvx, uvy, uvz
 		end
 		if cal.rotvel_is_angular == true then
-			local ok_w, uwx, uwy, uwz = raw_call(self._H.GET_ENTITY_ROTATION_VELOCITY, "h->v3", mover)
+			local ok_w, uwx, uwy, uwz = nat_call(self._natives, self._H.GET_ENTITY_ROTATION_VELOCITY, "h->v3", mover)
 			if ok_w then
 				wx, wy, wz = uwx, uwy, uwz
 			end
@@ -539,7 +596,7 @@ function M:save(slot: number?, ped: any, mover: any, is_veh: boolean, timestop_a
 		qx, qy, qz, qw = self._math3d.quat_normalize(qx, qy, qz, qw)
 	end
 
-	local ok_int, interior = raw_call(self._H.GET_INTERIOR_FROM_ENTITY, "h->i32", mover)
+	local ok_int, interior = nat_call(self._natives, self._H.GET_INTERIOR_FROM_ENTITY, "h->i32", mover)
 	local int_id = (ok_int and is_finite_num(interior)) and math.floor(interior) or 0
 
 	-- Local ground-Z offset from p.z + 2.0 (NEVER 1000.0!).
@@ -550,8 +607,8 @@ function M:save(slot: number?, ped: any, mover: any, is_veh: boolean, timestop_a
 	end
 
 	-- Read-only camera relative metadata (no verified setter in 1794606036).
-	local ok_ch, cam_h = raw_call(self._H.GET_GAMEPLAY_CAM_RELATIVE_HEADING, "->f32")
-	local ok_cp, cam_p = raw_call(self._H.GET_GAMEPLAY_CAM_RELATIVE_PITCH, "->f32")
+	local ok_ch, cam_h = nat_call(self._natives, self._H.GET_GAMEPLAY_CAM_RELATIVE_HEADING, "->f32")
+	local ok_cp, cam_p = nat_call(self._natives, self._H.GET_GAMEPLAY_CAM_RELATIVE_PITCH, "->f32")
 
 	local rec = {
 		x = px,
@@ -607,10 +664,12 @@ function M:start_restore(slot: number?, ped: any, mover: any, is_veh: boolean, n
 	if rec.in_veh == false and target_is_veh then
 		local policy = eff_cfg.bookmark_in_veh_policy or "teleport_vehicle"
 		if policy == "exit_vehicle" and valid_entity(self._natives, ped) then
-			-- DB status: 0x5B6F41FD2C24319E (cells=9) is marked [AMBIGUOUS]; verify arg types in-game.
-			local ok_lv = raw_call(self._H.TASK_LEAVE_VEHICLE, "h,h,i32,h,u64,i32->", ped, mover, LEAVE_VEH_WARP_FLAG, nil, 0, 0)
+			-- Prefer corroborated TASK_LEAVE_ANY_VEHICLE (0xC090DDB8AFB2AB20, h,i32,i32->)
+			-- over ambiguous TASK_LEAVE_VEHICLE (0x5B6F41FD2C24319E, cells=9).
+			-- Flag 16 warps ped out; still verify GET_VEHICLE_PED_IS_USING before switching target_ent.
+			local ok_lv = nat_call(self._natives, self._H.TASK_LEAVE_ANY_VEHICLE, "h,i32,i32->", ped, 0, LEAVE_VEH_WARP_FLAG)
 			if ok_lv then
-				local ok_vu, veh_now = raw_call(self._H.GET_VEHICLE_PED_IS_USING, "h,b->h", ped, false)
+				local ok_vu, veh_now = nat_call(self._natives, self._H.GET_VEHICLE_PED_IS_USING, "h,b->h", ped, false)
 				if not ok_vu or not valid_entity(self._natives, veh_now) then
 					target_ent = ped
 					target_is_veh = false
@@ -625,7 +684,7 @@ function M:start_restore(slot: number?, ped: any, mover: any, is_veh: boolean, n
 	end
 
 	-- Save rollback state before mutating entity position.
-	local ok_c, cx, cy, cz = raw_call(self._H.GET_ENTITY_COORDS, "h,b->v3", target_ent, true)
+	local ok_c, cx, cy, cz = nat_call(self._natives, self._H.GET_ENTITY_COORDS, "h,b->v3", target_ent, true)
 	if not (ok_c and is_finite_num(cx) and is_finite_num(cy) and is_finite_num(cz)) then
 		return "error", "cur_coords_unreadable"
 	end
@@ -637,11 +696,11 @@ function M:start_restore(slot: number?, ped: any, mover: any, is_veh: boolean, n
 			cqx, cqy, cqz, cqw = a, b, c, d
 		end
 	end
-	local ok_h, ch = raw_call(self._H.GET_ENTITY_HEADING, "h->f32", target_ent)
-	local ok_v, cvx, cvy, cvz = raw_call(self._H.GET_ENTITY_SPEED_VECTOR, "h,b->v3", target_ent, false)
+	local ok_h, ch = nat_call(self._natives, self._H.GET_ENTITY_HEADING, "h->f32", target_ent)
+	local ok_v, cvx, cvy, cvz = nat_call(self._natives, self._H.GET_ENTITY_SPEED_VECTOR, "h,b->v3", target_ent, false)
 	local cwx, cwy, cwz = 0.0, 0.0, 0.0
 	if self:_cal().rotvel_is_angular == true then
-		local ok_w, uwx, uwy, uwz = raw_call(self._H.GET_ENTITY_ROTATION_VELOCITY, "h->v3", target_ent)
+		local ok_w, uwx, uwy, uwz = nat_call(self._natives, self._H.GET_ENTITY_ROTATION_VELOCITY, "h->v3", target_ent)
 		if ok_w then
 			cwx, cwy, cwz = finite_or(uwx, 0.0), finite_or(uwy, 0.0), finite_or(uwz, 0.0)
 		end
@@ -666,7 +725,7 @@ function M:start_restore(slot: number?, ped: any, mover: any, is_veh: boolean, n
 
 	if dist <= distant_m then
 		local final_z = self:_resolve_safe_target_z(target_ent, rec)
-		local ok_tp = raw_call(self._H.SET_ENTITY_COORDS_NO_OFFSET, "h,v3,b,b,b,f32->", target_ent, rec.x, rec.y, final_z, false, false, false, -1.0)
+		local ok_tp = nat_call(self._natives, self._H.SET_ENTITY_COORDS_NO_OFFSET, "h,v3,b,b,b,f32->", target_ent, rec.x, rec.y, final_z, false, false, false, -1.0)
 		if not ok_tp then
 			rb.active = false
 			rb.mover = nil
@@ -682,16 +741,17 @@ function M:start_restore(slot: number?, ped: any, mover: any, is_veh: boolean, n
 		rb.active = false
 		rb.mover = nil
 		rb.model_u32 = 0
+		self:_apply_post_actions(ped, target_ent, target_is_veh, eff_cfg)
 		return "instant", string.format("BM %d restored (%s,%.1fm)%s", s :: number, mode_label, dist, policy_note)
 	end
 
 	-- Distant restore (> 120 m): freeze first to prevent 122.63 m fall over 5 s!
-	raw_call(self._H.FREEZE_ENTITY_POSITION, "h,b->", target_ent, true)
-	local ok_ls, ls_res = raw_call(self._H.NEW_LOAD_SCENE_START_SPHERE, "v3,f32,i32->b", rec.x, rec.y, rec.z, LOAD_SPHERE_RADIUS, 0)
+	nat_call(self._natives, self._H.FREEZE_ENTITY_POSITION, "h,b->", target_ent, true)
+	local ok_ls, ls_res = nat_call(self._natives, self._H.NEW_LOAD_SCENE_START_SPHERE, "v3,f32,i32->b", rec.x, rec.y, rec.z, LOAD_SPHERE_RADIUS, 0)
 	if (not ok_ls) or ls_res == false then
-		raw_call(self._H.NEW_LOAD_SCENE_STOP, "->")
+		nat_call(self._natives, self._H.NEW_LOAD_SCENE_STOP, "->")
 		if model_matches(self._natives, self._H, target_ent, target_model_u32) then
-			raw_call(self._H.FREEZE_ENTITY_POSITION, "h,b->", target_ent, false)
+			nat_call(self._natives, self._H.FREEZE_ENTITY_POSITION, "h,b->", target_ent, false)
 			self:_apply_velocity(target_ent, target_is_veh, rb.vx, rb.vy, rb.vz, rb.wx, rb.wy, rb.wz)
 		end
 		rb.active = false
@@ -699,12 +759,12 @@ function M:start_restore(slot: number?, ped: any, mover: any, is_veh: boolean, n
 		rb.model_u32 = 0
 		return "error", "stream_start_failed"
 	end
-	raw_call(self._H.REQUEST_COLLISION_AT_COORD, "v3->", rec.x, rec.y, rec.z)
-	local ok_tp = raw_call(self._H.SET_ENTITY_COORDS_NO_OFFSET, "h,v3,b,b,b,f32->", target_ent, rec.x, rec.y, rec.z, false, false, false, -1.0)
+	nat_call(self._natives, self._H.REQUEST_COLLISION_AT_COORD, "v3->", rec.x, rec.y, rec.z)
+	local ok_tp = nat_call(self._natives, self._H.SET_ENTITY_COORDS_NO_OFFSET, "h,v3,b,b,b,f32->", target_ent, rec.x, rec.y, rec.z, false, false, false, -1.0)
 	if not ok_tp then
-		raw_call(self._H.NEW_LOAD_SCENE_STOP, "->")
+		nat_call(self._natives, self._H.NEW_LOAD_SCENE_STOP, "->")
 		if model_matches(self._natives, self._H, target_ent, target_model_u32) then
-			raw_call(self._H.FREEZE_ENTITY_POSITION, "h,b->", target_ent, false)
+			nat_call(self._natives, self._H.FREEZE_ENTITY_POSITION, "h,b->", target_ent, false)
 			self:_apply_velocity(target_ent, target_is_veh, rb.vx, rb.vy, rb.vz, rb.wx, rb.wy, rb.wz)
 		end
 		rb.active = false
@@ -726,6 +786,7 @@ function M:start_restore(slot: number?, ped: any, mover: any, is_veh: boolean, n
 	st.elapsed_s = 0.0
 	st.mode = mode_label
 	st.preserve_velocity = should_preserve
+	st.cfg = eff_cfg
 	return "streaming", string.format("BM %d streaming (%.1fm)%s", s :: number, dist, policy_note)
 end
 
@@ -751,24 +812,25 @@ function M:tick_restore(dt: number, _ped: any, _mover: any, _is_veh: boolean, no
 		st.elapsed_s += dt
 	end
 
-	raw_call(self._H.REQUEST_COLLISION_AT_COORD, "v3->", rec.x, rec.y, rec.z)
+	nat_call(self._natives, self._H.REQUEST_COLLISION_AT_COORD, "v3->", rec.x, rec.y, rec.z)
 
 	-- Timeout rollback (5.0 s default): ALWAYS restores live pre-teleport rb velocity.
 	if (now_s - st.start_s) >= st.timeout_s then
-		raw_call(self._H.NEW_LOAD_SCENE_STOP, "->")
+		nat_call(self._natives, self._H.NEW_LOAD_SCENE_STOP, "->")
 		local rb = self._rollback
 		if rb.active and valid_entity(self._natives, rb.mover) and model_matches(self._natives, self._H, rb.mover, rb.model_u32) then
-			raw_call(self._H.SET_ENTITY_COORDS_NO_OFFSET, "h,v3,b,b,b,f32->", rb.mover, rb.x, rb.y, rb.z, false, false, false, -1.0)
+			nat_call(self._natives, self._H.SET_ENTITY_COORDS_NO_OFFSET, "h,v3,b,b,b,f32->", rb.mover, rb.x, rb.y, rb.z, false, false, false, -1.0)
 			self:_apply_orientation(rb.mover, rb.is_veh, rb.qx, rb.qy, rb.qz, rb.qw, rb.heading)
 			self:_apply_velocity(rb.mover, rb.is_veh, rb.vx, rb.vy, rb.vz, rb.wx, rb.wy, rb.wz)
 		end
 		if model_matches(self._natives, self._H, mover, st.model_u32) then
-			raw_call(self._H.FREEZE_ENTITY_POSITION, "h,b->", mover, false)
+			nat_call(self._natives, self._H.FREEZE_ENTITY_POSITION, "h,b->", mover, false)
 		end
 		st.active = false
 		st.rec = nil
 		st.mover = nil
 		st.model_u32 = 0
+		st.cfg = nil
 		rb.active = false
 		rb.mover = nil
 		rb.model_u32 = 0
@@ -777,25 +839,29 @@ function M:tick_restore(dt: number, _ped: any, _mover: any, _is_veh: boolean, no
 
 	-- Minimum settle guard avoids stale origin collision returning true immediately.
 	if st.ticks >= SETTLE_MIN_TICKS and st.elapsed_s >= SETTLE_MIN_S then
-		local ok_col, loaded = raw_call(self._H.HAS_COLLISION_LOADED_AROUND_ENTITY, "h->b", mover)
+		local ok_col, loaded = nat_call(self._natives, self._H.HAS_COLLISION_LOADED_AROUND_ENTITY, "h->b", mover)
 		if ok_col and loaded == true then
 			local final_z = self:_resolve_safe_target_z(mover, rec)
-			raw_call(self._H.SET_ENTITY_COORDS_NO_OFFSET, "h,v3,b,b,b,f32->", mover, rec.x, rec.y, final_z, false, false, false, -1.0)
+			nat_call(self._natives, self._H.SET_ENTITY_COORDS_NO_OFFSET, "h,v3,b,b,b,f32->", mover, rec.x, rec.y, final_z, false, false, false, -1.0)
 			self:_apply_orientation(mover, st.is_veh, rec.qx, rec.qy, rec.qz, rec.qw, rec.heading)
-			raw_call(self._H.NEW_LOAD_SCENE_STOP, "->")
-			raw_call(self._H.FREEZE_ENTITY_POSITION, "h,b->", mover, false)
+			nat_call(self._natives, self._H.NEW_LOAD_SCENE_STOP, "->")
+			nat_call(self._natives, self._H.FREEZE_ENTITY_POSITION, "h,b->", mover, false)
 			if st.preserve_velocity then
 				self:_apply_velocity(mover, st.is_veh, rec.vx, rec.vy, rec.vz, rec.wx, rec.wy, rec.wz)
 			else
 				self:_apply_velocity(mover, st.is_veh, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 			end
+			local post_cfg = st.cfg
+			local post_is_veh = st.is_veh
 			st.active = false
 			st.rec = nil
 			st.mover = nil
 			st.model_u32 = 0
+			st.cfg = nil
 			self._rollback.active = false
 			self._rollback.mover = nil
 			self._rollback.model_u32 = 0
+			self:_apply_post_actions(_ped, mover, post_is_veh, post_cfg)
 			return true, false, true
 		end
 	end
@@ -804,19 +870,20 @@ function M:tick_restore(dt: number, _ped: any, _mover: any, _is_veh: boolean, no
 end
 
 function M:force_cleanup()
-	raw_call(self._H.NEW_LOAD_SCENE_STOP, "->")
+	nat_call(self._natives, self._H.NEW_LOAD_SCENE_STOP, "->")
 	local st = self._stream
 	local rb = self._rollback
 	if st.active and st.mover ~= nil and valid_entity(self._natives, st.mover) and model_matches(self._natives, self._H, st.mover, st.model_u32) then
-		raw_call(self._H.FREEZE_ENTITY_POSITION, "h,b->", st.mover, false)
+		nat_call(self._natives, self._H.FREEZE_ENTITY_POSITION, "h,b->", st.mover, false)
 	end
 	if rb.active and rb.mover ~= nil and rb.mover ~= st.mover and valid_entity(self._natives, rb.mover) and model_matches(self._natives, self._H, rb.mover, rb.model_u32) then
-		raw_call(self._H.FREEZE_ENTITY_POSITION, "h,b->", rb.mover, false)
+		nat_call(self._natives, self._H.FREEZE_ENTITY_POSITION, "h,b->", rb.mover, false)
 	end
 	st.active = false
 	st.rec = nil
 	st.mover = nil
 	st.model_u32 = 0
+	st.cfg = nil
 	rb.active = false
 	rb.mover = nil
 	rb.model_u32 = 0

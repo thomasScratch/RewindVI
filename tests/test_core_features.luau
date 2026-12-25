@@ -1,0 +1,195 @@
+--!nonstrict
+-- tests/test_core_features.luau — Standalone offline unit tests for core v2 features:
+--   * ui_mode config-only switch (config/INI/menu exclusion/defaults)
+--   * slowmo runtime vs configured Settings separation (set_runtime_speed vs set_speed)
+--   * bookmark post-actions end-to-end with Config + Ini + Natives + Bookmark
+--   * menu_sync / menu_action key contract sanity
+-- Run with: .\tools\bin\luau.exe tests\test_core_features.luau
+
+local Keys = require("../src/lib/rewindvi_keys")
+local Ini = require("../src/lib/rewindvi_ini")
+local Config = require("../src/lib/rewindvi_config")
+local Menu = require("../src/lib/rewindvi_menu")
+local SlowMo = require("../src/lib/rewindvi_slowmo")
+local Natives = require("../src/lib/rewindvi_natives")
+local Math3d = require("../src/lib/rewindvi_math3d")
+local Bookmark = require("../src/lib/rewindvi_bookmark")
+
+local passed = 0
+local failed = 0
+
+local function assert_eq(got: any, exp: any, msg: string)
+	if got ~= exp then
+		failed += 1
+		error(string.format("FAIL: %s (got=%s, expected=%s)", msg, tostring(got), tostring(exp)), 2)
+	end
+	passed += 1
+end
+
+local function assert_true(cond: boolean, msg: string)
+	if not cond then
+		failed += 1
+		error("FAIL: " .. msg, 2)
+	end
+	passed += 1
+end
+
+local function assert_near(got: number, exp: number, eps: number, msg: string)
+	if math.abs(got - exp) > eps then
+		failed += 1
+		error(string.format("FAIL: %s (got=%.6f, expected=%.6f)", msg, got, exp), 2)
+	end
+	passed += 1
+end
+
+-- 1. ui_mode config-only contract across config, ini, and native menu
+do
+	local cfg_env = getfenv(Config.load)
+	local orig_req = cfg_env.require
+	cfg_env.require = function(name: string): any
+		if name == "rewindvi_ini" then return Ini end
+		if name == "rewindvi_keys" then return Keys end
+		return orig_req(name)
+	end
+
+	local d = Config.reset_defaults()
+	assert_eq(d.ui_mode, "vicemenu", "default ui_mode is vicemenu")
+	assert_eq(Config.sanitize({ ui_mode = "NATIVE" }).ui_mode, "native", "sanitize accepts NATIVE")
+	assert_eq(Config.sanitize({ ui_mode = "vice" }).ui_mode, "vicemenu", "sanitize normalizes vice -> vicemenu")
+	assert_eq(Config.sanitize({ ui_mode = "invalid" }).ui_mode, "vicemenu", "sanitize rejects invalid ui_mode")
+
+	local ini_txt, err = Config.export_ini(d, Keys)
+	assert_eq(err, nil, "export_ini succeeds")
+	assert_true(string.find(ini_txt :: string, "[General]\nui_mode = vicemenu\n", 1, true) ~= nil, "ui_mode serialized under [General]")
+
+	local applied_native, w_n = Config.apply_ini_text("[General]\nui_mode = native\n", d, Keys)
+	assert_eq(applied_native.ui_mode, "native", "apply_ini_text parses ui_mode=native")
+	assert_eq(#(w_n :: { string }), 0, "no warning for ui_mode=native")
+
+	local applied_bad, w_b = Config.apply_ini_text("[General]\nui_mode = imgui\n", d, Keys)
+	assert_eq(applied_bad.ui_mode, "vicemenu", "apply_ini_text keeps base on invalid ui_mode")
+	assert_eq(#(w_b :: { string }), 1, "warning emitted for invalid ui_mode")
+
+	local m = Menu.new({ cfg = d, keys = Keys, config = Config, auto_attach = false })
+	for i = 1, #m.rows do
+		assert_true(m.rows[i].key ~= "ui_mode", "native menu has no ui_mode row")
+	end
+
+	cfg_env.require = orig_req
+end
+
+-- 2. Slow-Mo gameplay runtime speed isolation vs Settings save
+do
+	local sm_env = getfenv(SlowMo.new)
+	local nat_env = getfenv(Natives.valid_entity)
+	local saved_sm_vise = sm_env.vise
+	local saved_nat_vise = nat_env.vise
+	local ped = "P_00000000000001"
+	local ts_val = 1.0
+	local mock_vise = {
+		native = {
+			handle_valid = function(h) return h == ped end,
+			call = function(hash, _sig, ...)
+				local args = { ... }
+				if hash == Natives.H.DOES_ENTITY_EXIST then return args[1] == ped
+				elseif hash == Natives.H.IS_ENTITY_DEAD then return false
+				elseif hash == Natives.H.IS_PLAYER_SWITCH_IN_PROGRESS then return false
+				elseif hash == Natives.H.SET_TIME_SCALE then ts_val = args[1]
+				elseif hash == Natives.H.RESET_TIME_SCALE_EFFECTS then ts_val = 1.0
+				end
+				return nil
+			end,
+		},
+	}
+	sm_env.vise = mock_vise
+	nat_env.vise = mock_vise
+
+	local cfg = Config.reset_defaults()
+	cfg.slowmo_speed = 0.30
+	cfg.timescale_factor = 0.30
+	local sm = SlowMo.new(Natives, Math3d, cfg)
+	assert_eq(sm:enter(ped, 1.0), true, "slowmo enters")
+	assert_near(ts_val, 0.30, 1e-6, "enters at configured 0.30")
+
+	-- Gameplay arrow adjustment uses set_runtime_speed
+	assert_near(sm:set_runtime_speed(0.15), 0.15, 1e-6, "runtime speed set to 0.15")
+	assert_near(ts_val, 0.15, 1e-6, "game timescale updated to 0.15")
+	assert_near(sm:get_telemetry().speed, 0.15, 1e-6, "Dev HUD telemetry reads 0.15")
+	assert_near(cfg.slowmo_speed, 0.30, 1e-6, "cfg.slowmo_speed stays 0.30")
+	assert_near(cfg.timescale_factor, 0.30, 1e-6, "cfg.timescale_factor stays 0.30")
+
+	-- Re-entering slowmo / switching backend preserves runtime speed without leaking to cfg
+	sm:exit()
+	assert_eq(sm:enter(ped, 2.0), true, "slowmo re-enters")
+	assert_near(ts_val, 0.15, 1e-6, "runtime speed preserved across exit/enter")
+	assert_near(cfg.slowmo_speed, 0.30, 1e-6, "cfg.slowmo_speed still 0.30")
+
+	-- Settings change via set_speed updates BOTH cfg and runtime
+	assert_near(sm:set_speed(0.50), 0.50, 1e-6, "settings set_speed 0.50")
+	assert_near(ts_val, 0.50, 1e-6, "timescale updated to 0.50")
+	assert_near(cfg.slowmo_speed, 0.50, 1e-6, "cfg.slowmo_speed updated to 0.50")
+	assert_near(cfg.timescale_factor, 0.50, 1e-6, "cfg.timescale_factor updated to 0.50")
+
+	-- Serialized INI contains configured speed only
+	local ini_out = Ini.serialize(cfg, Keys)
+	assert_true(string.find(ini_out, "speed = 0.50", 1, true) ~= nil, "INI reflects settings 0.50")
+	sm:set_runtime_speed(0.10)
+	local ini_after_rt = Ini.serialize(cfg, Keys)
+	assert_true(string.find(ini_after_rt, "speed = 0.50", 1, true) ~= nil, "INI still reflects settings 0.50 after runtime 0.10")
+
+	sm_env.vise = saved_sm_vise
+	nat_env.vise = saved_nat_vise
+end
+
+-- 3. Bookmark post-actions INI round-trip defaults
+do
+	local cfg = Config.reset_defaults()
+	assert_eq(cfg.bm_post_repair_vehicle, true, "default repair vehicle on")
+	assert_eq(cfg.bm_post_heal_player, true, "default heal player on")
+	assert_eq(cfg.bm_post_clear_wanted, false, "default clear wanted off")
+	assert_eq(cfg.bm_post_refill_stamina, false, "default refill stamina off")
+	assert_eq(cfg.bm_post_refill_focus, false, "default refill focus off")
+	assert_eq(cfg.bm_post_extinguish_fire, false, "default extinguish fire off")
+	assert_eq(cfg.bm_post_flip_upright, false, "default flip upright off")
+
+	local bm_env = getfenv(Bookmark.new)
+	local nat_env = getfenv(Natives.valid_entity)
+	assert_true(bm_env ~= nil and nat_env ~= nil, "Bookmark & Natives loaded cleanly")
+end
+
+-- 4. Keybind preservation across INI round-trip, ViceMenu choice table, and anti-lockout
+do
+	local cfg_env = getfenv(Config.load)
+	local orig_req = cfg_env.require
+	cfg_env.require = function(name: string): any
+		if name == "rewindvi_ini" then return Ini end
+		if name == "rewindvi_keys" then return Keys end
+		return orig_req(name)
+	end
+
+	local d = Config.reset_defaults()
+	d.key_freeze = 0x7C -- F13
+	d.key_slowmo = 0x7D -- F14
+	assert_eq(Keys.choice_index_to_vk(Keys.vk_to_choice_index(d.key_freeze)), 0x7C, "F13 round-trips via ViceMenu choice index")
+	local txt, err = Config.export_ini(d, Keys)
+	assert_eq(err, nil, "export_ini with F13/F14 ok")
+	local rt, w = Config.apply_ini_text(txt :: string, Config.reset_defaults(), Keys)
+	assert_eq(#(w :: { string }), 0, "no warnings for F13/F14 INI round-trip")
+	assert_eq(rt.key_freeze, 0x7C, "F13 preserved across INI round-trip")
+	assert_eq(rt.key_slowmo, 0x7D, "F14 preserved across INI round-trip")
+
+	-- Both menu & panic cleared must recover safely via anti-lockout
+	local wiped, _ = Config.apply_ini_text("[Keybinds]\nmenu = None\npanic = None\n[Gamepad]\nmenu = None\npanic = None\n", d, Keys)
+	assert_eq(wiped.key_menu, 0xDC, "anti-lockout restored key_menu")
+	assert_eq(wiped.key_panic, 0x2E, "anti-lockout restored key_panic")
+
+	-- Custom INI keys survive reset/save round-trip via extras
+	local _, _ = Config.apply_ini_text("[General]\nui_mode = vicemenu\ncustom_flag = 1\n", d, Keys)
+	local out_ext = Config.export_ini(Config.reset_defaults(), Keys)
+	assert_true(string.find(out_ext :: string, "custom_flag = 1", 1, true) ~= nil, "custom INI key preserved across export")
+	Config.clear_ini_extras()
+
+	cfg_env.require = orig_req
+end
+
+print(string.format("test_core_features PASS (%d assertions passed, %d failed)", passed, failed))

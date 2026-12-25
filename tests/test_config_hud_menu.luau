@@ -168,10 +168,27 @@ end
 -- 1. Config v2 defaults, legacy migrations, pad validation, 0xC3..0xD2, side-mods, anti-lockout, INI bridge
 with_mock_ui(function(ctx)
 	local d = Config.reset_defaults()
+	assert_eq(d.ui_mode, "vicemenu", "v2 ui_mode default vicemenu")
 	assert_eq(d.dev_hud_visible, true, "v2 dev_hud_visible true")
 	assert_eq(d.hud_visible, true, "v2 hud_visible synced")
 	assert_eq(d.preserve_velocity, true, "v2 preserve_velocity true")
 	assert_eq(d.bookmark_mode, "kinetic", "v2 bookmark_mode kinetic")
+	assert_eq(d.bm_post_repair_vehicle, true, "v2 bm_post_repair_vehicle true")
+	assert_eq(d.bm_post_heal_player, true, "v2 bm_post_heal_player true")
+	assert_eq(d.bm_post_clear_wanted, false, "v2 bm_post_clear_wanted false")
+	assert_eq(d.bm_post_refill_stamina, false, "v2 bm_post_refill_stamina false")
+	assert_eq(d.bm_post_refill_focus, false, "v2 bm_post_refill_focus false")
+	assert_eq(d.bm_post_extinguish_fire, false, "v2 bm_post_extinguish_fire false")
+	assert_eq(d.bm_post_flip_upright, false, "v2 bm_post_flip_upright false")
+	assert_eq(d.time_stop_mode, "all", "v2 time_stop_mode default all")
+	assert_eq(d.rewind_mode, "world", "v2 rewind_mode default world")
+	assert_eq(d.rewind_anim_mode, "kinematic_vel", "v2 rewind_anim_mode default kinematic_vel")
+	assert_eq(d.world_max_entities, 16, "v2 world_max_entities default 16")
+	assert_eq(Config.sanitize({ world_stream_enabled = false }).rewind_mode, "player", "legacy world_stream_enabled=false derives rewind_mode=player")
+	assert_eq(Config.sanitize({ world_max_entities = 32 }).world_max_entities, 32, "world_max_entities accepts 32")
+	assert_eq(Config.sanitize({ world_max_entities = 64 }).world_max_entities, 32, "world_max_entities clamps to 32")
+	assert_eq(Config.sanitize({ rewind_mode = "bogus" }).rewind_mode, "world", "invalid rewind_mode falls back to world")
+	assert_eq(Config.sanitize({ rewind_anim_mode = "bogus" }).rewind_anim_mode, "kinematic_vel", "invalid rewind_anim_mode falls back to kinematic_vel")
 	assert_eq(d.slowmo_backend, "timescale", "v2 slowmo_backend timescale")
 	assert_near(d.slowmo_speed, 0.30, 1e-6, "v2 slowmo_speed 0.30")
 	assert_near(d.timescale_factor, 0.30, 1e-6, "v2 timescale_factor synced")
@@ -259,10 +276,14 @@ with_mock_ui(function(ctx)
 	assert_eq(sm.key_bm_save, 0x12, "LALT -> ALT")
 	assert_eq(sm.key_bm_restore, 0x12, "RALT -> ALT")
 
-	-- 0xC3..0xD2 pad VK leak rejected across entire range
+	-- 0xC3..0xD2 pad VK leak + non-capturable VKs rejected uniformly
 	for vk = 0xC3, 0xD2 do
 		local c = Config.sanitize({ key_freeze = vk }, Keys)
 		assert_eq(c.key_freeze, 0x5A, string.format("reject pad VK leak 0x%02X", vk))
+	end
+	for _, bad_vk in ipairs({ 0x01, 0x02, 0x06, 0x1B, 0x5B, 0x5C, 0x5D, 0xE5 }) do
+		local c = Config.sanitize({ key_freeze = bad_vk }, Keys)
+		assert_eq(c.key_freeze, 0x5A, string.format("reject non-capturable VK 0x%02X", bad_vk))
 	end
 
 	-- Anti-lockout safety
@@ -288,6 +309,7 @@ with_mock_ui(function(ctx)
 	})
 	assert_eq(Config.get_storage_info(), "scripts\\RewindVI.ini", "bridge label active")
 	local to_save = Config.reset_defaults()
+	to_save.time_stop_mode = "world_only"
 	to_save.slowmo_speed = 0.45
 	to_save.slowmo_backend = "focus"
 	to_save.preserve_velocity = false
@@ -300,16 +322,37 @@ with_mock_ui(function(ctx)
 	local parsed, warnings = Config.apply_ini_text(exp_txt :: string, nil, Keys)
 	assert_true(parsed ~= nil, "apply_ini_text parsed")
 	assert_eq(warnings == nil or #warnings == 0, true, "apply_ini_text clean warnings")
+	assert_eq(parsed.time_stop_mode, "world_only", "INI round-trip time_stop_mode")
 	assert_near(parsed.slowmo_speed, 0.45, 1e-6, "INI round-trip slowmo_speed")
 	assert_eq(parsed.slowmo_backend, "focus", "INI round-trip slowmo_backend")
 	assert_eq(parsed.preserve_velocity, false, "INI round-trip preserve_velocity")
+	local bad_ts = Config.sanitize({ time_stop_mode = "bogus" })
+	assert_eq(bad_ts.time_stop_mode, "all", "invalid time_stop_mode falls back to all")
+	assert_eq(Config.sanitize({ ui_mode = "native" }).ui_mode, "native", "ui_mode native accepted")
+	assert_eq(Config.sanitize({ ui_mode = "NATIVE" }).ui_mode, "native", "ui_mode case-insensitive")
+	assert_eq(Config.sanitize({ ui_mode = "vice" }).ui_mode, "vicemenu", "ui_mode alias vice -> vicemenu")
+	assert_eq(Config.sanitize({ ui_mode = "bogus" }).ui_mode, "vicemenu", "invalid ui_mode defaults to vicemenu")
 
 	bridge_ok = false
+	ctx.storage[Config.CONFIG_KEY] = { slowmo_speed = 0.25 }
 	local save_ok, save_err = Config.save(to_save, Keys)
 	assert_eq(save_ok, false, "Config.save returns false when bridge fails")
 	assert_eq(save_err, "ini_bridge_failed", "Config.save returns error reason on bridge failure")
+	assert_near(ctx.storage[Config.CONFIG_KEY].slowmo_speed, 0.25, 1e-6, "vise.storage NOT mutated when INI bridge fails")
 	Config.set_ini_bridge(nil)
 	assert_eq(Config.get_storage_info(), "scripts\\.data\\RewindVI.json (INI codec)", "clearing bridge restores default label")
+
+	-- Unknown INI keys/sections round-trip cleanly through apply_ini_text -> export_ini without leaking into cfg
+	local with_ext = "[General]\nui_mode = vicemenu\nuser_note = keepme\n[CustomTool]\nflag = yes\n"
+	local ext_cfg, ext_w = Config.apply_ini_text(with_ext, nil, Keys)
+	assert_eq(ext_cfg.user_note, nil, "unknown INI key does not pollute cfg")
+	assert_true(type(ext_w) == "table" and #ext_w == 2, "unknown key + section warnings emitted")
+	local re_txt, re_err = Config.export_ini(ext_cfg, Keys)
+	assert_eq(re_err, nil, "export_ini with extras ok")
+	assert_true(string.find(re_txt :: string, "user_note = keepme", 1, true) ~= nil, "unknown key preserved on export")
+	assert_true(string.find(re_txt :: string, "[customtool]", 1, true) ~= nil, "unknown section preserved on export")
+	assert_true(string.find(re_txt :: string, "flag = yes", 1, true) ~= nil, "unknown section value preserved on export")
+	Config.clear_ini_extras()
 
 	-- apply_ini_text must not silently reset to defaults if apply_to_config returns nil
 	local orig_apply = Ini.apply_to_config
@@ -371,6 +414,14 @@ with_mock_ui(function(ctx)
 	assert_eq(hud.line_focus, nil, "L4 hidden in IDLE")
 	assert_eq(hud.line_probe, nil, "L6 hidden when probe not running")
 	assert_eq(hud.line_extra, "BM #0 | Vel: KEEP", "L3 KEEP")
+
+	-- FROZEN(ALL) and FROZEN(WORLD) display
+	hud:update({ state = "FROZEN", time_stop_mode = "all" }, 11.05)
+	assert_eq(hud.line_state, "Dev HUD | FROZEN(ALL)", "FROZEN(ALL) label")
+	hud:update({ state = "FROZEN", time_stop_mode = "world_only", ts_frozen_veh = 4, ts_frozen_ped = 7 }, 11.06)
+	assert_eq(hud.line_state, "Dev HUD | FROZEN(WORLD) v:4 p:7", "FROZEN(WORLD) label with counts")
+	hud:update({ state = "FROZEN", time_stop_mode = "world_only", resume_slowmo = true }, 11.07)
+	assert_eq(hud.line_state, "Dev HUD | FROZEN(WORLD) [+S]", "FROZEN(WORLD) label without counts")
 
 	-- Toast-when-hidden
 	ctx.now_ms = 12000.0
@@ -461,6 +512,44 @@ with_mock_ui(function(ctx)
 	press_vk(0x27, 1.30)
 	assert_eq(cfg.preserve_velocity, false, "preserve_velocity toggled false")
 	assert_eq(cfg.bookmark_mode, "static", "bookmark_mode synced static")
+
+	-- Rewind Mode & Rewind Anim Mode enum rows
+	local rwm_idx = find_row(menu, function(r) return r.key == "rewind_mode" end)
+	local rwa_idx = find_row(menu, function(r) return r.key == "rewind_anim_mode" end)
+	menu.cursor = rwm_idx
+	press_vk(0x27, 1.31)
+	assert_eq(cfg.rewind_mode, "player", "Right cycles rewind_mode -> player")
+	press_vk(0x27, 1.32)
+	assert_eq(cfg.rewind_mode, "world", "Right wraps rewind_mode -> world")
+	menu.cursor = rwa_idx
+	press_vk(0x27, 1.325)
+	assert_eq(cfg.rewind_anim_mode, "frozen", "Right cycles rewind_anim_mode -> frozen")
+	press_vk(0x27, 1.33)
+	assert_eq(cfg.rewind_anim_mode, "kinematic_vel", "Right wraps rewind_anim_mode -> kinematic_vel")
+
+	-- Time Stop Mode enum row cycles all <-> world_only right next to Freeze World On Stop
+	local fws_idx = find_row(menu, function(r) return r.key == "time_stop_freeze_world" end)
+	local tsm_idx = find_row(menu, function(r) return r.key == "time_stop_mode" end)
+	assert_eq(tsm_idx, fws_idx + 1, "Time Stop Mode row sits right after Freeze World On Stop")
+	menu.cursor = tsm_idx
+	press_vk(0x27, 1.34)
+	assert_eq(cfg.time_stop_mode, "world_only", "Right cycles time_stop_mode -> world_only")
+	press_vk(0x27, 1.36)
+	assert_eq(cfg.time_stop_mode, "all", "Right wraps time_stop_mode -> all")
+
+	-- Confirm NO ui_mode row exists in native menu (config-only switch!)
+	for i = 1, #menu.rows do
+		assert_true(menu.rows[i].key ~= "ui_mode", "native menu must NOT expose ui_mode toggle")
+	end
+	-- Confirm After Bookmark Restore header + all 7 post-action toggles exist
+	local bm_post_hdr = find_row(menu, function(r) return r.kind == "header" and r.label == "--- After Bookmark Restore ---" end)
+	assert_eq(menu.rows[bm_post_hdr + 1].key, "bm_post_repair_vehicle", "post row 1 repair vehicle")
+	assert_eq(menu.rows[bm_post_hdr + 2].key, "bm_post_heal_player", "post row 2 heal player")
+	assert_eq(menu.rows[bm_post_hdr + 3].key, "bm_post_clear_wanted", "post row 3 clear wanted")
+	assert_eq(menu.rows[bm_post_hdr + 4].key, "bm_post_refill_stamina", "post row 4 refill stamina")
+	assert_eq(menu.rows[bm_post_hdr + 5].key, "bm_post_refill_focus", "post row 5 refill focus")
+	assert_eq(menu.rows[bm_post_hdr + 6].key, "bm_post_extinguish_fire", "post row 6 extinguish fire")
+	assert_eq(menu.rows[bm_post_hdr + 7].key, "bm_post_flip_upright", "post row 7 flip upright")
 
 	-- Move from row 10 down skips "--- Keybinds ---" header to KB Menu
 	local kb_hdr = find_row(menu, function(r) return r.kind == "header" and r.label == "--- Keybinds ---" end)
@@ -560,8 +649,21 @@ with_mock_ui(function(ctx)
 	assert_eq(cfg.key_menu, 0xDC, "anti-lockout blocked clearing last menu bind")
 	assert_true(string.find(menu.status_msg, "Need menu bind", 1, true) ~= nil, "anti-lockout message")
 
-	-- Double-Enter Reset Defaults
+	-- Double-Enter Reset Defaults (and verifies __reset__ emits BEFORE save_now!)
 	local reset_idx = find_row(menu, function(r) return r.kind == "action" and r.id == "reset" end)
+	local call_order: { string } = {}
+	local orig_on_change = menu.on_change
+	local orig_on_save = menu.on_save
+	menu.on_change = function(k, _v)
+		if k == "__reset__" then
+			call_order[#call_order + 1] = "emit_reset"
+		end
+	end
+	menu.on_save = function(_c)
+		saved_count += 1
+		call_order[#call_order + 1] = "save"
+		return true
+	end
 	menu.cursor = reset_idx
 	press_vk(0x0D, 10.00) -- first Enter arms confirmation
 	assert_eq(cfg.dev_hud_visible, false, "first Enter does NOT reset yet")
@@ -575,6 +677,26 @@ with_mock_ui(function(ctx)
 	assert_eq(cfg.dev_hud_visible, true, "double-Enter restored dev_hud_visible default")
 	assert_near(cfg.slowmo_speed, 0.30, 1e-6, "double-Enter restored slowmo_speed default")
 	assert_arr_eq(cfg.pad_menu, { "LB", "RS" }, "double-Enter restored pad_menu default")
+	assert_eq(call_order[1], "emit_reset", "__reset__ emitted before save")
+	assert_eq(call_order[2], "save", "save runs after __reset__")
+	menu.on_change = orig_on_change
+	menu.on_save = orig_on_save
+
+	-- Empty table returned by on_reload must NOT wipe keybinds (sanitized to defaults)
+	local orig_on_reload = menu.on_reload
+	menu.on_reload = function() return true, {} end
+	menu.cursor = find_row(menu, function(r) return r.kind == "action" and r.id == "reload" end)
+	press_vk(0x0D, 14.60)
+	assert_eq(cfg.key_freeze, 0x5A, "empty reload table sanitized, key_freeze not wiped")
+	assert_eq(cfg.key_rewind, 0x54, "empty reload table sanitized, key_rewind not wiped")
+	menu.on_reload = orig_on_reload
+
+	-- Backward clock jump during capture times out safely instead of hanging forever
+	menu.cursor = kb_freeze_idx
+	press_vk(0x0D, 14.70)
+	assert_eq(menu:is_capturing(), true, "capture started before clock rollback")
+	step_tick(14.50)
+	assert_eq(menu:is_capturing(), false, "capture aborted safely on backward clock jump")
 
 	-- Esc closes menu, sets closed_by_cancel, & auto-saves dirty state
 	local prev_saves = saved_count

@@ -84,7 +84,11 @@ function M.new(opts: any?)
 		_p_sm_backend = "",
 		_p_sm_speed = 0.30,
 		_p_sm_status = "",
+		_p_ts_mode = "",
+		_p_ts_fv = -1,
+		_p_ts_fp = -1,
 		_p_seg = -1,
+		_p_rw_on = true,
 		_p_probe_run = false,
 		_p_probe_stg = 0,
 	}, M)
@@ -171,7 +175,11 @@ function M:update(snap: any, t_now: number?)
 	local sm_backend = if type(snap.slowmo_backend) == "string" then snap.slowmo_backend else "timescale"
 	local sm_speed = if type(snap.slowmo_speed) == "number" then snap.slowmo_speed else 0.30
 	local sm_status = if type(snap.slowmo_status) == "string" then snap.slowmo_status else ""
+	local ts_mode = if snap.time_stop_mode == "world_only" then "world_only" else "all"
+	local ts_fv = if type(snap.ts_frozen_veh) == "number" then snap.ts_frozen_veh else -1
+	local ts_fp = if type(snap.ts_frozen_ped) == "number" then snap.ts_frozen_ped else -1
 	local seg = if type(snap.segment_id) == "number" then snap.segment_id else 0
+	local rw_on = if snap.rewind_enabled ~= nil then snap.rewind_enabled == true else true
 	local probe_run = snap.probe_running == true
 	local probe_stg = if type(snap.probe_stage) == "number" then snap.probe_stage else 0
 
@@ -187,7 +195,11 @@ function M:update(snap: any, t_now: number?)
 		or sm_backend ~= self._p_sm_backend
 		or sm_speed ~= self._p_sm_speed
 		or sm_status ~= self._p_sm_status
+		or ts_mode ~= self._p_ts_mode
+		or ts_fv ~= self._p_ts_fv
+		or ts_fp ~= self._p_ts_fp
 		or seg ~= self._p_seg
+		or rw_on ~= self._p_rw_on
 		or probe_run ~= self._p_probe_run
 		or probe_stg ~= self._p_probe_stg
 	)
@@ -207,7 +219,11 @@ function M:update(snap: any, t_now: number?)
 	self._p_sm_backend = sm_backend
 	self._p_sm_speed = sm_speed
 	self._p_sm_status = sm_status
+	self._p_ts_mode = ts_mode
+	self._p_ts_fv = ts_fv
+	self._p_ts_fp = ts_fp
 	self._p_seg = seg
+	self._p_rw_on = rw_on
 	self._p_probe_run = probe_run
 	self._p_probe_stg = probe_stg
 	self.state_name = st
@@ -222,10 +238,15 @@ function M:update(snap: any, t_now: number?)
 		stack ..= "+S"
 	end
 	local l1 = st
+	if st == "FROZEN" then
+		l1 = if ts_mode == "world_only" then "FROZEN(WORLD)" else "FROZEN(ALL)"
+	end
 	if stack ~= "" then
 		l1 ..= " [" .. stack .. "]"
 	end
-	if st == "SLOWMO" then
+	if st == "FROZEN" and ts_mode == "world_only" and ts_fv >= 0 and ts_fp >= 0 then
+		l1 ..= string.format(" v:%d p:%d", ts_fv, ts_fp)
+	elseif st == "SLOWMO" then
 		l1 ..= string.format(" %.2fx", sm_speed)
 	elseif st == "REWINDING" then
 		l1 ..= string.format(" x%.1f", spd)
@@ -235,13 +256,17 @@ function M:update(snap: any, t_now: number?)
 	end
 	self.line_state = "Dev HUD | " .. l1
 
-	-- L2: buffer counts & spans
-	local sc = if type(snap.self_count) == "number" then snap.self_count else 0
-	local ss = if type(snap.self_sec) == "number" then snap.self_sec else 0.0
-	local wc = if type(snap.world_count) == "number" then snap.world_count else 0
-	local ws = if type(snap.world_sec) == "number" then snap.world_sec else 0.0
-	local bc = if type(snap.sparse_count) == "number" then snap.sparse_count else 0
-	self.line_buf = string.format("S %d (%.1fs) | W %d (%.1fs) | B %d", sc, ss, wc, ws, bc)
+	-- L2: buffer counts & spans (or in-development marker when Rewind is disabled)
+	if not rw_on then
+		self.line_buf = "RW: IN DEV"
+	else
+		local sc = if type(snap.self_count) == "number" then snap.self_count else 0
+		local ss = if type(snap.self_sec) == "number" then snap.self_sec else 0.0
+		local wc = if type(snap.world_count) == "number" then snap.world_count else 0
+		local ws = if type(snap.world_sec) == "number" then snap.world_sec else 0.0
+		local bc = if type(snap.sparse_count) == "number" then snap.sparse_count else 0
+		self.line_buf = string.format("S %d (%.1fs) | W %d (%.1fs) | B %d", sc, ss, wc, ws, bc)
+	end
 
 	-- L3: bookmark slot + return velocity policy
 	local saved_tag = if bm_saved then "*" else ""

@@ -1,7 +1,8 @@
 --!nonstrict
 -- rewindvi_slowmo.luau: Persistent player-only slow-motion supporting both
--- continuous timescale (default) and Jason Focus with FX suppression,
--- always-pin infinite meter, deferred disable re-enable, and variable speed.
+-- continuous timescale (default) and per-character Focus (Jason & Lucia!) with
+-- FX suppression, always-pin infinite meter, deferred disable re-enable,
+-- variable speed, player-switch pause guard, and car-exit transition stability.
 -- Flat require("rewindvi_...") layout; zero per-tick allocations in active loop.
 
 local M = {}
@@ -15,10 +16,20 @@ local MIN_SPEED = 0.05
 local MAX_SPEED = 1.00
 local DEFAULT_TC_STRENGTH = 1.0
 local PENDING_REENABLE_TICKS = 2
+local FOCUS_CONFIRM_MAX_TICKS = 3
+local MOD32 = 0x100000000
+local LOG_TAG = "[RewindVI][SM] "
 
 local FALLBACK_H = {
 	IS_PLAYER_SWITCH_IN_PROGRESS = "0xAD6886E212DF34E0",
 	IS_ENTITY_DEAD = "0x18AFB44582A4E077",
+	GET_ENTITY_MODEL = "0x6DEF2C9A2589560C",
+	VI_GET_PLAYER_CHARACTER_HASH = "0x6BB683FC651CCE47", -- "i32->i32" (0 -> Jason 0x072B3FF4, Lucia 0xD058819F, 0 swapped)
+	GET_VEHICLE_PED_IS_USING = "0xE5D157829F6B52FE", -- "h,b->h"
+	GET_VEHICLE_PED_IS_ENTERING = "0x27C85A0306D96E51", -- "h,b->h"
+	IS_PED_EXITING_TRANSPORT = "0x9FEA8FB799F9C643", -- "h,h->b"
+	IS_PED_ENTERING_TRANSPORT = "0xF403FF699E619C67", -- "h,h,b->b"
+	IS_PED_JUMPING_OUT_OF_VEHICLE = "0xDFBB49C9BCC22001", -- "h->b"
 	IS_SPECIAL_ABILITY_ACTIVE = "0x82569A0F4E9DDC34",
 	IS_SPECIAL_ABILITY_ENABLED = "0xA062B76B21937A68",
 	SPECIAL_ABILITY_SET_ACTIVATE = "0xD4EA5753445EBFF9",
@@ -113,6 +124,14 @@ local function call_i32(hash: string, sig: string, ...: any): number?
 	return nil
 end
 
+local function call_h(hash: string, sig: string, ...: any): any
+	local ok, res = raw_call(hash, sig, ...)
+	if ok and res ~= nil then
+		return res
+	end
+	return nil
+end
+
 local function valid_ped(natives: any, ped: any): boolean
 	if ped == nil then
 		return false
@@ -124,6 +143,12 @@ local function valid_ped(natives: any, ped: any): boolean
 		and vise.native ~= nil
 		and vise.native.handle_valid ~= nil
 		and vise.native.handle_valid(ped) == true
+end
+
+local function log_line(msg: string)
+	if vise ~= nil and type(vise.log) == "function" then
+		pcall(vise.log, msg)
+	end
 end
 
 local function resolve_backend(cfg: any): string
@@ -161,12 +186,16 @@ function M.new(natives: any, math3d: any, cfg: any)
 	local init_backend = resolve_backend(cfg)
 	local init_m_max = (is_finite_num(cal.focus_m_max) and cal.focus_m_max > 0) and cal.focus_m_max or 1.0
 	local init_speed = read_cfg_speed(cfg)
+	local init_slot = (type(cal.focus_slot) == "number") and cal.focus_slot or 0
 	local self = setmetatable({
 		_natives = natives,
 		_math3d = math3d,
 		_cfg = cfg or {},
 		_H = resolve_hashes(natives),
 		_tc_overrides = {},
+		-- Per-character read-only Focus profile cache keyed by uint32 character hash (or model/ped handle).
+		_char_profiles = {},
+		_logged_char_key = nil,
 		_telemetry = {
 			active = false,
 			m_max = init_m_max,
@@ -181,6 +210,9 @@ function M.new(natives: any, math3d: any, cfg: any)
 			fallback_active = false,
 			paused_reason = nil,
 			hold_mode = "paused",
+			char_hash = 0,
+			slot = init_slot,
+			in_veh_transition = false,
 		},
 
 		active = false,
@@ -191,8 +223,10 @@ function M.new(natives: any, math3d: any, cfg: any)
 		paused_reason = nil,
 		hold_mode = "paused",
 		ped_handle = nil,
-		slot = (type(cal.focus_slot) == "number") and cal.focus_slot or 0,
+		char_hash = 0,
+		slot = init_slot,
 		m_max = init_m_max,
+		in_veh_transition = false,
 		pre_meter = nil,
 		pre_tc_strength = nil,
 		pre_tc_idx = nil,
@@ -209,10 +243,13 @@ function M.new(natives: any, math3d: any, cfg: any)
 
 		_focus_engaged = false,
 		_focus_confirmed_on = false,
+		_unconfirmed_ticks = 0,
 		_focus_fx_dirty = false,
 		_fallback_reason = nil,
 		_meter_seeded = false,
 		_timescale_applied = false,
+		_runtime_speed = init_speed,
+		_runtime_speed_override = false,
 		_last_avail_check_t = -10.0,
 		_pending_reenable_ped = nil,
 		_pending_reenable_slot = 0,
@@ -255,15 +292,46 @@ function M:_release_timescale()
 end
 
 function M:get_speed(): number
+	if self._runtime_speed_override then
+		return self._runtime_speed
+	end
 	return read_cfg_speed(self._cfg)
 end
 
+-- Effective global time scale contributed by slow-mo (used by timestop post-exit grace scaling).
+function M:get_active_speed_for_grace(): number
+	if self.active and not self.suspended and self.paused_reason == nil then
+		return self:get_speed()
+	end
+	return 1.0
+end
+
+-- Adjusts ONLY the temporary gameplay runtime speed (never mutates cfg / RewindVI.ini!).
+function M:set_runtime_speed(val: number): number
+	local clamped = clamp_speed(val)
+	self._runtime_speed = clamped
+	self._runtime_speed_override = true
+	if self.active and not self.suspended and self.paused_reason == nil then
+		if
+			self.backend == "timescale"
+			or self.fallback_active
+			or (self._cfg ~= nil and self._cfg.focus_apply_timescale == true)
+		then
+			self:_apply_timescale(clamped)
+		end
+	end
+	return clamped
+end
+
+-- Updates the configured Settings speed (cfg.slowmo_speed / timescale_factor) and clears runtime override.
 function M:set_speed(val: number): number
 	local clamped = clamp_speed(val)
 	if self._cfg ~= nil then
 		self._cfg.slowmo_speed = clamped
 		self._cfg.timescale_factor = clamped
 	end
+	self._runtime_speed = clamped
+	self._runtime_speed_override = false
 	if self.active and not self.suspended and self.paused_reason == nil then
 		if
 			self.backend == "timescale"
@@ -278,6 +346,63 @@ end
 
 function M:_read_meter(ped: any, slot: number): number?
 	return call_f32(self._H.VI_GET_SPECIAL_ABILITY_AMOUNT, "h,i32->f32", ped, slot)
+end
+
+function M:_read_char_key(ped: any): (any, number)
+	local ch = call_i32(self._H.VI_GET_PLAYER_CHARACTER_HASH, "i32->i32", 0)
+	if ch ~= nil and ch ~= 0 then
+		local u = math.floor(ch) % MOD32
+		return u, u
+	end
+	local mdl = call_i32(self._H.GET_ENTITY_MODEL, "h->u32", ped)
+	if mdl ~= nil and mdl ~= 0 then
+		local u = math.floor(mdl) % MOD32
+		return u, u
+	end
+	return ped, 0
+end
+
+-- Read-only Focus slot probe for current character (Jason/Lucia/swapped model).
+-- Never calls SET_SPECIAL_ABILITY_TYPE; tries cal.focus_slot first (if 0 or 1), then the alternate slot.
+function M:_select_focus_slot_readonly(ped: any): (number, boolean, number)
+	local cal = self:_cal()
+	local pref = if type(cal.focus_slot) == "number" and (cal.focus_slot == 0 or cal.focus_slot == 1) then cal.focus_slot else 0
+	local alt = if pref == 0 then 1 else 0
+	local cal_max = (is_finite_num(cal.focus_m_max) and cal.focus_m_max > 0) and cal.focus_m_max or 1.0
+
+	if call_b(self._H.IS_SPECIAL_ABILITY_ENABLED, "h,i32->b", ped, pref) then
+		local m = self:_read_meter(ped, pref)
+		return pref, true, if m ~= nil and m > cal_max then m else cal_max
+	end
+	if call_b(self._H.IS_SPECIAL_ABILITY_ENABLED, "h,i32->b", ped, alt) then
+		local m = self:_read_meter(ped, alt)
+		return alt, true, if m ~= nil and m > cal_max then m else cal_max
+	end
+	local m = self:_read_meter(ped, pref)
+	return pref, false, if m ~= nil and m > cal_max then m else cal_max
+end
+
+-- Detects entering/exiting/jumping-out-of vehicle so Focus re-arm doesn't thrash CTaskExitVehicle.
+function M:_is_in_veh_transition(ped: any): boolean
+	if not valid_ped(self._natives, ped) then
+		return false
+	end
+	if call_b(self._H.IS_PED_JUMPING_OUT_OF_VEHICLE, "h->b", ped) then
+		return true
+	end
+	local veh_last = call_h(self._H.GET_VEHICLE_PED_IS_USING, "h,b->h", ped, true)
+	if veh_last ~= nil and valid_ped(self._natives, veh_last) then
+		if call_b(self._H.IS_PED_EXITING_TRANSPORT, "h,h->b", ped, veh_last) then
+			return true
+		end
+	end
+	local veh_ent = call_h(self._H.GET_VEHICLE_PED_IS_ENTERING, "h,b->h", ped, false)
+	if veh_ent ~= nil and valid_ped(self._natives, veh_ent) then
+		if call_b(self._H.IS_PED_ENTERING_TRANSPORT, "h,h,b->b", ped, veh_ent, false) then
+			return true
+		end
+	end
+	return false
 end
 
 function M:_pin_meter(ped: any, slot: number, target: number, cur_hint: number?): boolean
@@ -303,8 +428,6 @@ function M:_pin_meter(ped: any, slot: number, target: number, cur_hint: number?)
 	if ok then
 		return true
 	end
-	-- Fallback only on pcall failure of primary setter (never changes cal mode).
-	-- Always pass delta (target - cur), never raw target.
 	local cur = if is_finite_num(cur_hint) then cur_hint else self:_read_meter(ped, slot)
 	if cur ~= nil then
 		local delta = math.max(0.0, target - cur)
@@ -319,35 +442,92 @@ function M:_pin_meter(ped: any, slot: number, target: number, cur_hint: number?)
 	return raw_call(self._H.VI_FILL_SPECIAL_ABILITY_PART, "h,i32,i32->", ped, slot, math.max(1, math.floor(target)))
 end
 
+-- Refreshes per-character slot & m_max without ratcheting Jason's bar onto Lucia!
+function M:_refresh_char_profile(ped: any, force_probe: boolean?): (number, boolean)
+	local ckey, chash = self:_read_char_key(ped)
+	local switched = (self.ped_handle ~= ped) or (self.char_hash ~= chash and chash ~= 0)
+	local prof = self._char_profiles[ckey]
+	local slot, enabled, m_max
+
+	if prof ~= nil and not force_probe and not switched then
+		slot = prof.slot
+		enabled = call_b(self._H.IS_SPECIAL_ABILITY_ENABLED, "h,i32->b", ped, slot)
+		if not enabled then
+			-- Also check alternate slot dynamically in case Lucia/Jason switched or unlocked slot 0 vs 1.
+			slot, enabled, m_max = self:_select_focus_slot_readonly(ped)
+			if enabled then
+				prof.slot = slot
+				prof.m_max = m_max
+			else
+				m_max = prof.m_max
+			end
+		else
+			local cur = self:_read_meter(ped, slot)
+			m_max = if cur ~= nil and cur > prof.m_max then cur else prof.m_max
+			prof.m_max = m_max
+		end
+	else
+		slot, enabled, m_max = self:_select_focus_slot_readonly(ped)
+		if prof == nil then
+			prof = { slot = slot, m_max = m_max, enabled = enabled }
+			self._char_profiles[ckey] = prof
+		else
+			prof.slot = slot
+			prof.m_max = m_max
+			prof.enabled = enabled
+		end
+	end
+
+	self.ped_handle = ped
+	self.char_hash = chash
+	self.slot = slot
+	if switched then
+		-- Reset ceiling strictly to the active character's true m_max (no cross-lead ratchet!).
+		self.m_max = m_max
+		self._meter_seeded = false
+		self._focus_confirmed_on = false
+		self._unconfirmed_ticks = 0
+	elseif m_max > self.m_max then
+		self.m_max = m_max
+	end
+
+	if self._logged_char_key ~= ckey then
+		self._logged_char_key = ckey
+		local log_ch: number = if is_finite_num(chash) then (chash :: number) else 0
+		local log_sl: number = if is_finite_num(slot) then (slot :: number) else 0
+		log_line(string.format("%schar=0x%08X slot=%d enabled=%s m_max=%.2f", LOG_TAG, log_ch, log_sl, tostring(enabled), self.m_max))
+	end
+	return slot, enabled
+end
+
 function M:_refresh_m_max(ped: any)
-	local cal = self:_cal()
-	if type(cal.focus_slot) == "number" then
-		self.slot = cal.focus_slot
-	end
-	local cal_max = (is_finite_num(cal.focus_m_max) and cal.focus_m_max > 0) and cal.focus_m_max or 1.0
-	local cur = self:_read_meter(ped, self.slot)
-	local next_max = cal_max
-	if cur ~= nil and cur > next_max then
-		next_max = cur
-	end
-	-- Handle character switch or Focus bar upgrade cleanly.
-	if self.ped_handle ~= ped then
-		self.ped_handle = ped
-		self.m_max = next_max
-	elseif next_max > self.m_max then
-		self.m_max = next_max
-	end
+	self:_refresh_char_profile(ped, false)
 end
 
 function M:set_m_max(val: number)
 	if is_finite_num(val) and val > 0 then
 		self.m_max = val
+		if self.ped_handle ~= nil then
+			local ckey = self:_read_char_key(self.ped_handle)
+			local prof = self._char_profiles[ckey]
+			if prof ~= nil then
+				prof.m_max = val
+			end
+		end
 	end
 end
 
 function M:on_ped_changed(new_ped: any)
 	if new_ped ~= self.ped_handle and valid_ped(self._natives, new_ped) then
-		self:_refresh_m_max(new_ped)
+		local prev_slot = self.slot
+		local prev_engaged = self._focus_engaged
+		local prev_ped = self.ped_handle
+		-- Deactivate Focus cleanly on the old lead handle before switching slot profile.
+		if prev_engaged and prev_ped ~= nil and valid_ped(self._natives, prev_ped) then
+			pcall(self._deactivate_focus, self, prev_ped, prev_slot, false)
+			self._focus_engaged = false
+		end
+		self:_refresh_char_profile(new_ped, true)
 	end
 end
 
@@ -411,20 +591,15 @@ end
 
 function M:_apply_fx_suppression(ped: any, slot: number, is_edge: boolean)
 	self._focus_fx_dirty = true
-	-- Layer 1: Dead Eye aura 0
 	raw_call(self._H.SET_DEAD_EYE_AURA_BY_HASH, "h,i32,u32->", ped, slot, 0)
-	-- Layer 2: Interactive focus preset disable + clear
 	raw_call(self._H.DISABLE_INTERACTIVE_FOCUS_PRESET, "i32,i32->", slot, 0)
 	raw_call(self._H.CLEAR_INTERACTIVE_FOCUS, "i32->", slot)
-	-- Layer 3: AnimPostFX stop (candidates per tick; STOP_ALL only on edge or explicit opt-in)
 	self:_apply_animpostfx_suppress(is_edge)
-	-- Layer 4: Timecycle modifier clear on edge + zero strength + zero transition fade
 	if is_edge then
 		raw_call(self._H.CLEAR_TIMECYCLE_MODIFIER, "->")
 	end
 	raw_call(self._H.SET_TIMECYCLE_MODIFIER_STRENGTH, "f32->", 0.0)
 	raw_call(self._H.SET_TRANSITION_OUT_OF_TIMECYCLE, "f32->", 0.0)
-	-- Layer 5 & 6: Timecycle var overrides + calibrated audio slowmo deactivate on edges only
 	if is_edge then
 		self:_apply_tc_overrides()
 		self:_deactivate_audio_slowmo()
@@ -491,7 +666,6 @@ function M:_deactivate_focus(ped: any, slot: number, immediate_reenable: boolean
 	end
 	local mode = self:_cal().focus_deactivate_mode or "reset"
 	if mode == "disabled" or mode == "deactivate" then
-		-- Flush any prior pending re-enable for a different ped/slot before queueing a new one.
 		if self._pending_reenable_ped ~= nil and (self._pending_reenable_ped ~= ped or self._pending_reenable_slot ~= slot) then
 			self:_flush_pending_reenable()
 		end
@@ -518,6 +692,7 @@ function M:_release_focus_for_hold(deactivate_native: boolean)
 		end
 		self._focus_engaged = false
 		self._focus_confirmed_on = false
+		self._unconfirmed_ticks = 0
 	end
 	self:_reset_multiplier()
 	if self._focus_fx_dirty then
@@ -537,6 +712,7 @@ function M:_engage_focus(ped: any, now_s: number, reset_meter_stats: boolean)
 	self:_apply_fx_suppression(ped, self.slot, true)
 
 	self._focus_engaged = true
+	self._unconfirmed_ticks = 0
 	self.last_rearm_t = now_s
 	self._last_avail_check_t = now_s
 	if reset_meter_stats then
@@ -600,13 +776,17 @@ function M:_switch_backend_live(next_backend: string, ped: any?, now_s: number)
 	end
 
 	if next_backend == "timescale" then
-		self.stable_since_t = now_s
-		self:_apply_timescale(self:get_speed())
+		if call_b(self._H.IS_PLAYER_SWITCH_IN_PROGRESS, "->b") then
+			self:_release_timescale()
+			self.paused_reason = "switch"
+		else
+			self.stable_since_t = now_s
+			self:_apply_timescale(self:get_speed())
+		end
 		self:_compute_hold_mode()
 		return
 	end
 
-	-- Switching timescale -> focus while active.
 	local use_ped = if ped ~= nil then ped else self.ped_handle
 	if call_b(self._H.IS_PLAYER_SWITCH_IN_PROGRESS, "->b") then
 		self:_release_timescale()
@@ -621,14 +801,15 @@ function M:_switch_backend_live(next_backend: string, ped: any?, now_s: number)
 		return
 	end
 
-	self:_flush_pending_reenable_if_same(use_ped, self.slot)
-	self:_refresh_m_max(use_ped)
-	self.pre_meter = self:_read_meter(use_ped, self.slot)
+	local slot, focus_enabled = self:_refresh_char_profile(use_ped, false)
+	self:_flush_pending_reenable_if_same(use_ped, slot)
+	self.pre_meter = self:_read_meter(use_ped, slot)
 	self.pre_tc_idx = call_i32(self._H.GET_TIMECYCLE_MODIFIER_INDEX, "->i32")
 	self.pre_tc_strength = (self._cfg and is_finite_num(self._cfg.default_tc_strength)) and self._cfg.default_tc_strength or nil
 	self._focus_confirmed_on = false
+	self._unconfirmed_ticks = 0
 
-	if call_b(self._H.IS_SPECIAL_ABILITY_ENABLED, "h,i32->b", use_ped, self.slot) then
+	if focus_enabled then
 		self:_engage_focus(use_ped, now_s, true)
 	else
 		self:_enter_fallback("disabled", now_s, false)
@@ -655,9 +836,6 @@ function M:_start_or_resume(ped: any?, now_s: number?, is_resume: boolean): (boo
 	local keep = keep_on_action(self._cfg) or is_resume
 
 	local cal = self:_cal()
-	if type(cal.focus_slot) == "number" then
-		self.slot = cal.focus_slot
-	end
 	self.last_audio_mode = cal.focus_audio_mode
 	self.backend = resolve_backend(self._cfg)
 
@@ -676,6 +854,7 @@ function M:_start_or_resume(ped: any?, now_s: number?, is_resume: boolean): (boo
 		self._fallback_reason = nil
 		self._focus_engaged = false
 		self._focus_confirmed_on = false
+		self._unconfirmed_ticks = 0
 		self.rearm_retries = 0
 		self.last_rearm_t = t
 		self._last_avail_check_t = t
@@ -684,6 +863,22 @@ function M:_start_or_resume(ped: any?, now_s: number?, is_resume: boolean): (boo
 		end
 		if ped_ok then
 			self.ped_handle = use_ped
+			local _, chash = self:_read_char_key(use_ped)
+			self.char_hash = chash
+		end
+		-- Pause global timescale cleanly during Jason<->Lucia switch sky-cam!
+		if switching then
+			if not keep then
+				self.active = false
+				self.user_enabled = false
+				self:_compute_hold_mode()
+				return false, "switch_in_progress"
+			end
+			self.paused_reason = "switch"
+			self.stable_since_t = nil
+			self:_release_timescale()
+			self:_compute_hold_mode()
+			return true, nil
 		end
 		if dead or not ped_ok then
 			if not keep then
@@ -721,6 +916,7 @@ function M:_start_or_resume(ped: any?, now_s: number?, is_resume: boolean): (boo
 		self._fallback_reason = nil
 		self._focus_engaged = false
 		self._focus_confirmed_on = false
+		self._unconfirmed_ticks = 0
 		self.stable_since_t = nil
 		self.last_rearm_t = t
 		self._last_avail_check_t = t
@@ -751,6 +947,7 @@ function M:_start_or_resume(ped: any?, now_s: number?, is_resume: boolean): (boo
 		self._fallback_reason = nil
 		self._focus_engaged = false
 		self._focus_confirmed_on = false
+		self._unconfirmed_ticks = 0
 		self.stable_since_t = nil
 		self.last_rearm_t = t
 		self._last_avail_check_t = t
@@ -769,10 +966,9 @@ function M:_start_or_resume(ped: any?, now_s: number?, is_resume: boolean): (boo
 		return true, nil
 	end
 
-	self:_flush_pending_reenable_if_same(use_ped, self.slot)
-	self:_refresh_m_max(use_ped)
-
-	local focus_enabled = call_b(self._H.IS_SPECIAL_ABILITY_ENABLED, "h,i32->b", use_ped, self.slot)
+	-- Read-only per-character slot probe (handles Jason & Lucia seamlessly!).
+	local slot, focus_enabled = self:_refresh_char_profile(use_ped, false)
+	self:_flush_pending_reenable_if_same(use_ped, slot)
 	if not focus_enabled and not keep then
 		return false, "focus_disabled"
 	end
@@ -784,6 +980,7 @@ function M:_start_or_resume(ped: any?, now_s: number?, is_resume: boolean): (boo
 	self.fallback_active = false
 	self._fallback_reason = nil
 	self._focus_confirmed_on = false
+	self._unconfirmed_ticks = 0
 	self.rearm_retries = 0
 	self.stable_since_t = nil
 	self.last_rearm_t = t
@@ -795,7 +992,7 @@ function M:_start_or_resume(ped: any?, now_s: number?, is_resume: boolean): (boo
 	if is_resume and saved_pre_meter ~= nil then
 		self.pre_meter = saved_pre_meter
 	else
-		self.pre_meter = self:_read_meter(use_ped, self.slot)
+		self.pre_meter = self:_read_meter(use_ped, slot)
 	end
 	if is_resume and saved_pre_tc_idx ~= nil then
 		self.pre_tc_idx = saved_pre_tc_idx
@@ -805,7 +1002,6 @@ function M:_start_or_resume(ped: any?, now_s: number?, is_resume: boolean): (boo
 	if is_resume and saved_pre_tc_strength ~= nil then
 		self.pre_tc_strength = saved_pre_tc_strength
 	else
-		-- No GET_TIMECYCLE_MODIFIER_STRENGTH native exists in 1794606036.
 		self.pre_tc_strength = (self._cfg and is_finite_num(self._cfg.default_tc_strength)) and self._cfg.default_tc_strength or nil
 	end
 
@@ -842,8 +1038,22 @@ function M:tick(dt: number, ped: any, now_s: number): (boolean, string?)
 	local switching = call_b(self._H.IS_PLAYER_SWITCH_IN_PROGRESS, "->b")
 	local ped_ok = valid_ped(self._natives, ped)
 	local dead = ped_ok and call_b(self._H.IS_ENTITY_DEAD, "h->b", ped)
+	self.in_veh_transition = ped_ok and not dead and not switching and self:_is_in_veh_transition(ped)
 
 	if self.backend == "timescale" then
+		-- Pause global timescale cleanly during Jason<->Lucia switch sky-cam!
+		if switching then
+			if not keep then
+				return false, "switch_in_progress"
+			end
+			if self.paused_reason ~= "switch" then
+				self.paused_reason = "switch"
+				self.stable_since_t = nil
+				self:_release_timescale()
+			end
+			self:_compute_hold_mode()
+			return true, nil
+		end
 		if dead or not ped_ok then
 			if not keep then
 				return false, (if dead then "ped_dead" else "invalid_ped")
@@ -862,6 +1072,8 @@ function M:tick(dt: number, ped: any, now_s: number): (boolean, string?)
 		end
 		if ped ~= self.ped_handle then
 			self.ped_handle = ped
+			local _, chash = self:_read_char_key(ped)
+			self.char_hash = chash
 		end
 		if is_finite_num(dt) and dt > 0 then
 			self.active_duration_s += dt
@@ -907,12 +1119,13 @@ function M:tick(dt: number, ped: any, now_s: number): (boolean, string?)
 	-- Recover seamlessly from transient dead/switch pause while preserving pre_meter.
 	if self.paused_reason ~= nil then
 		self.paused_reason = nil
-		self:_refresh_m_max(ped)
+		local slot, focus_enabled = self:_refresh_char_profile(ped, false)
 		if self.pre_meter == nil then
-			self.pre_meter = self:_read_meter(ped, self.slot)
+			self.pre_meter = self:_read_meter(ped, slot)
 		end
-		if self._pending_reenable_ticks <= 0 and call_b(self._H.IS_SPECIAL_ABILITY_ENABLED, "h,i32->b", ped, self.slot) then
+		if self._pending_reenable_ticks <= 0 and focus_enabled then
 			self._focus_confirmed_on = false
+			self._unconfirmed_ticks = 0
 			self:_engage_focus(ped, now_s, false)
 		else
 			self:_enter_fallback("disabled", now_s, false)
@@ -926,21 +1139,38 @@ function M:tick(dt: number, ped: any, now_s: number): (boolean, string?)
 	end
 
 	if ped ~= self.ped_handle then
-		self:_refresh_m_max(ped)
+		local prev_slot = self.slot
+		local prev_ped = self.ped_handle
+		if self._focus_engaged and prev_ped ~= nil and valid_ped(self._natives, prev_ped) then
+			pcall(self._deactivate_focus, self, prev_ped, prev_slot, false)
+			self._focus_engaged = false
+		end
+		local _, focus_enabled = self:_refresh_char_profile(ped, true)
+		if focus_enabled then
+			self:_engage_focus(ped, now_s, false)
+		else
+			self:_enter_fallback("disabled", now_s, false)
+		end
+		self:_compute_hold_mode()
+		return true, nil
 	end
 
 	local slot = self.slot
 	local speed = self:get_speed()
 	local focus_apply_ts = (self._cfg ~= nil and self._cfg.focus_apply_timescale == true)
 
-	-- Pure disabled-fallback hold: assert timescale every tick and poll Focus availability every 250 ms.
+	-- Pure disabled-fallback hold: assert timescale every tick and poll Focus availability every 250 ms
+	-- (skipping re-arm spam while mid car-exit/enter animation so CTaskExitVehicle stays smooth!).
 	if self.fallback_active and not self._focus_engaged then
 		self:_apply_timescale(speed)
-		if self._pending_reenable_ticks <= 0 and (now_s - self._last_avail_check_t) >= REARM_COOLDOWN_S then
+		if (not self.in_veh_transition) and self._pending_reenable_ticks <= 0 and (now_s - self._last_avail_check_t) >= REARM_COOLDOWN_S then
 			self._last_avail_check_t = now_s
 			self.last_rearm_t = now_s
-			if call_b(self._H.IS_SPECIAL_ABILITY_ENABLED, "h,i32->b", ped, slot) then
+			local next_slot, en = self:_select_focus_slot_readonly(ped)
+			if en then
+				self.slot = next_slot
 				self._focus_confirmed_on = false
+				self._unconfirmed_ticks = 0
 				self:_engage_focus(ped, now_s, false)
 				-- Keep fallback_active + timescale asserted until IS_SPECIAL_ABILITY_ACTIVE confirms true.
 				self.fallback_active = true
@@ -976,15 +1206,13 @@ function M:tick(dt: number, ped: any, now_s: number): (boolean, string?)
 		end
 	end
 
-	-- Always-pin M := m_max every frame while Focus is engaged.
 	self:_pin_meter(ped, slot, self.m_max, cur)
-
-	-- Re-apply cheap non-destructive FX suppression layers every frame.
 	self:_apply_fx_suppression(ped, slot, false)
 
 	local is_on = call_b(self._H.IS_SPECIAL_ABILITY_ACTIVE, "h,i32->b", ped, slot)
 	if is_on then
 		self._focus_confirmed_on = true
+		self._unconfirmed_ticks = 0
 		if self.fallback_active then
 			self.fallback_active = false
 			self._fallback_reason = nil
@@ -1001,8 +1229,23 @@ function M:tick(dt: number, ped: any, now_s: number): (boolean, string?)
 		end
 	else
 		self.stable_since_t = nil
+		self._unconfirmed_ticks += 1
+
+		-- Mid car-exit/enter guard: hold steady user speed via timescale without spamming
+		-- SPECIAL_ABILITY_SET_ACTIVATE (avoids Focus<->timescale thrash inside CTaskExitVehicle).
+		if self.in_veh_transition then
+			if keep then
+				self.fallback_active = true
+				self._fallback_reason = "veh_transition"
+				self:_apply_timescale(speed)
+			end
+			self:_compute_hold_mode()
+			return true, nil
+		end
+
 		if keep then
-			if self.fallback_active or self._focus_confirmed_on then
+			-- Eliminate 250 ms dead window on Lucia / unsupported slots: engage hold:ts after 3 unconfirmed ticks!
+			if self.fallback_active or self._focus_confirmed_on or self._unconfirmed_ticks >= FOCUS_CONFIRM_MAX_TICKS then
 				self.fallback_active = true
 				self._fallback_reason = self._fallback_reason or "rearm"
 				self:_apply_timescale(speed)
@@ -1012,16 +1255,17 @@ function M:tick(dt: number, ped: any, now_s: number): (boolean, string?)
 			if self._pending_reenable_ticks <= 0 and (now_s - self.last_rearm_t) >= REARM_COOLDOWN_S then
 				self.last_rearm_t = now_s
 				self._last_avail_check_t = now_s
-				if call_b(self._H.IS_SPECIAL_ABILITY_ENABLED, "h,i32->b", ped, slot) then
+				local next_slot, en = self:_select_focus_slot_readonly(ped)
+				if en then
+					self.slot = next_slot
 					self.rearm_retries += 1
-					self:_pin_meter(ped, slot, self.m_max, cur)
-					raw_call(self._H.SPECIAL_ABILITY_SET_ACTIVATE, "h,i32->", ped, slot)
+					self:_pin_meter(ped, next_slot, self.m_max, cur)
+					raw_call(self._H.SPECIAL_ABILITY_SET_ACTIVATE, "h,i32->", ped, next_slot)
 					self:_deactivate_audio_slowmo()
 					self.fallback_active = true
 					self._fallback_reason = "rearm"
 					self:_apply_timescale(speed)
 				else
-					-- Focus disabled mid-action: hold timescale cleanly, do NOT increment rearm_retries!
 					self:_enter_fallback("disabled", now_s, false)
 				end
 			end
@@ -1036,9 +1280,11 @@ function M:tick(dt: number, ped: any, now_s: number): (boolean, string?)
 				end
 				self.rearm_retries += 1
 				self.last_rearm_t = now_s
-				if call_b(self._H.IS_SPECIAL_ABILITY_ENABLED, "h,i32->b", ped, slot) then
-					raw_call(self._H.SPECIAL_ABILITY_SET_ACTIVATE, "h,i32->", ped, slot)
-					self:_pin_meter(ped, slot, self.m_max, cur)
+				local next_slot, en = self:_select_focus_slot_readonly(ped)
+				if en then
+					self.slot = next_slot
+					raw_call(self._H.SPECIAL_ABILITY_SET_ACTIVATE, "h,i32->", ped, next_slot)
+					self:_pin_meter(ped, next_slot, self.m_max, cur)
 					self:_deactivate_audio_slowmo()
 				end
 			end
@@ -1065,12 +1311,12 @@ function M:suspend(reason: string?)
 	self.fallback_active = false
 	self._fallback_reason = nil
 	self.stable_since_t = nil
+	self._unconfirmed_ticks = 0
 	self:_release_timescale()
 	if self._focus_engaged or self._focus_fx_dirty or self.mult_applied then
 		self:_release_focus_for_hold(true)
 	end
 	self:_compute_hold_mode()
-	-- Keep pre_meter, active=true, user_enabled=true, and backend intact for seamless resume.
 end
 
 function M:exit()
@@ -1089,6 +1335,8 @@ function M:exit()
 	self._fallback_reason = nil
 	self._focus_engaged = false
 	self._focus_confirmed_on = false
+	self._unconfirmed_ticks = 0
+	self.in_veh_transition = false
 	self.paused_reason = nil
 	self.stable_since_t = nil
 	self.rearm_retries = 0
@@ -1133,6 +1381,8 @@ function M:force_cleanup()
 	self._fallback_reason = nil
 	self._focus_engaged = false
 	self._focus_confirmed_on = false
+	self._unconfirmed_ticks = 0
+	self.in_veh_transition = false
 	self.paused_reason = nil
 	self.stable_since_t = nil
 	self.rearm_retries = 0
@@ -1140,7 +1390,6 @@ function M:force_cleanup()
 	if had_focus and ped ~= nil and valid_ped(self._natives, ped) then
 		pcall(self._deactivate_focus, self, ped, slot, true)
 	end
-	-- Always flush deferred re-enable immediately so unload/panic never leaves Focus disabled.
 	pcall(self._flush_pending_reenable, self)
 
 	raw_call(self._H.RESET_SPECIAL_ABILITY_MULTIPLIER, "->")
@@ -1178,6 +1427,9 @@ function M:get_telemetry()
 	t.fallback_active = self.fallback_active
 	t.paused_reason = self.paused_reason
 	t.hold_mode = mode
+	t.char_hash = self.char_hash
+	t.slot = self.slot
+	t.in_veh_transition = self.in_veh_transition
 	return t
 end
 

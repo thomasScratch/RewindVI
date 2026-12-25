@@ -219,6 +219,18 @@ with_mock_env(function(env)
 
 	sm:set_speed(0.18)
 	assert_near(env.time_scale, 0.18, 1e-6, "live set_speed applies SET_TIME_SCALE immediately")
+	-- Runtime-only speed change MUST NOT mutate cfg.slowmo_speed or cfg.timescale_factor!
+	assert_near(sm:set_runtime_speed(0.55), 0.55, 1e-6, "set_runtime_speed returns clamped value")
+	assert_near(sm:get_speed(), 0.55, 1e-6, "get_speed returns runtime speed")
+	assert_near(sm:get_telemetry().speed, 0.55, 1e-6, "telemetry shows live runtime speed")
+	assert_near(env.time_scale, 0.55, 1e-6, "live set_runtime_speed applies SET_TIME_SCALE")
+	assert_near(cfg.slowmo_speed, 0.18, 1e-6, "cfg.slowmo_speed NOT mutated by runtime speed")
+	assert_near(cfg.timescale_factor, 0.18, 1e-6, "cfg.timescale_factor NOT mutated by runtime speed")
+	-- Settings set_speed clears runtime override and updates cfg
+	sm:set_speed(0.42)
+	assert_near(cfg.slowmo_speed, 0.42, 1e-6, "set_speed updates cfg.slowmo_speed")
+	assert_near(sm:get_speed(), 0.42, 1e-6, "set_speed updates active speed")
+	assert_near(env.time_scale, 0.42, 1e-6, "set_speed applies SET_TIME_SCALE")
 	-- Direct mutation of cfg.timescale_factor (when slowmo_speed cleared) still clamped in tick
 	cfg.slowmo_speed = nil
 	cfg.timescale_factor = 0.001
@@ -226,7 +238,7 @@ with_mock_env(function(env)
 	assert_near(env.time_scale, 0.05, 1e-6, "tick clamps mutated timescale_factor to 0.05")
 end)
 
--- 2. timescale enters under focus_disabled + switch; dead pauses & auto-resumes
+-- 2. timescale enters under focus_disabled; pauses on switch & dead, then auto-resumes
 with_mock_env(function(env)
 	local ped = make_handle(1)
 	env.valid[ped] = true
@@ -236,7 +248,12 @@ with_mock_env(function(env)
 	local ok, err = sm:enter(ped, 1.0)
 	assert_eq(ok, true, "ts enters even when focus_disabled + switch")
 	assert_eq(err, nil, "ts err nil")
-	assert_near(env.time_scale, 0.40, 1e-6, "ts speed applied under switch")
+	assert_near(env.time_scale, 1.0, 1e-6, "ts paused at 1.0 under switch")
+	assert_eq(sm.paused_reason, "switch", "ts paused_reason == switch")
+	env.switching = false
+	sm:tick(0.03, ped, 1.01)
+	assert_near(env.time_scale, 0.40, 1e-6, "ts resumes 0.40 after switch clears")
+	assert_eq(sm.paused_reason, nil, "ts clears paused_reason after switch")
 
 	env.dead[ped] = true
 	ok, err = sm:tick(0.03, ped, 1.03)

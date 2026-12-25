@@ -105,6 +105,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$stage/RewindVI/lib" | Out-Null
 
           Copy-Item installer/install.bat $stage
+          Copy-Item installer/Uninstall.bat $stage
           Copy-Item installer/update.bat $stage
           Copy-Item installer/vicehook.ps1 $stage
           Copy-Item installer/update.ps1 $stage
@@ -150,7 +151,7 @@ jobs:
             $null = [Management.Automation.Language.Parser]::ParseFile($p, [ref]$null, [ref]$errs)
             if ($errs.Count -gt 0) { throw "PowerShell parse errors in ${ps1}: $($errs[0].Message)" }
           }
-          foreach ($bat in @('install.bat', 'update.bat')) {
+          foreach ($bat in @('install.bat', 'Uninstall.bat', 'update.bat')) {
             $p = Join-Path $stage $bat
             if (-not (Test-Path $p)) { throw "Missing $bat" }
             $b = [IO.File]::ReadAllBytes($p)
@@ -188,7 +189,7 @@ jobs:
           } finally {
             $z.Dispose()
           }
-          $need = @('install.bat', 'update.bat', 'vicehook.ps1', 'update.ps1', 'README.md', 'SHA256SUMS.txt', 'RewindVI/RewindVI.luau', 'RewindVI/RewindVI_INI.asi', 'VERSION')
+          $need = @('install.bat', 'Uninstall.bat', 'update.bat', 'vicehook.ps1', 'update.ps1', 'README.md', 'SHA256SUMS.txt', 'RewindVI/RewindVI.luau', 'RewindVI/RewindVI_INI.asi', 'VERSION')
           if ($env:GITHUB_REPOSITORY) { $need += 'REPO.txt' }
           foreach ($n in $need) {
             if ($names -notcontains $n) { throw "Zip is missing $n" }
@@ -265,22 +266,24 @@ jobs:
           $env:LOCALAPPDATA = $appdata
           $env:REWINDVI_NO_PAUSE = '1'
           try {
-            # 1. dry run on an empty mods folder: plans the ViceHook download, installs nothing
+            # 1. dry run on an empty mods folder: plans the ViceHook download (incl. ViceMenu.asi) + ui_mode, installs nothing
             $r = Invoke-Bat "`"$unz\install.bat`" -DryRun -ModsFolder `"$mods`""
             Check ($r.Code -eq 0) "install.bat -DryRun exit $($r.Code): $($r.Out)"
             Check ($r.Out -match 'Dry run complete\.') 'install.bat -DryRun did not complete'
-            Check ($r.Out -match '(?m)^\[dry-run\].*ViceHook \d+\.\d+\.\d+') "dry run did not show the ViceHook download: $($r.Out)"
+            Check ($r.Out -match '(?m)^\[dry-run\].*ViceHook \d+\.\d+\.\d+.*ViceMenu\.asi') "dry run did not show the ViceHook/ViceMenu download: $($r.Out)"
+            Check ($r.Out -match '(?m)^\[dry-run\] would set ui_mode = vicemenu') "dry run did not show ui_mode write: $($r.Out)"
             Check (-not (Test-Path -LiteralPath (Join-Path $mods 'scripts'))) '-DryRun created scripts\'
             Check (-not (Test-Path -LiteralPath (Join-Path $mods 'ViceHook.dll'))) '-DryRun downloaded ViceHook.dll'
+            Check (-not (Test-Path -LiteralPath (Join-Path $mods 'ViceMenu.asi'))) '-DryRun downloaded ViceMenu.asi'
             Check (-not (Test-Path -LiteralPath (Join-Path $mods 'RewindVI_INI.asi'))) '-DryRun copied RewindVI_INI.asi'
             Check ($r.Out -notmatch 'Press any key') '-DryRun paused although REWINDVI_NO_PAUSE=1'
 
-            # 2. fresh install into an empty mods folder: downloads the latest ViceHook
-            #    files from the official repo into the mods folder and installs the mod + ASI
-            $r = Invoke-Bat "`"$unz\install.bat`" -ModsFolder `"$mods`""
+            # 2. fresh install with -UiMode vicemenu into an empty mods folder: downloads
+            #    ViceHook.dll, ViceLuau.asi, ViceMenu.asi and writes scripts\RewindVI.ini
+            $r = Invoke-Bat "`"$unz\install.bat`" -ModsFolder `"$mods`" -UiMode vicemenu"
             Check ($r.Code -eq 0 -and $r.Out -match '(?m)^OK$') "install.bat failed (exit $($r.Code)): $($r.Out)"
-            Check ($r.Out -match 'ViceHook \d+\.\d+\.\d+ installed: ViceHook\.dll, ViceLuau\.asi') "ViceHook was not downloaded: $($r.Out)"
-            foreach ($vf in @('ViceHook.dll', 'ViceLuau.asi')) {
+            Check ($r.Out -match 'ViceHook \d+\.\d+\.\d+ installed: ViceHook\.dll, ViceLuau\.asi, ViceMenu\.asi') "ViceHook/ViceMenu was not downloaded: $($r.Out)"
+            foreach ($vf in @('ViceHook.dll', 'ViceLuau.asi', 'ViceMenu.asi')) {
               $p = Join-Path $mods $vf
               Check (Test-Path -LiteralPath $p) "$vf was not installed into the mods folder"
               Check ((Get-Item -LiteralPath $p).Length -gt 1MB) "$vf looks like a stub, not the ViceHook file"
@@ -294,7 +297,20 @@ jobs:
             Check (Test-Path -LiteralPath $asiDst) 'RewindVI_INI.asi was not installed'
             Check ((Get-FileHash -Algorithm SHA256 -LiteralPath $asiDst).Hash -eq (Get-FileHash -Algorithm SHA256 -LiteralPath 'build/RewindVI_INI.asi').Hash) 'installed RewindVI_INI.asi hash mismatch'
             Check ((Get-Content -LiteralPath (Join-Path $mods 'RewindVI.version') -Raw).Trim() -eq $env:VERSION) 'RewindVI.version mismatch'
+            $scriptsIni = Join-Path $scripts 'RewindVI.ini'
+            Check (Test-Path -LiteralPath $scriptsIni) 'scripts\RewindVI.ini was not created'
+            Check ((Get-Content -LiteralPath $scriptsIni -Raw) -match '(?m)^ui_mode\s*=\s*vicemenu\s*$') 'ui_mode = vicemenu was not written to scripts\RewindVI.ini'
             Check (Test-Path -LiteralPath (Join-Path $appdata 'RewindVI\path.txt')) 'saved mods path was not written'
+
+            # 2b. -UiMode native preserves existing keys/comments in scripts\RewindVI.ini
+            $scriptsIniSeed = "; user comment`r`n[General]`r`ndev_hud_visible = false`r`nui_mode = vicemenu`r`n[SlowMo]`r`nspeed = 0.25`r`n"
+            [IO.File]::WriteAllText($scriptsIni, $scriptsIniSeed, (New-Object Text.UTF8Encoding($false)))
+            $r = Invoke-Bat "`"$unz\install.bat`" -ModsFolder `"$mods`" -UiMode native"
+            Check ($r.Code -eq 0 -and $r.Out -match '(?m)^OK$') "install.bat -UiMode native failed (exit $($r.Code)): $($r.Out)"
+            $afterNative = [IO.File]::ReadAllText($scriptsIni, [Text.Encoding]::UTF8)
+            Check ($afterNative -match '(?m)^ui_mode\s*=\s*native\s*$') 'ui_mode = native was not updated in scripts\RewindVI.ini'
+            Check ($afterNative -match '; user comment' -and $afterNative -match 'dev_hud_visible = false' -and $afterNative -match 'speed = 0.25') 'install.bat -UiMode native clobbered existing scripts\RewindVI.ini settings'
+            Check (Test-Path -LiteralPath (Join-Path $mods 'ViceMenu.asi')) '-UiMode native unexpectedly removed existing ViceMenu.asi'
 
             # Seed user files that must survive updates and uninstall.
             $userIni = Join-Path $mods 'RewindVI.ini'
@@ -306,7 +322,7 @@ jobs:
             [IO.File]::WriteAllText($otherLib, '-- other lib', (New-Object Text.UTF8Encoding($false)))
 
             $hashes = @{}
-            foreach ($vf in @('ViceHook.dll', 'ViceLuau.asi')) {
+            foreach ($vf in @('ViceHook.dll', 'ViceLuau.asi', 'ViceMenu.asi')) {
               $hashes[$vf] = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $mods $vf)).Hash
             }
 
@@ -320,7 +336,7 @@ jobs:
             Check ($r.Out -match "RewindVI $([regex]::Escape($env:VERSION)) is up to date\.") "update.bat did not report up to date: $($r.Out)"
             Check ($r.Out -notmatch 'Reinstall|older|installed:|Run install\.bat|\[dry-run\]') "update.bat asked or downloaded although RewindVI was current: $($r.Out)"
             Check ($r.Out -notmatch 'Press any key') 'update.bat paused although REWINDVI_NO_PAUSE=1'
-            foreach ($vf in @('ViceHook.dll', 'ViceLuau.asi')) {
+            foreach ($vf in @('ViceHook.dll', 'ViceLuau.asi', 'ViceMenu.asi')) {
               Check ((Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $mods $vf)).Hash -eq $hashes[$vf]) "$vf changed although it was current"
             }
 
@@ -331,16 +347,19 @@ jobs:
             $yesFile = Join-Path $work 'answer-yes.txt'
             Set-Content -Path $noFile -Value 'n' -Encoding ascii
             Set-Content -Path $yesFile -Value 'y' -Encoding ascii
-            $r = Invoke-Bat "`"$unz\install.bat`" -ModsFolder `"$mods`" < `"$noFile`""
+            $r = Invoke-Bat "`"$unz\install.bat`" -ModsFolder `"$mods`" -UiMode vicemenu < `"$noFile`""
             Check ($r.Code -eq 0) "install.bat (decline ViceHook update) exit $($r.Code): $($r.Out)"
             Check ($r.Out -match 'Reinstall the latest ViceHook files') "installer did not ask about the older ViceHook file: $($r.Out)"
             Check ((Get-Item -LiteralPath (Join-Path $mods 'ViceLuau.asi')).Length -eq $oldBytes.Length) 'declining the update still replaced ViceLuau.asi'
-            $r = Invoke-Bat "`"$unz\install.bat`" -ModsFolder `"$mods`" < `"$yesFile`""
+            $r = Invoke-Bat "`"$unz\install.bat`" -ModsFolder `"$mods`" -UiMode vicemenu < `"$yesFile`""
             Check ($r.Code -eq 0 -and $r.Out -match '(?m)^OK$') "install.bat (accept ViceHook update) exit $($r.Code): $($r.Out)"
             Check ((Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $mods 'ViceLuau.asi')).Hash -eq $hashes['ViceLuau.asi']) 'accepting the update did not restore the latest ViceLuau.asi'
             $backupDir = @(Get-ChildItem -LiteralPath (Join-Path $mods 'RewindVI-backup') -Directory -ErrorAction SilentlyContinue |
               Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'ViceLuau.asi') })
             Check ($backupDir.Count -ge 1) 'the replaced ViceLuau.asi was not backed up'
+            # Switch back to native before updater test to confirm update.bat preserves ui_mode.
+            $r = Invoke-Bat "`"$unz\install.bat`" -ModsFolder `"$mods`" -UiMode native"
+            Check ($r.Code -eq 0 -and $r.Out -match '(?m)^OK$') "install.bat switch to native failed (exit $($r.Code)): $($r.Out)"
 
             # 5. newer RewindVI release: dry run changes nothing, then update.bat really
             #    downloads, verifies and installs the newer zip (incl. updated RewindVI_INI.asi)
@@ -384,6 +403,7 @@ jobs:
               Where-Object { (Test-Path -LiteralPath (Join-Path $_.FullName 'scripts\RewindVI.luau')) -and (Test-Path -LiteralPath (Join-Path $_.FullName 'RewindVI_INI.asi')) }).Count
             Check ($backupCount -ge 1) 'the previous RewindVI.luau / RewindVI_INI.asi were not backed up by the update'
             Check ([IO.File]::ReadAllText($userIni) -eq $userIniContent) 'update modified RewindVI.ini'
+            Check ([IO.File]::ReadAllText($scriptsIni, [Text.Encoding]::UTF8) -match '(?m)^ui_mode\s*=\s*native\s*$') 'update did not preserve ui_mode = native in scripts\RewindVI.ini'
 
             $r = Invoke-Bat "`"$unz\update.bat`" -ModsFolder `"$mods`""
             Check ($r.Code -eq 0 -and $r.Out -match "RewindVI $([regex]::Escape($newVersion)) is up to date\.") "update.bat did not report the new version up to date: $($r.Out)"
@@ -425,17 +445,19 @@ jobs:
             Check ($pauses -eq 1) "expected exactly 1 pause prompt, got ${pauses}: $($r.Out)"
             $env:REWINDVI_NO_PAUSE = '1'
 
-            # 7. uninstall removes ONLY RewindVI files (preserves RewindVI.ini, ViceHook, other mods)
-            $r = Invoke-Bat "`"$unz\install.bat`" -Uninstall -ModsFolder `"$mods`""
-            Check ($r.Code -eq 0 -and $r.Out -match '(?m)^OK$') "install.bat -Uninstall failed (exit $($r.Code)): $($r.Out)"
-            Check (-not (Test-Path -LiteralPath (Join-Path $scripts 'RewindVI.luau'))) '-Uninstall left RewindVI.luau'
-            Check (-not (Test-Path -LiteralPath $asiDst)) '-Uninstall left RewindVI_INI.asi'
-            Check (-not (Test-Path -LiteralPath (Join-Path $mods 'RewindVI.version'))) '-Uninstall left RewindVI.version'
-            Check (@(Get-ChildItem -LiteralPath (Join-Path $scripts 'lib') -Filter 'rewindvi_*.luau' -File -ErrorAction SilentlyContinue).Count -eq 0) '-Uninstall left rewindvi_*.luau'
-            Check (Test-Path -LiteralPath (Join-Path $mods 'ViceHook.dll')) '-Uninstall removed ViceHook.dll'
-            Check (Test-Path -LiteralPath $userIni) '-Uninstall removed RewindVI.ini'
-            Check (Test-Path -LiteralPath $otherMod) '-Uninstall removed unrelated other_mod.luau'
-            Check (Test-Path -LiteralPath $otherLib) '-Uninstall removed unrelated other_lib.luau'
+            # 7. Uninstall.bat removes ONLY RewindVI files (preserves scripts\RewindVI.ini, ViceHook, ViceMenu, other mods)
+            $r = Invoke-Bat "`"$unz\Uninstall.bat`" -ModsFolder `"$mods`" -Yes"
+            Check ($r.Code -eq 0 -and $r.Out -match '(?m)^OK$') "Uninstall.bat failed (exit $($r.Code)): $($r.Out)"
+            Check (-not (Test-Path -LiteralPath (Join-Path $scripts 'RewindVI.luau'))) 'Uninstall.bat left RewindVI.luau'
+            Check (-not (Test-Path -LiteralPath $asiDst)) 'Uninstall.bat left RewindVI_INI.asi'
+            Check (-not (Test-Path -LiteralPath (Join-Path $mods 'RewindVI.version'))) 'Uninstall.bat left RewindVI.version'
+            Check (@(Get-ChildItem -LiteralPath (Join-Path $scripts 'lib') -Filter 'rewindvi_*.luau' -File -ErrorAction SilentlyContinue).Count -eq 0) 'Uninstall.bat left rewindvi_*.luau'
+            Check (Test-Path -LiteralPath (Join-Path $mods 'ViceHook.dll')) 'Uninstall.bat removed ViceHook.dll'
+            Check (Test-Path -LiteralPath (Join-Path $mods 'ViceMenu.asi')) 'Uninstall.bat removed ViceMenu.asi'
+            Check (Test-Path -LiteralPath $userIni) 'Uninstall.bat removed RewindVI.ini'
+            Check (Test-Path -LiteralPath $scriptsIni) 'Uninstall.bat removed scripts\RewindVI.ini'
+            Check (Test-Path -LiteralPath $otherMod) 'Uninstall.bat removed unrelated other_mod.luau'
+            Check (Test-Path -LiteralPath $otherLib) 'Uninstall.bat removed unrelated other_lib.luau'
 
             # 8. update.bat when no mod files exist: asks to run install.bat;
             #    "n" leaves everything alone, "y" runs install.bat and installs the mod
@@ -453,13 +475,41 @@ jobs:
             # 9. special characters in mods folder path: (test) & [1]
             $specMods = Join-Path $work 'mods (test) & [1]'
             New-Item -ItemType Directory -Force -Path $specMods | Out-Null
-            Copy-Item -LiteralPath (Join-Path $mods 'ViceHook.dll'), (Join-Path $mods 'ViceLuau.asi') -Destination $specMods
-            $r = Invoke-Bat "`"$unz\install.bat`" -ModsFolder `"$specMods`""
+            Copy-Item -LiteralPath (Join-Path $mods 'ViceHook.dll'), (Join-Path $mods 'ViceLuau.asi'), (Join-Path $mods 'ViceMenu.asi') -Destination $specMods
+            $r = Invoke-Bat "`"$unz\install.bat`" -ModsFolder `"$specMods`" -UiMode vicemenu"
             Check ($r.Code -eq 0 -and $r.Out -match '(?m)^OK$') "special-char path install failed (exit $($r.Code)): $($r.Out)"
             Check (Test-Path -LiteralPath (Join-Path $specMods 'scripts\RewindVI.luau')) 'special-char path missing RewindVI.luau'
             Check (Test-Path -LiteralPath (Join-Path $specMods 'RewindVI_INI.asi')) 'special-char path missing RewindVI_INI.asi'
 
-            Write-Host 'Installer/updater smoke test passed: dry-run, fresh install, ViceHook download, RewindVI_INI.asi install/update/uninstall, RewindVI.ini preservation, current no-op, older ViceHook prompt, real newer-release update, corrupt SHA-256 rejection, Zip-Slip rejection, window pause, missing-files install prompt, special-char path.'
+            # 10. interactive launcher menu: [1] selection and custom path [N] via redirected stdin
+            $vodkaMods = Join-Path $appdata 'VODKA\mods'
+            $customMods = Join-Path $work 'custom\mods'
+            New-Item -ItemType Directory -Force -Path $vodkaMods, $customMods | Out-Null
+            Copy-Item -LiteralPath (Join-Path $mods 'ViceHook.dll'), (Join-Path $mods 'ViceLuau.asi'), (Join-Path $mods 'ViceMenu.asi') -Destination $vodkaMods
+            Copy-Item -LiteralPath (Join-Path $mods 'ViceHook.dll'), (Join-Path $mods 'ViceLuau.asi'), (Join-Path $mods 'ViceMenu.asi') -Destination $customMods
+            $pick1File = Join-Path $work 'pick-1.txt'
+            Set-Content -Path $pick1File -Value @('1', '2') -Encoding ascii
+            $r = Invoke-Bat "`"$unz\install.bat`" < `"$pick1File`""
+            Check ($r.Code -eq 0 -and $r.Out -match 'Detected launchers' -and $r.Out -match '\[\d+\] Enter custom path \(path\)' -and $r.Out -match '(?m)^OK$') "interactive picker [1] failed (exit $($r.Code)): $($r.Out)"
+            Check ((Get-Content -LiteralPath (Join-Path $vodkaMods 'scripts\RewindVI.ini') -Raw) -match '(?m)^ui_mode\s*=\s*native\s*$') 'interactive UI mode [2] did not write ui_mode = native'
+
+            $m = [regex]::Match($r.Out, '\[(\d+)\] Enter custom path \(path\)')
+            Check $m.Success "could not parse custom path index from picker output: $($r.Out)"
+            $customIdx = $m.Groups[1].Value
+            $pickCustomFile = Join-Path $work 'pick-custom.txt'
+            Set-Content -Path $pickCustomFile -Value @($customIdx, $customMods, '1') -Encoding ascii
+            $r = Invoke-Bat "`"$unz\install.bat`" < `"$pickCustomFile`""
+            Check ($r.Code -eq 0 -and $r.Out -match '(?m)^OK$') "interactive picker custom path failed (exit $($r.Code)): $($r.Out)"
+            Check (Test-Path -LiteralPath (Join-Path $customMods 'scripts\RewindVI.luau')) 'interactive custom path did not install RewindVI.luau'
+            Check ((Get-Content -LiteralPath (Join-Path $customMods 'scripts\RewindVI.ini') -Raw) -match '(?m)^ui_mode\s*=\s*vicemenu\s*$') 'interactive UI mode [1] did not write ui_mode = vicemenu'
+
+            # 11. failure path prints manual installation guide
+            $badMods = Join-Path $work 'does-not-exist'
+            $r = Invoke-Bat "`"$unz\install.bat`" -ModsFolder `"$badMods`" -UiMode vicemenu"
+            Check ($r.Code -ne 0) 'invalid -ModsFolder unexpectedly succeeded'
+            Check ($r.Out -match 'Manual installation instructions:' -and $r.Out -match 'RewindVI\.luau' -and $r.Out -match 'RewindVI_INI\.asi' -and $r.Out -match 'ui_mode') "failure path missing manual installation instructions: $($r.Out)"
+
+            Write-Host 'Installer/updater smoke test passed: dry-run, fresh install (ViceMenu + ui_mode), native mode INI preservation, ViceHook download, RewindVI_INI.asi install/update, current no-op, older ViceHook prompt, real newer-release update preserving ui_mode, corrupt SHA-256 rejection, Zip-Slip rejection, window pause, Uninstall.bat preservation, missing-files install prompt, special-char path, interactive launcher picker + custom path, failure manual install guide.'
           } finally {
             $env:LOCALAPPDATA = $oldLocalAppData
             Remove-Item Env:REWINDVI_NO_PAUSE -ErrorAction SilentlyContinue
