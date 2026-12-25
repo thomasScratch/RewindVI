@@ -512,6 +512,8 @@ jobs:
             $r = Invoke-Bat "`"$unz\install.bat`" -ModsFolder `"$badMods`" -UiMode vicemenu"
             Check ($r.Code -ne 0) 'invalid -ModsFolder unexpectedly succeeded'
             Check ($r.Out -match 'Manual installation instructions:' -and $r.Out -match 'RewindVI\.luau' -and $r.Out -match 'RewindVI_INI\.asi' -and $r.Out -match 'ui_mode') "failure path missing manual installation instructions: $($r.Out)"
+            # Clear intentional non-zero exit from test #11 so GitHub Actions pwsh step exits 0.
+            $global:LASTEXITCODE = 0
 
             Write-Host 'Installer/updater smoke test passed: dry-run, fresh install (ViceMenu + ui_mode), native mode INI preservation, ViceHook download, RewindVI_INI.asi install/update, current no-op, older ViceHook prompt, real newer-release update preserving ui_mode, corrupt SHA-256 rejection, Zip-Slip rejection, window pause, Uninstall.bat preservation, missing-files install prompt, special-char path, interactive launcher picker + custom path, failure manual install guide.'
           } finally {
