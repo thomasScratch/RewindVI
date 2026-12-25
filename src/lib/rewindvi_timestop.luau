@@ -141,6 +141,7 @@ function M.new(deps: any)
 	-- Bridge capability advertised via rewindvi:menu_lock_ready.
 	local wf_bridge_ok = deps.world_freeze_capable == true
 	local wf_bridge_ver = if is_finite(deps.world_freeze_ver) then math.floor(deps.world_freeze_ver) else 0
+	local world_only_allowed = if deps.world_only_allowed ~= nil then deps.world_only_allowed == true else true
 	local wf_sent_active = false
 	local wf_hb_accum_s = 0.0
 	local wf_seq = 0
@@ -689,10 +690,22 @@ function M.new(deps: any)
 		return self.mode
 	end
 
+	function self:set_world_only_allowed(allowed: boolean)
+		world_only_allowed = (allowed == true)
+		if not world_only_allowed and self.mode == "world_only" and not self.active then
+			self.mode = "all"
+		end
+	end
+
 	-- Switches between "all" and "world_only". Safe to call while idle OR while already FROZEN.
 	-- If bridge lacks world_freeze_ver>=1 while FROZEN(all), refuses switch without unfreezing!
 	function self:set_mode(new_mode: any, ped: any?, veh: any?, mover: any?, is_veh: any?): boolean
 		local mode = normalize_mode(new_mode)
+		if mode == "world_only" and not world_only_allowed then
+			self.wo_error = "world_only_in_development"
+			log_fn(LOG_TAG .. "world_only blocked (set [General] experimental = done in RewindVI.ini)")
+			return false
+		end
 		if mode == "world_only" and self.active and self.mode == "all" and not has_wf_bridge() then
 			self.wo_error = "world_freeze_bridge_required"
 			log_fn(LOG_TAG .. "cannot switch to world_only: RewindVI_INI.asi lacks world_freeze_ver>=1")

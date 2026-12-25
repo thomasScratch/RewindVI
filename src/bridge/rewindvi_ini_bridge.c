@@ -2232,7 +2232,7 @@ static const rvi_vm_item_def RVI_VM_ITEMS[] = {
     { "rewind_anim_mode",       "Rewind Anim [In Dev]",   "kinematic_vel\nfrozen",          VH_ITEM_CHOICE, RVI_VM_STR_CHOICE,  0, 0,   1, 1, RVI_VM_OPTS_RW_ANIM, 2 },
     { "world_stream_enabled",   "World Stream",             NULL,                             VH_ITEM_TOGGLE, RVI_VM_BOOL,        1, 0,   1, 1, NULL, 0 },
     { "time_stop_freeze_world", "Freeze World On Stop",     NULL,                             VH_ITEM_TOGGLE, RVI_VM_BOOL,        1, 0,   1, 1, NULL, 0 },
-    { "time_stop_mode",         "Time Stop Mode",           "all\nworld_only",                VH_ITEM_CHOICE, RVI_VM_STR_CHOICE,  0, 0,   1, 1, RVI_VM_OPTS_TS_MODE, 2 },
+    { "time_stop_mode",         "Time Stop (world=dev)",  "all\nworld_only",                VH_ITEM_CHOICE, RVI_VM_STR_CHOICE,  0, 0,   1, 1, RVI_VM_OPTS_TS_MODE, 2 },
     { "bookmark_slot",          "Bookmark Slot",            NULL,                             VH_ITEM_SLIDER, RVI_VM_INT,         0, 0,   9, 1, NULL, 0 },
     { "bookmark_in_veh_policy", "Bookmark Veh Policy",      "teleport_vehicle\nexit_vehicle", VH_ITEM_CHOICE, RVI_VM_STR_CHOICE,  0, 0,   1, 1, RVI_VM_OPTS_VEH_POLICY, 2 },
     { NULL,                     "Post-Restore Actions",     NULL,                             VH_ITEM_INFO,   RVI_VM_NONE,        0, 0,   0, 0, NULL, 0 },

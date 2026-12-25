@@ -35,7 +35,8 @@ local MAX_JSON_STR_ARRAY = 128
 local TELEM_EMIT_INTERVAL_S = 0.50
 local TELEM_RING_CAP = 128
 local CAPTURE_TIMEOUT_S = 5.0
--- Rewind is currently in development for v1.1.2 (rewindvi_rewind.luau & rewindvi_ringbuf.luau remain in src/lib/ for contributors).
+-- Experimental opt-in (config-only: [General] experimental = done enables Rewind & world_only).
+local experimental_enabled = false
 local REWIND_ENABLED = false
 
 -- RWVI_TELEM_V1 flag / mode_flag / FSM constants (#8, matches rewindvi_ini_bridge.c)
@@ -622,6 +623,9 @@ if vise ~= nil and type(vise.hot) == "table" and type(vise.hot.take) == "functio
 		if kept.rewind_anim_mode == "kinematic_vel" or kept.rewind_anim_mode == "frozen" then
 			cfg.rewind_anim_mode = kept.rewind_anim_mode
 		end
+		if type(kept.experimental) == "string" and string.lower(kept.experimental) == "done" then
+			cfg.experimental = "done"
+		end
 		-- Only trust probe_done when backed by matching persistent probe_cache (Defect #22).
 		if probe_cache ~= nil and probe_cache.probe_done == true and probe_cache.probe_build == cfg.probe_build_id then
 			probe_done_for_build = true
@@ -1056,6 +1060,20 @@ local function notify_pad_conflict(action: string, combo: any)
 	end
 end
 
+local function refresh_experimental_flags()
+	experimental_enabled = (type(cfg.experimental) == "string" and string.lower(cfg.experimental) == "done")
+	REWIND_ENABLED = experimental_enabled
+end
+
+local function effective_ts_mode(): string
+	if experimental_enabled and cfg.time_stop_mode == "world_only" then
+		return "world_only"
+	end
+	return "all"
+end
+
+refresh_experimental_flags()
+
 local function emit_menu_sync()
 	if cfg.ui_mode ~= "vicemenu" then
 		return
@@ -1072,7 +1090,7 @@ local function emit_menu_sync()
 	mp.rewind_anim_mode = cfg.rewind_anim_mode
 	mp.world_stream_enabled = (cfg.world_stream_enabled ~= false)
 	mp.time_stop_freeze_world = (cfg.time_stop_freeze_world ~= false)
-	mp.time_stop_mode = cfg.time_stop_mode
+	mp.time_stop_mode = effective_ts_mode()
 	mp.bookmark_slot = cfg.bookmark_slot
 	mp.bookmark_in_veh_policy = cfg.bookmark_in_veh_policy
 	mp.bm_post_repair_vehicle = (cfg.bm_post_repair_vehicle ~= false)
@@ -1098,10 +1116,14 @@ local function sync_live_modules_from_cfg()
 	pcall(sm.set_speed, sm, cfg.slowmo_speed)
 	pcall(bm.set_slot, bm, cfg.bookmark_slot)
 	pcall(bm.set_mode, bm, if cfg.preserve_velocity ~= false then "kinetic" else "static")
+	refresh_experimental_flags()
 	pcall(rw.set_speed_idx, rw, cfg.rewind_speed_idx)
 	pcall(rw.set_mode, rw, cfg.rewind_mode)
 	pcall(rw.set_anim_mode, rw, cfg.rewind_anim_mode)
-	pcall(ts.set_mode, ts, cfg.time_stop_mode, cur_ped, cur_veh, cur_mover, cur_is_veh)
+	if type(ts.set_world_only_allowed) == "function" then
+		pcall(ts.set_world_only_allowed, ts, experimental_enabled)
+	end
+	pcall(ts.set_mode, ts, effective_ts_mode(), cur_ped, cur_veh, cur_mover, cur_is_veh)
 	if menu ~= nil and type(menu._refresh_conflicts) == "function" then
 		pcall(menu._refresh_conflicts, menu)
 	end
@@ -1110,8 +1132,10 @@ end
 
 local function reset_cfg_preserving_ui_mode(): any
 	local kept_ui_mode = if cfg.ui_mode == "native" then "native" else "vicemenu"
+	local kept_exp = if cfg.experimental == "done" then "done" else "off"
 	local defaults = config.reset_defaults()
 	defaults.ui_mode = kept_ui_mode
+	defaults.experimental = kept_exp
 	return defaults
 end
 
@@ -1119,8 +1143,8 @@ local function apply_setting_from_ui(key: string, value: any, from_event: boolea
 	if type(key) ~= "string" then
 		return false
 	end
-	-- Strictly reject config-only ui_mode from any runtime UI event or menu action.
-	if key == "ui_mode" then
+	-- Strictly reject config-only switches from any runtime UI event or menu action.
+	if key == "ui_mode" or key == "experimental" then
 		return false
 	end
 	if MENU_ACTION_BOOL_KEYS[key] then
@@ -1197,6 +1221,12 @@ local function apply_setting_from_ui(key: string, value: any, from_event: boolea
 		notify_kb_conflict(meta.action, vk)
 	elseif key == "time_stop_mode" then
 		if value ~= "all" and value ~= "world_only" then
+			return false
+		end
+		if value == "world_only" and not experimental_enabled then
+			toast("world_only is in dev (experimental = done in INI)", 2.5)
+			set_menu_status("world_only: set experimental=done in INI", true)
+			emit_menu_sync()
 			return false
 		end
 		cfg.time_stop_mode = value
@@ -1475,7 +1505,7 @@ fsm = fsm_mod.new({
 
 	enter_rewind = function(_from: string)
 		if not REWIND_ENABLED then
-			toast("Rewind is in development", 2.0)
+			toast("Rewind is in dev (experimental = done in INI)", 2.2)
 			fsm:reset_to_idle("rewind_in_development")
 			return
 		end
@@ -1824,14 +1854,20 @@ local function on_ini_loaded_payload(raw: any)
 		sync_live_modules_from_cfg()
 		mirror_storage_only(cfg)
 		log_msg(string.format(
-			"[RewindVI] Active config (INI) ui=%s backend=%s spd=%.2fx ts=%s rw=%s anim=%s",
+			"[RewindVI] Active config (INI) ui=%s exp=%s backend=%s spd=%.2fx ts=%s rw=%s anim=%s",
 			tostring(cfg.ui_mode),
+			tostring(cfg.experimental),
 			tostring(cfg.slowmo_backend),
 			tonumber(cfg.slowmo_speed) or 0.0,
-			tostring(cfg.time_stop_mode),
+			tostring(effective_ts_mode()),
 			tostring(cfg.rewind_mode),
 			tostring(cfg.rewind_anim_mode)
 		))
+		if experimental_enabled then
+			log_msg("[RewindVI][WARN] EXPERIMENTAL features ENABLED (experimental = done): Rewind & world_only active")
+		elseif cfg.time_stop_mode == "world_only" then
+			log_msg("[RewindVI][WARN] world_only requested in INI but experimental != done; running Time Stop in 'all' mode")
+		end
 		if type(warnings) == "table" and #warnings > 0 then
 			for i = 1, math.min(#warnings, 4) do
 				log_msg("[RewindVI][INI WARN] " .. tostring(warnings[i]))
@@ -2562,7 +2598,7 @@ local function tick_body()
 						abort_probe_for_user_input()
 						fsm:dispatch("rewind_start")
 					else
-						toast("Rewind is in development", 1.8)
+						toast("Rewind is in dev (experimental = done in INI)", 2.2)
 					end
 				elseif (not rewind_held) and prev_rewind_held then
 					if REWIND_ENABLED and fsm:get_state() == "REWINDING" then

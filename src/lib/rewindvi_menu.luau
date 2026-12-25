@@ -124,7 +124,7 @@ local function build_rows(): { any }
 		{ kind = "enum", key = "rewind_anim_mode", label = "Rewind Anim Mode [In Dev]", options = { "kinematic_vel", "frozen" } },
 		{ kind = "bool", key = "world_stream_enabled", label = "World Stream", on_txt = "ON", off_txt = "OFF" },
 		{ kind = "bool", key = "time_stop_freeze_world", label = "Freeze World On Stop", on_txt = "ON", off_txt = "OFF" },
-		{ kind = "enum", key = "time_stop_mode", label = "Time Stop Mode", options = { "all", "world_only" } },
+		{ kind = "enum", key = "time_stop_mode", label = "Time Stop (world=dev)", options = { "all", "world_only" } },
 		{ kind = "int", key = "bookmark_slot", label = "Bookmark Slot", min = 0, max = 9 },
 		{ kind = "enum", key = "bookmark_in_veh_policy", label = "Bookmark Veh Policy", options = { "teleport_vehicle", "exit_vehicle" } },
 

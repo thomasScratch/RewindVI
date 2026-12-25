@@ -354,6 +354,7 @@ function M.serialize(cfg: any, keys_mod: any?, extras: any?): string
 		ui_mode_raw = "vicemenu"
 	end
 	local ui_mode = if ui_mode_raw == "native" then "native" else "vicemenu"
+	local exp_val = if type(c.experimental) == "string" and string.lower(trim(c.experimental)) == "done" then "done" else "off"
 	local veh_policy = if c.bookmark_in_veh_policy == "exit_vehicle" or c.bookmark_in_veh_policy == "teleport_vehicle"
 		then c.bookmark_in_veh_policy
 		else "teleport_vehicle"
@@ -362,6 +363,7 @@ function M.serialize(cfg: any, keys_mod: any?, extras: any?): string
 		"; RewindVI settings (human-readable key names; \"None\" = unbound)",
 		"[General]",
 		"ui_mode = " .. ui_mode,
+		"experimental = " .. exp_val,
 		"dev_hud_visible = " .. fmt_bool(dev_hud, true),
 		"preserve_velocity = " .. fmt_bool(preserve_vel, true),
 		"world_stream_enabled = " .. fmt_bool(c.world_stream_enabled, true),
@@ -645,6 +647,18 @@ function M.apply_to_config(ini_text: any, base_cfg: any, keys_mod: any?): (any, 
 				cfg.ui_mode = low
 			else
 				warnings[#warnings + 1] = string.format("[General].ui_mode: invalid value '%s'", uim)
+			end
+		end
+		local exp_raw = pick_raw(g, { "experimental" }, seen)
+		if exp_raw ~= nil then
+			local low_exp = string.lower(trim(exp_raw))
+			if low_exp == "done" then
+				cfg.experimental = "done"
+			elseif low_exp == "" or low_exp == "off" or low_exp == "none" or low_exp == "false" or low_exp == "0" then
+				cfg.experimental = "off"
+			else
+				cfg.experimental = "off"
+				warnings[#warnings + 1] = string.format("[General].experimental: invalid value '%s' (expected 'done' or 'off')", exp_raw)
 			end
 		end
 		if apply_bool(g, "dev_hud_visible", "hud_visible", cfg, "dev_hud_visible", "[General].dev_hud_visible", warnings, seen) then

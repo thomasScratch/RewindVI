@@ -1077,7 +1077,7 @@ static void test_vicemenu_registration_sync_and_callbacks(void) {
     CHECK(g_mock_vm.items[find_mock_item_by_label("Rewind Speed [In Dev]")].value == 3, "synced rewind_speed_idx=4 -> 3");
     CHECK(g_mock_vm.items[find_mock_item_by_label("Rewind Mode [In Dev]")].value == 1, "synced rewind_mode=player -> 1");
     CHECK(g_mock_vm.items[find_mock_item_by_label("Rewind Anim [In Dev]")].value == 1, "synced rewind_anim_mode=frozen -> 1");
-    CHECK(g_mock_vm.items[find_mock_item_by_label("Time Stop Mode")].value == 1, "synced time_stop_mode=world_only -> 1");
+    CHECK(g_mock_vm.items[find_mock_item_by_label("Time Stop (world=dev)")].value == 1, "synced time_stop_mode=world_only -> 1");
     CHECK(g_mock_vm.items[find_mock_item_by_label("Bookmark Slot")].value == 7, "synced bookmark_slot=7");
     CHECK(g_mock_vm.items[find_mock_item_by_label("Bookmark Veh Policy")].value == 1, "synced exit_vehicle -> 1");
     CHECK(g_mock_vm.items[find_mock_item_by_label("Flip Vehicle Upright")].value == 1, "synced bm_post_flip_upright=true");
@@ -1125,7 +1125,7 @@ static void test_vicemenu_registration_sync_and_callbacks(void) {
           strcmp(g_mock_vm.last_evt_json, "{\"kind\":\"set\",\"key\":\"rewind_anim_mode\",\"value\":\"frozen\"}") == 0,
           "rewind_anim_mode choice emits exact string JSON");
 
-    int idx_ts = find_mock_item_by_label("Time Stop Mode");
+    int idx_ts = find_mock_item_by_label("Time Stop (world=dev)");
     CHECK(rvi_vm_handle_callback(&ops, &st, st.page_id, 1, g_mock_vm.items[idx_ts].ctx, evt, sizeof(evt)) &&
           strcmp(g_mock_vm.last_evt_json, "{\"kind\":\"set\",\"key\":\"time_stop_mode\",\"value\":\"world_only\"}") == 0,
           "time_stop_mode choice emits exact string JSON");

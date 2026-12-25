@@ -120,6 +120,8 @@ local DEFAULTS = {
 
 	-- UI mode (config-only switch; never toggled inside menu)
 	ui_mode = "vicemenu", -- "vicemenu" | "native"
+	-- Experimental opt-in (config-only: set to "done" to enable in-development features: Rewind & world_only)
+	experimental = "off", -- "off" | "done"
 
 	-- Bookmarks & return velocity (canonical preserve_velocity synced with bookmark_mode)
 	preserve_velocity = true, -- matches user's live "kinetic" in timeVI.json
@@ -425,6 +427,13 @@ local function sanitize_config(raw: any, keys_mod: any?): any
 		if low_ui == "vicemenu" or low_ui == "native" then
 			cfg.ui_mode = low_ui
 		end
+	end
+
+	-- Experimental opt-in (config-only: only explicit "done" enables Rewind & world_only)
+	if type(raw.experimental) == "string" and string.lower(trim(raw.experimental)) == "done" then
+		cfg.experimental = "done"
+	else
+		cfg.experimental = "off"
 	end
 
 	-- Bookmarks & legacy bookmark_mode <-> preserve_velocity migration
