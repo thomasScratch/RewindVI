@@ -481,7 +481,10 @@ jobs:
             Check (Test-Path -LiteralPath (Join-Path $specMods 'scripts\RewindVI.luau')) 'special-char path missing RewindVI.luau'
             Check (Test-Path -LiteralPath (Join-Path $specMods 'RewindVI_INI.asi')) 'special-char path missing RewindVI_INI.asi'
 
-            # 10. interactive launcher menu: [1] selection and custom path [N] via redirected stdin
+            # 10. interactive launcher menu: VODKA selection and custom path [N] via redirected stdin
+            # Clear saved path.txt written by step #9 so VODKA\mods is selected deterministically as [1].
+            $savedPathFile = Join-Path $appdata 'RewindVI\path.txt'
+            if (Test-Path -LiteralPath $savedPathFile) { Remove-Item -LiteralPath $savedPathFile -Force }
             $vodkaMods = Join-Path $appdata 'VODKA\mods'
             $customMods = Join-Path $work 'custom\mods'
             New-Item -ItemType Directory -Force -Path $vodkaMods, $customMods | Out-Null
@@ -490,7 +493,8 @@ jobs:
             $pick1File = Join-Path $work 'pick-1.txt'
             Set-Content -Path $pick1File -Value @('1', '2') -Encoding ascii
             $r = Invoke-Bat "`"$unz\install.bat`" < `"$pick1File`""
-            Check ($r.Code -eq 0 -and $r.Out -match 'Detected launchers' -and $r.Out -match '\[\d+\] Enter custom path \(path\)' -and $r.Out -match '(?m)^OK$') "interactive picker [1] failed (exit $($r.Code)): $($r.Out)"
+            Check ($r.Code -eq 0 -and $r.Out -match 'Detected launchers' -and $r.Out -match '\[1\]\s+"VODKA"' -and $r.Out -match '\[\d+\] Enter custom path \(path\)' -and $r.Out -match '(?m)^OK$') "interactive picker [1] failed (exit $($r.Code)): $($r.Out)"
+            Check (Test-Path -LiteralPath (Join-Path $vodkaMods 'scripts\RewindVI.ini')) "VODKA RewindVI.ini missing; picker output: $($r.Out)"
             Check ((Get-Content -LiteralPath (Join-Path $vodkaMods 'scripts\RewindVI.ini') -Raw) -match '(?m)^ui_mode\s*=\s*native\s*$') 'interactive UI mode [2] did not write ui_mode = native'
 
             $m = [regex]::Match($r.Out, '\[(\d+)\] Enter custom path \(path\)')
