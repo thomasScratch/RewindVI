@@ -658,9 +658,16 @@ static void test_menu_lock_and_world_scan_helpers(void) {
     CHECK(rvi_should_block_vk(0x0D, 0xDC), "blocks VK_RETURN");
     CHECK(rvi_should_block_vk(0x1B, 0xDC), "blocks VK_ESCAPE");
     CHECK(rvi_should_block_vk(0x08, 0xDC), "blocks VK_BACK");
-    CHECK(rvi_should_block_vk(0x2E, 0xDC), "blocks VK_DELETE");
+    CHECK(!rvi_should_block_vk(0x2E, 0xDC), "preserves default panic key VK_DELETE");
+    CHECK(!rvi_should_block_vk(0x5A, 0xDC), "preserves default freeze key Z");
     CHECK(rvi_should_block_vk(0x20, 0xDC), "blocks VK_SPACE");
-    CHECK(rvi_should_block_vk(0xDC, 0xDC), "blocks default menu key Backslash");
+    CHECK(!rvi_should_block_vk(0xDC, 0xDC), "preserves menu_vk Backslash");
+    CHECK(rvi_should_block_vk(0xDC, 0), "blocks Backslash only when menu_vk=0");
+    CHECK(!rvi_should_block_vk_ex(0x21, 0xDC, 0x21, 0x2E), "preserves custom freeze_vk PageUp");
+    CHECK(rvi_should_block_vk_ex(0x5A, 0xDC, 0x21, 0x2E), "blocks Z when freeze_vk rebound to PageUp");
+    CHECK(!rvi_should_block_vk_ex(0x74, 0xDC, 0x21, 0x23), "preserves F5");
+    CHECK(!rvi_should_block_vk_ex(0x23, 0xDC, 0x21, 0x23), "preserves custom panic_vk End");
+    CHECK(rvi_should_block_vk_ex(0x2E, 0xDC, 0x21, 0x23), "blocks Delete when panic_vk rebound to End");
     CHECK(rvi_should_block_vk(0x45, 0xDC), "blocks E interact");
     CHECK(rvi_should_block_vk(0x46, 0xDC), "blocks F enter vehicle");
     CHECK(rvi_should_block_vk(0x54, 0xDC), "blocks T rewind");
@@ -697,6 +704,20 @@ static void test_menu_lock_and_world_scan_helpers(void) {
     CHECK(!rvi_json_parse_menu_lock("{\"open\":1}", &open_val, &menu_vk), "reject non-bool open");
     CHECK(!rvi_json_parse_menu_lock("{\"open\":true,\"open\":false}", &open_val, &menu_vk), "reject duplicate open");
     CHECK(!rvi_json_parse_menu_lock("{\"open\":true} junk", &open_val, &menu_vk), "reject trailing junk");
+    {
+        int fvk = 0, pvk = 0;
+        bool hmv = false, hfv = false, hpv = false;
+        CHECK(rvi_json_parse_menu_lock_ex(
+                  "{\"open\":true,\"menu_vk\":220,\"freeze_vk\":33,\"panic_vk\":46}",
+                  &open_val, &menu_vk, &fvk, &pvk, &hmv, &hfv, &hpv) &&
+              open_val && hmv && hfv && hpv && menu_vk == 220 && fvk == 33 && pvk == 46,
+              "parse menu_lock_ex with menu/freeze/panic vks");
+        CHECK(rvi_json_parse_menu_lock_ex(
+                  "{\"open\":true,\"freeze_vk\":999,\"panic_vk\":-1}",
+                  &open_val, &menu_vk, &fvk, &pvk, &hmv, &hfv, &hpv) &&
+              open_val && !hmv && !hfv && !hpv && menu_vk == 0 && fvk == 0 && pvk == 0,
+              "menu_lock_ex clamps out-of-range vks safely");
+    }
 
     /* 5. world_scan JSON parser */
     rvi_world_scan_req req;
@@ -721,17 +742,6 @@ static void test_menu_lock_and_world_scan_helpers(void) {
     char hex[33];
     rvi_encode_entity_hex(b0, hex);
     CHECK(strcmp(hex, "00112233445566778899aabbccddeeff") == 0, "entity hex encoding exact lowercase");
-    {
-        uint64_t da = 0u, db = 0u, ea = 0u, eb = 0u;
-        memcpy(&ea, b0, 8u);
-        memcpy(&eb, b0 + 8u, 8u);
-        CHECK(rvi_decode_entity_hex(hex, 32u, &da, &db) && da == ea && db == eb, "decode entity hex roundtrip");
-        CHECK(rvi_decode_entity_hex("00112233445566778899AABBCCDDEEFF", 32u, &da, &db) && da == ea && db == eb,
-              "decode uppercase entity hex");
-        CHECK(rvi_decode_entity_hex("", 0u, &da, &db) && da == 0u && db == 0u, "decode empty entity hex -> zero");
-        CHECK(!rvi_decode_entity_hex("0011", 4u, &da, &db), "reject short entity hex");
-        CHECK(!rvi_decode_entity_hex("zzzz2233445566778899aabbccddeeff", 32u, &da, &db), "reject non-hex entity");
-    }
 
     rvi_world_cand top[2];
     int tc = 0;
@@ -920,8 +930,8 @@ static void test_vicemenu_registration_sync_and_callbacks(void) {
     {
         char ready_buf[240];
         CHECK(rvi_format_menu_lock_ready(true, true, true, true, false, ready_buf, sizeof(ready_buf)) &&
-              strstr(ready_buf, "\"world_freeze\":true,\"world_freeze_ver\":1,\"vm_page\":false}") != NULL,
-              "menu_lock_ready reports vm_page=false in native mode");
+              strcmp(ready_buf, "{\"ok\":true,\"frame_guard\":true,\"pad_nav\":true,\"key_block\":true,\"world_scan\":true,\"vm_page\":false}") == 0,
+              "menu_lock_ready reports exact JSON with vm_page=false in native mode");
     }
 
     /* 2. Missing menu exports degrade gracefully */
@@ -943,8 +953,8 @@ static void test_vicemenu_registration_sync_and_callbacks(void) {
     {
         char ready_buf[240];
         CHECK(rvi_format_menu_lock_ready(true, true, true, true, true, ready_buf, sizeof(ready_buf)) &&
-              strstr(ready_buf, "\"world_freeze\":true,\"world_freeze_ver\":1,\"vm_page\":true}") != NULL,
-              "menu_lock_ready reports vm_page=true when page registered");
+              strcmp(ready_buf, "{\"ok\":true,\"frame_guard\":true,\"pad_nav\":true,\"key_block\":true,\"world_scan\":true,\"vm_page\":true}") == 0,
+              "menu_lock_ready reports exact JSON with vm_page=true when page registered");
     }
     CHECK(g_mock_vm.page_add_calls == 1 && strcmp(g_mock_vm.page_title, "RewindVI") == 0, "page title is RewindVI");
     CHECK(g_mock_vm.item_add_calls == (int)RVI_VM_ITEM_COUNT, "all expected items registered");
@@ -953,6 +963,11 @@ static void test_vicemenu_registration_sync_and_callbacks(void) {
     CHECK(find_mock_item_by_label("Dev HUD") >= 0, "Dev HUD item present");
     CHECK(find_mock_item_by_label("Slow-Mo Speed") >= 0, "Slow-Mo Speed item present");
     CHECK(find_mock_item_by_label("Return Velocity") >= 0, "Return Velocity item present");
+    CHECK(find_mock_item_by_label("Time Stop Backend") >= 0, "Time Stop Backend item present");
+    CHECK(find_mock_item_by_label("Auto Fallback") >= 0, "Auto Fallback item present");
+    CHECK(find_mock_item_by_label("Run Pause Probe") >= 0, "Run Pause Probe action present");
+    CHECK(find_mock_item_by_label("Time Stop Mode") == -1 && find_mock_item_by_label("Freeze World On Stop") == -1,
+          "legacy Time Stop Mode / Freeze World On Stop items removed");
     CHECK(find_mock_item_by_label("Repair Vehicle Fully") >= 0, "bm_post_repair_vehicle item present");
     CHECK(find_mock_item_by_label("Restore Player Health") >= 0, "bm_post_heal_player item present");
     CHECK(find_mock_item_by_label("Clear Wanted Level") >= 0, "bm_post_clear_wanted item present");
@@ -1003,7 +1018,7 @@ static void test_vicemenu_registration_sync_and_callbacks(void) {
         const char *ini_sample =
             "[General]\ndev_hud_visible=false\npreserve_velocity=false\n"
             "[SlowMo]\nbackend=focus\nspeed=0.55\n"
-            "[TimeStop]\nmode=world_only\n"
+            "[TimeStop]\nbackend=hardstop\nauto_fallback=false\n"
             "[Rewind]\nspeed_idx=4\nmode=player\nanim_mode=frozen\n"
             "[Bookmark]\nslot=8\nin_veh_policy=exit_vehicle\npost_clear_wanted=true\n"
             "[Keybinds]\nfreeze=PageUp\nslowmo=PageDown\nrewind_down=LBracket\nrewind_up=RBracket\npanic=Del\n";
@@ -1015,7 +1030,8 @@ static void test_vicemenu_registration_sync_and_callbacks(void) {
         CHECK(seeded[rvi_vm_find_def_by_key("rewind_speed_idx", 16u)] == 3, "seed rewind_speed_idx=4 -> 3");
         CHECK(seeded[rvi_vm_find_def_by_key("rewind_mode", 11u)] == 1, "seed rewind_mode=player");
         CHECK(seeded[rvi_vm_find_def_by_key("rewind_anim_mode", 16u)] == 1, "seed rewind_anim_mode=frozen");
-        CHECK(seeded[rvi_vm_find_def_by_key("time_stop_mode", 14u)] == 1, "seed time_stop_mode=world_only");
+        CHECK(seeded[rvi_vm_find_def_by_key("ts_backend", 10u)] == 1, "seed ts_backend=hardstop");
+        CHECK(seeded[rvi_vm_find_def_by_key("ts_auto_fallback", 16u)] == 0, "seed ts_auto_fallback=false");
         CHECK(seeded[rvi_vm_find_def_by_key("bookmark_slot", 13u)] == 8, "seed bookmark_slot=8");
         CHECK(seeded[rvi_vm_find_def_by_key("bookmark_in_veh_policy", 22u)] == 1, "seed bookmark_in_veh_policy=exit_vehicle");
         CHECK(seeded[rvi_vm_find_def_by_key("bm_post_clear_wanted", 20u)] == 1, "seed bm_post_clear_wanted=true");
@@ -1053,8 +1069,8 @@ static void test_vicemenu_registration_sync_and_callbacks(void) {
         "\"rewind_mode\":\"player\","
         "\"rewind_anim_mode\":\"frozen\","
         "\"world_stream_enabled\":false,"
-        "\"time_stop_freeze_world\":false,"
-        "\"time_stop_mode\":\"world_only\","
+        "\"ts_backend\":\"hardstop\","
+        "\"ts_auto_fallback\":false,"
         "\"bookmark_slot\":7,"
         "\"bookmark_in_veh_policy\":\"exit_vehicle\","
         "\"bm_post_repair_vehicle\":false,"
@@ -1077,7 +1093,8 @@ static void test_vicemenu_registration_sync_and_callbacks(void) {
     CHECK(g_mock_vm.items[find_mock_item_by_label("Rewind Speed [In Dev]")].value == 3, "synced rewind_speed_idx=4 -> 3");
     CHECK(g_mock_vm.items[find_mock_item_by_label("Rewind Mode [In Dev]")].value == 1, "synced rewind_mode=player -> 1");
     CHECK(g_mock_vm.items[find_mock_item_by_label("Rewind Anim [In Dev]")].value == 1, "synced rewind_anim_mode=frozen -> 1");
-    CHECK(g_mock_vm.items[find_mock_item_by_label("Time Stop (world=dev)")].value == 1, "synced time_stop_mode=world_only -> 1");
+    CHECK(g_mock_vm.items[find_mock_item_by_label("Time Stop Backend")].value == 1, "synced ts_backend=hardstop -> 1");
+    CHECK(g_mock_vm.items[find_mock_item_by_label("Auto Fallback")].value == 0, "synced ts_auto_fallback=false -> 0");
     CHECK(g_mock_vm.items[find_mock_item_by_label("Bookmark Slot")].value == 7, "synced bookmark_slot=7");
     CHECK(g_mock_vm.items[find_mock_item_by_label("Bookmark Veh Policy")].value == 1, "synced exit_vehicle -> 1");
     CHECK(g_mock_vm.items[find_mock_item_by_label("Flip Vehicle Upright")].value == 1, "synced bm_post_flip_upright=true");
@@ -1125,10 +1142,20 @@ static void test_vicemenu_registration_sync_and_callbacks(void) {
           strcmp(g_mock_vm.last_evt_json, "{\"kind\":\"set\",\"key\":\"rewind_anim_mode\",\"value\":\"frozen\"}") == 0,
           "rewind_anim_mode choice emits exact string JSON");
 
-    int idx_ts = find_mock_item_by_label("Time Stop (world=dev)");
+    int idx_ts = find_mock_item_by_label("Time Stop Backend");
     CHECK(rvi_vm_handle_callback(&ops, &st, st.page_id, 1, g_mock_vm.items[idx_ts].ctx, evt, sizeof(evt)) &&
-          strcmp(g_mock_vm.last_evt_json, "{\"kind\":\"set\",\"key\":\"time_stop_mode\",\"value\":\"world_only\"}") == 0,
-          "time_stop_mode choice emits exact string JSON");
+          strcmp(g_mock_vm.last_evt_json, "{\"kind\":\"set\",\"key\":\"ts_backend\",\"value\":\"hardstop\"}") == 0,
+          "ts_backend choice emits exact string JSON");
+
+    int idx_ts_fb = find_mock_item_by_label("Auto Fallback");
+    CHECK(rvi_vm_handle_callback(&ops, &st, st.page_id, 0, g_mock_vm.items[idx_ts_fb].ctx, evt, sizeof(evt)) &&
+          strcmp(g_mock_vm.last_evt_json, "{\"kind\":\"set\",\"key\":\"ts_auto_fallback\",\"value\":false}") == 0,
+          "ts_auto_fallback toggle emits exact bool JSON");
+
+    int idx_ts_probe = find_mock_item_by_label("Run Pause Probe");
+    CHECK(rvi_vm_handle_callback(&ops, &st, st.page_id, 0, g_mock_vm.items[idx_ts_probe].ctx, evt, sizeof(evt)) &&
+          strcmp(g_mock_vm.last_evt_json, "{\"kind\":\"action\",\"id\":\"run_ts_probe\"}") == 0,
+          "run_ts_probe action emits exact action JSON");
 
     int idx_slot = find_mock_item_by_label("Bookmark Slot");
     CHECK(rvi_vm_handle_callback(&ops, &st, st.page_id, 5, g_mock_vm.items[idx_slot].ctx, evt, sizeof(evt)) &&
@@ -1208,6 +1235,7 @@ static void test_telemetry_contract(void) {
     CHECK((t.seq_gen & 1u) == 0u && t.seq_gen >= 2u, "telemetry seq_gen even after init");
     CHECK(t.session_start_ms == 12345ULL && t.last_update_ms == 12345ULL, "telemetry timestamps set");
     CHECK(t.flags == (RWVI_TF_BRIDGE_FRAME_LOCK | RWVI_TF_WORLD_SCAN_OK | RWVI_TF_UI_VICEMENU), "telemetry bridge flags");
+    CHECK((t.mode_flags & 1u) == 0u, "telemetry mode_flags bit 0 reserved = 0 after init");
     CHECK(t.crc32 == rvi_telem_compute_crc32(&t), "telemetry init CRC32 valid");
     /* Verify CRC32 skips seq_gen at 0x10..0x14 */
     uint32_t orig_crc = t.crc32;
@@ -1251,332 +1279,128 @@ static void test_telemetry_contract(void) {
     CHECK(!rvi_json_parse_telemetry("{\"fsm\":1", &pkt), "reject truncated telemetry JSON");
 }
 
-/* ---- Mock 4-Pool World Freeze host for offline unit testing ---- */
-#define MOCK_WF_MAX_ENTS 16
+static void test_ts_control_and_input_helpers(void) {
+    /* 1. ts_control JSON parsing: full payload, defaults, bounds, and rejections */
+    rvi_ts_control ctrl;
+    CHECK(rvi_json_parse_ts_control(
+              "{\"active\":true,\"hide_cursor\":true,\"capture_mouse\":true,\"freeze_vk\":33,\"panic_vk\":46,\"menu_vk\":220,\"esc_passthrough\":true,\"extra\":{\"a\":1}}",
+              &ctrl) &&
+          ctrl.active && ctrl.hide_cursor && ctrl.capture_mouse && ctrl.esc_passthrough &&
+          ctrl.has_freeze_vk && ctrl.freeze_vk == 33 &&
+          ctrl.has_panic_vk && ctrl.panic_vk == 46 &&
+          ctrl.has_menu_vk && ctrl.menu_vk == 220,
+          "parse full ts_control JSON");
 
-typedef struct mock_wf_ent {
-    bool          present;
-    uint8_t       kind;
-    rvi_wf_handle h;
-    uint32_t      model;
-    float         x, y, z;
-    float         vx, vy, vz;
-    float         wx, wy, wz;
-    bool          frozen;
-    bool          grav;
-    bool          dyn;
-    bool          hb;
-    int           horn_stops;
-    bool          ragdoll;
-    bool          ev_block;
-    float         move_rate;
-    int           move_rate_clears;
-    int           mut_count;
-} mock_wf_ent;
+    CHECK(rvi_json_parse_ts_control("{\"active\":true}", &ctrl) &&
+          ctrl.active && !ctrl.hide_cursor && !ctrl.capture_mouse && !ctrl.esc_passthrough &&
+          !ctrl.has_freeze_vk && ctrl.freeze_vk == RVI_DEFAULT_FREEZE_VK &&
+          !ctrl.has_panic_vk && ctrl.panic_vk == RVI_DEFAULT_PANIC_VK &&
+          !ctrl.has_menu_vk && ctrl.menu_vk == RVI_DEFAULT_MENU_VK,
+          "ts_control defaults fail-open cursor flags and default VKs");
 
-static struct {
-    bool          has_pool;
-    uint64_t      now_us;
-    mock_wf_ent   ents[MOCK_WF_MAX_ENTS];
-    int           ent_n;
-    rvi_wf_handle player_ped;
-    rvi_wf_handle veh_using_cur;
-    rvi_wf_handle veh_using_last;
-    rvi_wf_handle veh_entering;
-    rvi_wf_handle veh_alt;
-    bool          in_any_veh;
-    bool          exiting;
-    bool          entering;
-    bool          jumping;
-    bool          density_toggles_frozen;
-    bool          walla_frozen;
-    bool          weather_frozen;
-    bool          clock_paused;
-    bool          ptfx_disabled;
-    int           ms_per_min;
-    int           density_frames;
-    int           ai_frames;
-    int           clock_pins;
-    int           stats_emits;
-    int           watchdog_logs;
-    char          last_stats[256];
-} g_mwf;
+    CHECK(rvi_json_parse_ts_control(
+              "{\"active\":false,\"hide_cursor\":true,\"capture_mouse\":true,\"esc_passthrough\":true}",
+              &ctrl) &&
+          !ctrl.active && !ctrl.hide_cursor && !ctrl.capture_mouse && !ctrl.esc_passthrough,
+          "ts_control active=false forces hide_cursor/capture_mouse/esc_passthrough false");
 
-static rvi_wf_state g_test_wf_st;
+    CHECK(rvi_json_parse_ts_control(
+              "{\"active\":true,\"freeze_vk\":0,\"panic_vk\":256,\"menu_vk\":-5}",
+              &ctrl) &&
+          ctrl.active && ctrl.has_freeze_vk && ctrl.freeze_vk == 0 &&
+          !ctrl.has_panic_vk && ctrl.panic_vk == 0 &&
+          !ctrl.has_menu_vk && ctrl.menu_vk == 0,
+          "ts_control allows vk=0 unbound and clamps out-of-range VKs to 0");
 
-static void mwf_reset(void) {
-    memset(&g_mwf, 0, sizeof(g_mwf));
-    g_mwf.has_pool = true;
-    g_mwf.ms_per_min = 5000;
-    rvi_wf_state_reset(&g_test_wf_st);
-}
+    CHECK(!rvi_json_parse_ts_control(NULL, &ctrl), "ts_control rejects NULL");
+    CHECK(!rvi_json_parse_ts_control("{}", &ctrl), "ts_control rejects empty object");
+    CHECK(!rvi_json_parse_ts_control("{\"hide_cursor\":true}", &ctrl), "ts_control rejects missing active");
+    CHECK(!rvi_json_parse_ts_control("{\"active\":1}", &ctrl), "ts_control rejects non-bool active");
+    CHECK(!rvi_json_parse_ts_control("{\"active\":true,\"hide_cursor\":1}", &ctrl), "ts_control rejects non-bool hide_cursor");
+    CHECK(!rvi_json_parse_ts_control("{\"active\":true,\"capture_mouse\":\"yes\"}", &ctrl), "ts_control rejects non-bool capture_mouse");
+    CHECK(!rvi_json_parse_ts_control("{\"active\":true,\"esc_passthrough\":0}", &ctrl), "ts_control rejects non-bool esc_passthrough");
+    CHECK(!rvi_json_parse_ts_control("{\"active\":true,\"freeze_vk\":\"Z\"}", &ctrl), "ts_control rejects string freeze_vk");
+    CHECK(!rvi_json_parse_ts_control("{\"active\":true,\"active\":false}", &ctrl), "ts_control rejects duplicate active");
+    CHECK(!rvi_json_parse_ts_control("{\"active\":true} junk", &ctrl), "ts_control rejects trailing garbage");
 
-static mock_wf_ent *mwf_add(uint8_t kind, uint64_t a, uint32_t model, float x, float vx, float wx) {
-    mock_wf_ent *e = &g_mwf.ents[g_mwf.ent_n++];
-    memset(e, 0, sizeof(*e));
-    e->present = true;
-    e->kind = kind;
-    e->h.a = a;
-    e->h.b = 0x100u + a;
-    e->model = model;
-    e->x = x;
-    e->vx = vx;
-    e->wx = wx;
-    e->grav = true;
-    e->dyn = true;
-    e->ragdoll = true;
-    e->move_rate = 1.0f;
-    return e;
-}
+    /* 2. Key-down seeding and edge detection (holding Z on enter must NOT fire freeze_edge!) */
+    rvi_ts_edge_state es;
+    rvi_ts_edge_out eo;
+    rvi_ts_edge_reset(&es);
+    CHECK(!rvi_ts_key_edges(&es, true, false, false, false, &eo) &&
+          !eo.freeze_edge && !eo.panic_edge && !eo.menu_edge && !eo.esc_edge,
+          "initial seed with Z held emits zero edges");
+    CHECK(!rvi_ts_key_edges(&es, true, false, false, false, &eo) && !eo.freeze_edge,
+          "continuing to hold Z emits zero edges");
+    CHECK(!rvi_ts_key_edges(&es, false, false, false, false, &eo),
+          "releasing Z emits zero edges");
+    CHECK(rvi_ts_key_edges(&es, true, false, false, false, &eo) &&
+          eo.freeze_edge && !eo.panic_edge && !eo.menu_edge && !eo.esc_edge,
+          "re-pressing Z fires freeze_edge strictly on up->down");
+    CHECK(rvi_ts_key_edges(&es, true, true, true, true, &eo) &&
+          !eo.freeze_edge && eo.panic_edge && eo.menu_edge && eo.esc_edge,
+          "simultaneous panic/menu/esc up->down fire exact edges");
+    CHECK(!rvi_ts_key_edges(&es, true, true, true, true, &eo),
+          "holding panic/menu/esc does not re-fire edges");
 
-static mock_wf_ent *mwf_find(rvi_wf_handle h) {
-    for (int i = 0; i < g_mwf.ent_n; ++i) {
-        if (g_mwf.ents[i].present && rvi_wf_eq_h(g_mwf.ents[i].h, h)) return &g_mwf.ents[i];
-    }
-    return NULL;
-}
+    /* Rebinding VK while seeded re-seeds that key cleanly instead of firing false edge */
+    CHECK(!rvi_ts_key_edges_vk(&es, 0x21, true, 0x2E, true, 0xDC, true, true, &eo) &&
+          !eo.freeze_edge && !eo.panic_edge && !eo.menu_edge && !eo.esc_edge,
+          "rebound freeze_vk re-seeds cleanly without spurious edge");
 
-static bool mwf_has_pool(void) { return g_mwf.has_pool; }
-static int mwf_world_get_all(int kind, rvi_wf_handle *out, int cap) {
-    int c = 0;
-    for (int i = 0; i < g_mwf.ent_n && c < cap; ++i) {
-        if (g_mwf.ents[i].present && g_mwf.ents[i].kind == (uint8_t)kind) out[c++] = g_mwf.ents[i].h;
-    }
-    return c;
-}
-static uint64_t mwf_now_us(void) { g_mwf.now_us += 250u; return g_mwf.now_us; }
-static void mwf_emit_stats(const char *json) {
-    g_mwf.stats_emits++;
-    strncpy(g_mwf.last_stats, json, sizeof(g_mwf.last_stats) - 1u);
-    g_mwf.last_stats[sizeof(g_mwf.last_stats) - 1u] = '\0';
-}
-static void mwf_log(const char *msg) {
-    if (msg && strstr(msg, "watchdog")) g_mwf.watchdog_logs++;
-}
-static rvi_wf_handle mwf_player_ped(void) { return g_mwf.player_ped; }
-static bool mwf_exists(rvi_wf_handle h) { return mwf_find(h) != NULL; }
-static bool mwf_get_model(rvi_wf_handle h, uint32_t *m) {
-    mock_wf_ent *e = mwf_find(h);
-    if (!e) return false;
-    *m = e->model;
-    return true;
-}
-static bool mwf_get_coords(rvi_wf_handle h, float *x, float *y, float *z) {
-    mock_wf_ent *e = mwf_find(h);
-    if (!e) return false;
-    *x = e->x; *y = e->y; *z = e->z;
-    return true;
-}
-static rvi_wf_handle mwf_veh_using(rvi_wf_handle ped, bool inc_last) {
-    (void)ped;
-    return inc_last ? g_mwf.veh_using_last : g_mwf.veh_using_cur;
-}
-static rvi_wf_handle mwf_veh_entering(rvi_wf_handle ped) { (void)ped; return g_mwf.veh_entering; }
-static rvi_wf_handle mwf_veh_alt(rvi_wf_handle ped) { (void)ped; return g_mwf.veh_alt; }
-static bool mwf_in_any_veh(rvi_wf_handle ped) { (void)ped; return g_mwf.in_any_veh; }
-static bool mwf_exiting(rvi_wf_handle ped, rvi_wf_handle v) { (void)ped; (void)v; return g_mwf.exiting; }
-static bool mwf_entering(rvi_wf_handle ped, rvi_wf_handle v) { (void)ped; (void)v; return g_mwf.entering; }
-static bool mwf_jumping(rvi_wf_handle ped) { (void)ped; return g_mwf.jumping; }
-static bool mwf_get_vel(rvi_wf_handle h, float *vx, float *vy, float *vz) {
-    mock_wf_ent *e = mwf_find(h);
-    if (!e) return false;
-    *vx = e->vx; *vy = e->vy; *vz = e->vz;
-    return true;
-}
-static bool mwf_get_rotvel(rvi_wf_handle h, float *wx, float *wy, float *wz) {
-    mock_wf_ent *e = mwf_find(h);
-    if (!e) return false;
-    *wx = e->wx; *wy = e->wy; *wz = e->wz;
-    return true;
-}
-static void mwf_set_freeze(rvi_wf_handle h, bool f) { mock_wf_ent *e = mwf_find(h); if (e) { e->frozen = f; e->mut_count++; } }
-static void mwf_set_vel(rvi_wf_handle h, float vx, float vy, float vz) { mock_wf_ent *e = mwf_find(h); if (e) { e->vx = vx; e->vy = vy; e->vz = vz; e->mut_count++; } }
-static void mwf_set_angvel(rvi_wf_handle h, float wx, float wy, float wz) { mock_wf_ent *e = mwf_find(h); if (e) { e->wx = wx; e->wy = wy; e->wz = wz; e->mut_count++; } }
-static bool mwf_set_ent_grav(rvi_wf_handle h, bool on) { mock_wf_ent *e = mwf_find(h); if (!e) return false; e->grav = on; e->mut_count++; return true; }
-static bool mwf_set_ent_dyn(rvi_wf_handle h, bool on) { mock_wf_ent *e = mwf_find(h); if (!e) return false; e->dyn = on; e->mut_count++; return true; }
-static bool mwf_set_veh_hb(rvi_wf_handle h, bool on) { mock_wf_ent *e = mwf_find(h); if (!e) return false; e->hb = on; e->mut_count++; return true; }
-static bool mwf_set_veh_grav(rvi_wf_handle h, bool on) { mock_wf_ent *e = mwf_find(h); if (!e) return false; e->grav = on; e->mut_count++; return true; }
-static void mwf_stop_horn(rvi_wf_handle h) { mock_wf_ent *e = mwf_find(h); if (e) { e->horn_stops++; e->mut_count++; } }
-static bool mwf_set_ragdoll(rvi_wf_handle h, bool on) { mock_wf_ent *e = mwf_find(h); if (!e) return false; e->ragdoll = on; e->mut_count++; return true; }
-static bool mwf_set_ev_block(rvi_wf_handle h, bool on) { mock_wf_ent *e = mwf_find(h); if (!e) return false; e->ev_block = on; e->mut_count++; return true; }
-static bool mwf_set_move_rate(rvi_wf_handle h, float r) { mock_wf_ent *e = mwf_find(h); if (!e) return false; e->move_rate = r; e->mut_count++; return true; }
-static bool mwf_clear_move_rate(rvi_wf_handle h) { mock_wf_ent *e = mwf_find(h); if (!e) return false; e->move_rate = 1.0f; e->move_rate_clears++; e->mut_count++; return true; }
-static void mwf_density_frame(void) { g_mwf.density_frames++; }
-static void mwf_density_toggles(bool frozen) { g_mwf.density_toggles_frozen = frozen; }
-static void mwf_ai_frame(void) { g_mwf.ai_frames++; }
-static void mwf_walla(bool frozen) { g_mwf.walla_frozen = frozen; }
-static void mwf_weather(bool frozen) { g_mwf.weather_frozen = frozen; }
-static void mwf_ptfx(bool frozen) { g_mwf.ptfx_disabled = frozen; }
-static bool mwf_save_clock(int *hh, int *mm, int *ss, int *dd, int *mo, int *yy, int *mspm) {
-    *hh = 14; *mm = 30; *ss = 15; *dd = 5; *mo = 11; *yy = 2026; *mspm = g_mwf.ms_per_min;
-    return true;
-}
-static void mwf_clock_pause(bool pause, int mspm) {
-    g_mwf.clock_paused = pause;
-    if (pause && mspm > 0) g_mwf.ms_per_min = mspm;
-}
-static void mwf_pin_clock(int hh, int mm, int ss, int dd, int mo, int yy) {
-    (void)hh; (void)mm; (void)ss; (void)dd; (void)mo; (void)yy;
-    g_mwf.clock_pins++;
-}
-static void mwf_restore_mspm(int saved) { g_mwf.ms_per_min = (saved > 0) ? saved : 5000; }
+    /* 3. 500 ms watchdog expiry */
+    ctrl.active = true;
+    ctrl.hide_cursor = true;
+    ctrl.capture_mouse = true;
+    ctrl.esc_passthrough = true;
+    CHECK(!rvi_ts_ctrl_tick_watchdog(&ctrl, 1000u, 1500u, RVI_TS_CTRL_TIMEOUT_MS) &&
+          ctrl.active && ctrl.hide_cursor && ctrl.capture_mouse,
+          "ts_control watchdog stays active at exact 500ms");
+    CHECK(rvi_ts_ctrl_tick_watchdog(&ctrl, 1000u, 1501u, RVI_TS_CTRL_TIMEOUT_MS) &&
+          !ctrl.active && !ctrl.hide_cursor && !ctrl.capture_mouse && !ctrl.esc_passthrough,
+          "ts_control watchdog expires at 501ms and clears active/hide/capture");
+    CHECK(!rvi_ts_ctrl_tick_watchdog(&ctrl, 1000u, 2000u, RVI_TS_CTRL_TIMEOUT_MS),
+          "ts_control watchdog is idempotent when already inactive");
+    ctrl.active = true;
+    ctrl.hide_cursor = true;
+    ctrl.capture_mouse = true;
+    CHECK(rvi_ts_ctrl_tick_watchdog(&ctrl, 5000u, 4999u, RVI_TS_CTRL_TIMEOUT_MS) &&
+          !ctrl.active && !ctrl.hide_cursor && !ctrl.capture_mouse,
+          "ts_control watchdog fails open on backward clock jump");
 
-static const rvi_wf_ops MOCK_WF_OPS = {
-    mwf_has_pool, mwf_world_get_all, mwf_now_us, mwf_emit_stats, mwf_log,
-    mwf_player_ped, mwf_exists, mwf_get_model, mwf_get_coords,
-    mwf_veh_using, mwf_veh_entering, mwf_veh_alt, mwf_in_any_veh,
-    mwf_exiting, mwf_entering, mwf_jumping,
-    mwf_get_vel, mwf_get_rotvel, mwf_set_freeze, mwf_set_vel, mwf_set_angvel,
-    mwf_set_ent_grav, mwf_set_ent_dyn, mwf_set_veh_hb, mwf_set_veh_grav, mwf_stop_horn,
-    mwf_set_ragdoll, mwf_set_ev_block, mwf_set_move_rate, mwf_clear_move_rate,
-    mwf_density_frame, mwf_density_toggles, mwf_ai_frame, mwf_walla, mwf_weather, mwf_ptfx,
-    mwf_save_clock, mwf_clock_pause, mwf_pin_clock, mwf_restore_mspm
-};
+    /* 4. rewindvi:ts_input formatting (exact keys + signed ints + wheel float) */
+    char out[256];
+    rvi_ts_input_pkt pkt;
+    memset(&pkt, 0, sizeof(pkt));
+    pkt.seq = 7u;
+    pkt.freeze_edge = true;
+    pkt.dx = -14;
+    pkt.dy = 9;
+    pkt.wheel = -1.5f;
+    pkt.w = true;
+    pkt.e = true;
+    pkt.shift = true;
+    pkt.focus = true;
+    CHECK(rvi_ts_format_input(&pkt, out, sizeof(out)) &&
+          strcmp(out,
+                 "{\"seq\":7,\"freeze_edge\":true,\"panic_edge\":false,\"menu_edge\":false,"
+                 "\"esc_edge\":false,\"dx\":-14,\"dy\":9,\"wheel\":-1.500,"
+                 "\"w\":true,\"a\":false,\"s\":false,\"d\":false,\"q\":false,\"e\":true,"
+                 "\"shift\":true,\"focus\":true}") == 0,
+          "ts_input JSON format exact with negative dx and wheel float");
 
-static void test_world_freeze_engine(void) {
-    /* 1. JSON parsing */
-    rvi_wf_req req;
-    CHECK(rvi_json_parse_world_freeze(
-              "{\"active\":true,\"seq\":5,\"radius\":0,\"freeze_objects\":true,\"freeze_pickups\":false,"
-              "\"freeze_weather\":true,\"freeze_density\":true,\"freeze_dynamic\":false,\"restore_vel\":true,"
-              "\"slowmo_scale\":0.5,\"player_ped\":\"01000000000000000101000000000000\",\"player_veh\":\"\"}", &req) &&
-          req.active && req.seq == 5u && req.radius == 0.0f && req.freeze_objects && !req.freeze_pickups &&
-          req.slowmo_scale == 0.5f && req.player_ped.a == 1u && req.player_veh.a == 0u,
-          "parse world_freeze JSON");
-    CHECK(rvi_json_parse_world_freeze("{\"active\":true,\"radius\":2.0,\"slowmo_scale\":0.01}", &req) &&
-          req.radius == RVI_WF_MIN_RADIUS && req.slowmo_scale == 0.05f,
-          "world_freeze clamps radius & slowmo_scale");
-    CHECK(!rvi_json_parse_world_freeze("{\"seq\":1}", &req), "reject missing active");
-    CHECK(!rvi_json_parse_world_freeze("{\"active\":true,\"player_ped\":\"bad\"}", &req), "reject bad player_ped hex");
-    CHECK(!rvi_json_parse_world_freeze("{\"active\":true,\"radius\":-1}", &req), "reject negative radius");
-
-    /* 2. Full 4-pool freeze, model-reuse guard, player/car-exit exemption, clean restore */
-    mwf_reset();
-    mock_wf_ent *p_ped = mwf_add(RVI_WF_KIND_PED, 1u, 0xAAAAu, 0.0f, 0.0f, 0.0f);
-    mock_wf_ent *p_car = mwf_add(RVI_WF_KIND_VEH, 2u, 0xBBBBu, 1.0f, 10.0f, 0.0f);
-    mock_wf_ent *npc   = mwf_add(RVI_WF_KIND_PED, 3u, 0xCCCCu, 5.0f, 2.0f, 0.0f);
-    mock_wf_ent *car   = mwf_add(RVI_WF_KIND_VEH, 4u, 0xDDDDu, 10.0f, 25.0f, 3.0f);
-    mock_wf_ent *obj   = mwf_add(RVI_WF_KIND_OBJ, 5u, 0xEEEEu, 15.0f, 7.0f, 1.5f);
-    mock_wf_ent *pkp   = mwf_add(RVI_WF_KIND_PKP, 6u, 0xFFFFu, 20.0f, 1.0f, 0.0f);
-    mock_wf_ent *far_v = mwf_add(RVI_WF_KIND_VEH, 7u, 0x7777u, 200.0f, 15.0f, 0.0f);
-    (void)far_v;
-
-    g_mwf.player_ped = p_ped->h;
-    g_mwf.veh_using_cur = p_car->h;
-    g_mwf.veh_using_last = p_car->h;
-
-    memset(&req, 0, sizeof(req));
-    req.active = true; req.seq = 1u; req.radius = 0.0f;
-    req.freeze_objects = true; req.freeze_pickups = true;
-    req.freeze_weather = true; req.freeze_density = true;
-    req.freeze_dynamic = false; req.restore_vel = true; req.slowmo_scale = 0.5f;
-
-    rvi_wf_apply_cmd(&MOCK_WF_OPS, &g_test_wf_st, &req, 1000u);
-    rvi_wf_tick(&MOCK_WF_OPS, &g_test_wf_st, 1000u);
-
-    CHECK(!p_ped->frozen && !p_car->frozen, "player ped & active car exempt");
-    CHECK(npc->frozen && !npc->ragdoll && npc->ev_block && npc->move_rate == 0.0f && npc->dyn, "npc frozen (dynamic untouched)");
-    CHECK(car->frozen && car->hb && !car->grav && car->horn_stops == 1 && car->vx == 0.0f && car->wx == 0.0f, "world car frozen + horn stopped");
-    CHECK(obj->frozen && !obj->grav && obj->vx == 0.0f && obj->wx == 0.0f, "object frozen + zeroed");
-    CHECK(pkp->frozen && !pkp->grav && pkp->vx == 0.0f, "pickup frozen + zeroed");
-    CHECK(g_mwf.density_toggles_frozen && g_mwf.walla_frozen && g_mwf.weather_frozen &&
-          g_mwf.clock_paused && g_mwf.ptfx_disabled && g_mwf.ms_per_min == 0x7FFFFFFF &&
-          g_mwf.density_frames == 1 && g_mwf.ai_frames == 1 && g_mwf.clock_pins == 1,
-          "all global freeze layers applied");
-    CHECK(strstr(g_mwf.last_stats, "\"veh\":2,\"ped\":1,\"obj\":1,\"pkp\":1") != NULL, "stats counts exact 4 pools");
-
-    /* Car-exit grace (slowmo_scale=0.5 -> 5000ms grace!): player exits p_car at t=1100 */
-    g_mwf.veh_using_cur = (rvi_wf_handle){ 0u, 0u };
-    g_mwf.exiting = true;
-    rvi_wf_apply_cmd(&MOCK_WF_OPS, &g_test_wf_st, &req, 1100u);
-    rvi_wf_tick(&MOCK_WF_OPS, &g_test_wf_st, 1100u);
-    CHECK(!p_car->frozen, "exiting car stays exempt");
-    g_mwf.exiting = false;
-    rvi_wf_apply_cmd(&MOCK_WF_OPS, &g_test_wf_st, &req, 5900u);
-    rvi_wf_tick(&MOCK_WF_OPS, &g_test_wf_st, 5900u);
-    CHECK(!p_car->frozen, "car remains exempt during scaled 5000ms grace");
-
-    /* Entering a previously frozen car unfreezes it with ZERO velocity, grav=true, hb=false! */
-    g_mwf.veh_entering = car->h;
-    rvi_wf_apply_cmd(&MOCK_WF_OPS, &g_test_wf_st, &req, 6200u);
-    rvi_wf_tick(&MOCK_WF_OPS, &g_test_wf_st, 6200u);
-    CHECK(!car->frozen && car->grav && !car->hb && car->vx == 0.0f && car->wx == 0.0f,
-          "entering frozen car unfreezes with zero velocity & restored grav/hb");
-    CHECK(p_car->frozen, "old exited car freezes after scaled grace elapsed");
-
-    /* Recycled slot guard: obj handle reused with new model must NOT be mutated! */
-    obj->model = 0x9999u;
-    int muts_before = obj->mut_count;
-    req.active = false; req.restore_vel = true;
-    rvi_wf_apply_cmd(&MOCK_WF_OPS, &g_test_wf_st, &req, 6300u);
-    CHECK(obj->mut_count == muts_before, "reused slot with changed model skipped with zero mutations");
-
-    /* Clean restore verifies velocity, ped flags, pkp grav, and globals restored */
-    CHECK(!npc->frozen && npc->ragdoll && !npc->ev_block && npc->move_rate == 1.0f && npc->move_rate_clears == 1 && npc->vx == 2.0f,
-          "npc cleanly restored incl clear_move_rate & vel");
-    CHECK(!pkp->frozen && pkp->grav && pkp->vx == 1.0f, "pickup restored");
-    CHECK(!p_car->frozen && p_car->grav && !p_car->hb && p_car->vx == 10.0f, "exited car restored with saved vel");
-    CHECK(!g_mwf.density_toggles_frozen && !g_mwf.walla_frozen && !g_mwf.weather_frozen &&
-          !g_mwf.clock_paused && !g_mwf.ptfx_disabled && g_mwf.ms_per_min == 5000,
-          "all global freeze layers restored cleanly");
-
-    /* 3. Watchdog expiry (+501ms) auto-releases with ZERO velocity */
-    mwf_reset();
-    mock_wf_ent *wc = mwf_add(RVI_WF_KIND_VEH, 10u, 0x1111u, 10.0f, 33.0f, 4.0f);
-    req.active = true; req.seq = 9u; req.restore_vel = true; req.freeze_dynamic = true;
-    rvi_wf_apply_cmd(&MOCK_WF_OPS, &g_test_wf_st, &req, 2000u);
-    rvi_wf_tick(&MOCK_WF_OPS, &g_test_wf_st, 2000u);
-    CHECK(wc->frozen && !wc->dyn, "watchdog setup entity frozen & non-dynamic");
-    rvi_wf_tick(&MOCK_WF_OPS, &g_test_wf_st, 2501u);
-    CHECK(!g_test_wf_st.active && !wc->frozen && wc->dyn && wc->grav && !wc->hb && wc->vx == 0.0f && wc->wx == 0.0f,
-          "watchdog expiry releases cleanly with zero velocity");
-    CHECK(g_mwf.watchdog_logs == 1 && strstr(g_mwf.last_stats, "\"watchdog\":true") != NULL,
-          "watchdog stats and log emitted");
-
-    /* 4. Radius > 0 skips far entities & no_world_api fails cleanly */
-    mwf_reset();
-    mock_wf_ent *near_v = mwf_add(RVI_WF_KIND_VEH, 11u, 0x2222u, 10.0f, 5.0f, 0.0f);
-    mock_wf_ent *dist_v = mwf_add(RVI_WF_KIND_VEH, 12u, 0x3333u, 100.0f, 5.0f, 0.0f);
-    g_mwf.player_ped = mwf_add(RVI_WF_KIND_PED, 1u, 0xAAAAu, 0.0f, 0.0f, 0.0f)->h;
-    req.active = true; req.radius = 50.0f; req.freeze_dynamic = false;
-    rvi_wf_apply_cmd(&MOCK_WF_OPS, &g_test_wf_st, &req, 3000u);
-    rvi_wf_tick(&MOCK_WF_OPS, &g_test_wf_st, 3000u);
-    CHECK(near_v->frozen && !dist_v->frozen, "radius sphere freezes near and skips far");
-    near_v->x = 80.0f;
-    rvi_wf_tick(&MOCK_WF_OPS, &g_test_wf_st, 3150u);
-    CHECK(!near_v->frozen && near_v->vx == 5.0f, "entity leaving radius sphere restored cleanly");
-
-    /* Alt vehicle getter exemption when is_in_any_veh && !veh_using_cur */
-    mwf_reset();
-    g_mwf.player_ped = mwf_add(RVI_WF_KIND_PED, 1u, 0xAAAAu, 0.0f, 0.0f, 0.0f)->h;
-    mock_wf_ent *alt_v = mwf_add(RVI_WF_KIND_VEH, 20u, 0x4444u, 0.0f, 12.0f, 0.0f);
-    g_mwf.in_any_veh = true;
-    g_mwf.veh_alt = alt_v->h;
-    req.active = true; req.radius = 0.0f;
-    rvi_wf_apply_cmd(&MOCK_WF_OPS, &g_test_wf_st, &req, 4000u);
-    rvi_wf_tick(&MOCK_WF_OPS, &g_test_wf_st, 4000u);
-    CHECK(!alt_v->frozen, "alt vehicle getter exempts driving car when GET_VEHICLE_PED_IS_USING returns null");
-
-    /* Mid-session toggle off freeze_objects releases objects without releasing vehicles */
-    mock_wf_ent *sv = mwf_add(RVI_WF_KIND_VEH, 21u, 0x5555u, 10.0f, 9.0f, 0.0f);
-    mock_wf_ent *so = mwf_add(RVI_WF_KIND_OBJ, 22u, 0x6666u, 10.0f, 4.0f, 0.0f);
-    req.freeze_objects = true;
-    rvi_wf_apply_cmd(&MOCK_WF_OPS, &g_test_wf_st, &req, 4100u);
-    rvi_wf_tick(&MOCK_WF_OPS, &g_test_wf_st, 4100u);
-    CHECK(sv->frozen && so->frozen, "both veh and obj frozen before toggle");
-    req.freeze_objects = false;
-    rvi_wf_apply_cmd(&MOCK_WF_OPS, &g_test_wf_st, &req, 4150u);
-    CHECK(sv->frozen && !so->frozen && so->grav && so->vx == 4.0f, "disabling freeze_objects restores only objects");
-
-    /* Unavailable pool API reports explicit error */
-    mwf_reset();
-    g_mwf.has_pool = false;
-    rvi_wf_apply_cmd(&MOCK_WF_OPS, &g_test_wf_st, &req, 5000u);
-    CHECK(!g_test_wf_st.active && strstr(g_mwf.last_stats, "\"ok\":false") != NULL &&
-          strstr(g_mwf.last_stats, "no_world_api") != NULL, "missing pool API reports no_world_api");
-
-    /* Check static BSS size stays lean (< 512 KiB) */
-    CHECK(sizeof(rvi_wf_state) < 524288u, "rvi_wf_state static BSS < 512 KiB");
+    memset(&pkt, 0, sizeof(pkt));
+    pkt.seq = 8u;
+    pkt.wheel = 0.0f;
+    pkt.focus = false;
+    CHECK(rvi_ts_format_input(&pkt, out, sizeof(out)) &&
+          strcmp(out,
+                 "{\"seq\":8,\"freeze_edge\":false,\"panic_edge\":false,\"menu_edge\":false,"
+                 "\"esc_edge\":false,\"dx\":0,\"dy\":0,\"wheel\":0.000,"
+                 "\"w\":false,\"a\":false,\"s\":false,\"d\":false,\"q\":false,\"e\":false,"
+                 "\"shift\":false,\"focus\":false}") == 0,
+          "ts_input focus=false JSON format exact");
+    CHECK(!rvi_ts_format_input(&pkt, out, 32u), "ts_input rejects tiny buffer");
 }
 
 int main(void) {
@@ -1586,10 +1410,10 @@ int main(void) {
     test_path_builder_and_atomic_io();
     test_rename_failure_scenarios_and_unicode();
     test_menu_lock_and_world_scan_helpers();
+    test_ts_control_and_input_helpers();
     test_ui_mode_parser();
     test_vicemenu_registration_sync_and_callbacks();
     test_telemetry_contract();
-    test_world_freeze_engine();
 
     printf("test_ini_bridge: %d passed, %d failed\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

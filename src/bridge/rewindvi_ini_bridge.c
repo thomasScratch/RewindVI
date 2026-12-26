@@ -47,6 +47,11 @@
 #define RVI_VH_WORLD_OBJECTS     2
 #define RVI_VH_WORLD_PICKUPS     3
 #define RVI_MENU_LOCK_TIMEOUT_MS 500ull
+#define RVI_TS_CTRL_TIMEOUT_MS   500ull
+#define RVI_TS_INPUT_THROTTLE_MS 16ull
+#define RVI_DEFAULT_FREEZE_VK    0x5A /* 'Z' */
+#define RVI_DEFAULT_PANIC_VK     0x2E /* VK_DELETE */
+#define RVI_DEFAULT_MENU_VK      0xDC /* Backslash (VK_OEM_5) */
 #define RVI_WORLD_RAW_CAP        1024
 #define RVI_WORLD_TOP_CAP        64
 #define RVI_WORLD_MIN_RADIUS     1.0f
@@ -57,60 +62,6 @@
 #define RVI_NAT_DISABLE_ALL_CTRL       0xEF835089D65467A5ULL
 #define RVI_NAT_DISABLE_CTRL           0xF863094301664992ULL
 #define RVI_NAT_ENABLE_CTRL            0xA29B3EAACAEDDFDAULL
-
-/* Option 1: 4-Pool World Freeze Engine verified hashes (index.json / 1794606036). */
-#define RVI_NAT_PLAYER_PED_ID          0x6471F11FF69D8A77ULL /* ->h */
-#define RVI_NAT_DOES_ENTITY_EXIST      0xD1F0E9882BD42914ULL /* h->b */
-#define RVI_NAT_GET_ENTITY_MODEL       0x6DEF2C9A2589560CULL /* h->u32 */
-#define RVI_NAT_GET_VEH_PED_IS_USING   0xE5D157829F6B52FEULL /* h,b->h */
-#define RVI_NAT_GET_VEH_PED_ENTERING   0x27C85A0306D96E51ULL /* h,b->h */
-#define RVI_NAT_GET_VEH_PED_ALT        0x1BAF6545A8D34CFDULL /* h->h (comp71+2232 no-flag alt) */
-#define RVI_NAT_IS_PED_IN_ANY_VEH      0xE2DA35F466854298ULL /* h,b,b,b->b */
-#define RVI_NAT_IS_PED_EXITING_TRANS   0x9FEA8FB799F9C643ULL /* h,h->b */
-#define RVI_NAT_IS_PED_JUMPING_OUT_VEH 0xDFBB49C9BCC22001ULL /* h->b */
-#define RVI_NAT_IS_PED_ENTERING_TRANS  0xF403FF699E619C67ULL /* h,h,b->b */
-#define RVI_NAT_FREEZE_ENTITY_POS      0x294E68AB82610485ULL /* h,b-> */
-#define RVI_NAT_GET_ENTITY_SPEED_VEC   0x95BE623A0D24F67EULL /* h,b->v3 */
-#define RVI_NAT_GET_ENTITY_ROTVEL      0x9749C5EA51F1FB46ULL /* h->v3 */
-#define RVI_NAT_SET_ENTITY_VELOCITY    0x91692E90E3664484ULL /* h,v3-> */
-#define RVI_NAT_SET_ENTITY_ANGVEL      0x6C024422F1CAC1EAULL /* h,v3-> */
-#define RVI_NAT_SET_ENTITY_HAS_GRAVITY 0x5EF7C058F31248D7ULL /* h,b-> */
-#define RVI_NAT_SET_ENTITY_DYNAMIC     0x09931CBB0403BB8CULL /* h,b-> */
-#define RVI_NAT_SET_VEH_HANDBRAKE      0x3B1668EF6E41AE51ULL /* h,b-> */
-#define RVI_NAT_SET_VEH_GRAVITY        0x588ADBCC60B33179ULL /* h,b-> */
-#define RVI_NAT_STOP_VEH_HORN          0xF11E7CCD193A47CCULL /* h-> */
-#define RVI_NAT_SET_PED_CAN_RAGDOLL    0xA95AB1D54ED7C88FULL /* h,b-> */
-#define RVI_NAT_SET_PED_BLOCK_EVENTS   0x9268240B607556B2ULL /* h,b-> */
-#define RVI_NAT_SET_PED_MOVE_RATE      0x5AF5C62EF7A407F0ULL /* h,f32-> */
-#define RVI_NAT_CLEAR_PED_MOVE_RATE    0xA61F8F084BE6748AULL /* h-> */
-#define RVI_NAT_SET_VEH_DENS_FRAME     0x03D84ECC9F9C8B14ULL /* f32-> */
-#define RVI_NAT_SET_RND_VEH_DENS_FRAME 0x6F1E15F3E06E2BBBULL /* f32-> */
-#define RVI_NAT_SET_PRK_VEH_DENS_FRAME 0xC729E2B501205689ULL /* f32-> */
-#define RVI_NAT_SET_PED_DENS_FRAME     0x20E10293D13ADD21ULL /* f32-> */
-#define RVI_NAT_SET_SCN_PED_DENS_FRAME 0x5E3FC76785AA9EBCULL /* f32-> */
-#define RVI_NAT_DISABLE_TRAINS_FRAME   0x178990082BD779FCULL /* b-> */
-#define RVI_NAT_SET_RANDOM_BOATS       0xB1C924780BB2BB92ULL /* b-> */
-#define RVI_NAT_SET_RANDOM_COPS        0xFDB2AC92EFD1974DULL /* b-> */
-#define RVI_NAT_BLOCK_AMB_PEDS_FRAME   0xBB7A09AC66EE0B5DULL /* b-> */
-#define RVI_NAT_SUPPRESS_SHOCKING      0xB1B1B1967B66B052ULL /* -> */
-#define RVI_NAT_SUPPRESS_AGITATION     0xAC6DFA7D490B7DAEULL /* -> */
-#define RVI_NAT_SET_WEATHER_FROZEN     0x247EEB5028B53208ULL /* b-> */
-#define RVI_NAT_PAUSE_CLOCK            0x6D40C881B2E5A6F3ULL /* b,b-> */
-#define RVI_NAT_GET_MS_PER_GAME_MIN    0x9AFE13AD1B3472EDULL /* ->i32 */
-#define RVI_NAT_SET_MS_PER_GAME_MIN    0xB7253097FB1124C7ULL /* i32-> */
-#define RVI_NAT_RESET_MS_PER_GAME_MIN  0xD20E6BAF34F4CF18ULL /* -> */
-#define RVI_NAT_GET_CLOCK_HOURS        0x3D4E6E6637D30DF7ULL /* ->i32 */
-#define RVI_NAT_GET_CLOCK_MINUTES      0x47DC2440B1E9DDCEULL /* ->i32 */
-#define RVI_NAT_GET_CLOCK_SECONDS      0x9D4A0F7F49EFE541ULL /* ->i32 */
-#define RVI_NAT_GET_CLOCK_DAY          0x3ABB7F5A20D02869ULL /* ->i32 */
-#define RVI_NAT_GET_CLOCK_MONTH        0x86154E53D2BB1703ULL /* ->i32 */
-#define RVI_NAT_GET_CLOCK_YEAR         0x73B5B7451EC9235DULL /* ->i32 */
-#define RVI_NAT_SET_CLOCK_TIME         0x04D21127C5AD3A60ULL /* i32,i32,i32,b-> */
-#define RVI_NAT_SET_CLOCK_DATE         0xA9D6BE1DFD52CF6DULL /* i32,i32(0-11),i32-> */
-#define RVI_NAT_DISABLE_WATER_PTFX     0xCC2F12410497F564ULL /* b-> */
-#define RVI_NAT_DISABLE_DOWNWASH_PTFX  0x32745BC262D684F9ULL /* b-> */
-#define RVI_NAT_SET_PED_WALLA_DENSITY  0xA5376627704B4511ULL /* f32,f32-> */
-#define RVI_NAT_RESET_PED_WALLA_DENS   0x6A7450138E6A4C29ULL /* -> */
 
 typedef enum rvi_status {
     RVI_OK = 0,
@@ -1642,7 +1593,16 @@ static bool rvi_j_parse_double(rvi_jcursor *c, double *out) {
     return true;
 }
 
-static bool rvi_json_parse_menu_lock(const char *json, bool *out_open, int *out_menu_vk) {
+static bool rvi_json_parse_menu_lock_ex(
+    const char *json,
+    bool *out_open,
+    int *out_menu_vk,
+    int *out_freeze_vk,
+    int *out_panic_vk,
+    bool *out_has_menu_vk,
+    bool *out_has_freeze_vk,
+    bool *out_has_panic_vk
+) {
     if (!json || !out_open) {
         return false;
     }
@@ -1660,6 +1620,11 @@ static bool rvi_json_parse_menu_lock(const char *json, bool *out_open, int *out_
     bool has_open = false;
     bool open_val = false;
     int menu_vk = 0;
+    int freeze_vk = 0;
+    int panic_vk = 0;
+    bool has_menu_vk = false;
+    bool has_freeze_vk = false;
+    bool has_panic_vk = false;
 
     for (;;) {
         char key[24];
@@ -1696,8 +1661,30 @@ static bool rvi_json_parse_menu_lock(const char *json, bool *out_open, int *out_
             if (!rvi_j_parse_double(&c, &d)) return false;
             if (d >= 0.0 && d <= 255.0) {
                 menu_vk = (int)d;
+                has_menu_vk = true;
             } else {
                 menu_vk = 0;
+                has_menu_vk = false;
+            }
+        } else if (klen == 9u && memcmp(key, "freeze_vk", 9u) == 0) {
+            double d = 0.0;
+            if (!rvi_j_parse_double(&c, &d)) return false;
+            if (d >= 0.0 && d <= 255.0) {
+                freeze_vk = (int)d;
+                has_freeze_vk = true;
+            } else {
+                freeze_vk = 0;
+                has_freeze_vk = false;
+            }
+        } else if (klen == 8u && memcmp(key, "panic_vk", 8u) == 0) {
+            double d = 0.0;
+            if (!rvi_j_parse_double(&c, &d)) return false;
+            if (d >= 0.0 && d <= 255.0) {
+                panic_vk = (int)d;
+                has_panic_vk = true;
+            } else {
+                panic_vk = 0;
+                has_panic_vk = false;
             }
         } else {
             if (rvi_j_skip_value(&c, 1) != RVI_OK) return false;
@@ -1717,8 +1704,19 @@ static bool rvi_json_parse_menu_lock(const char *json, bool *out_open, int *out_
 
     *out_open = open_val;
     if (out_menu_vk) *out_menu_vk = menu_vk;
+    if (out_freeze_vk) *out_freeze_vk = freeze_vk;
+    if (out_panic_vk) *out_panic_vk = panic_vk;
+    if (out_has_menu_vk) *out_has_menu_vk = has_menu_vk;
+    if (out_has_freeze_vk) *out_has_freeze_vk = has_freeze_vk;
+    if (out_has_panic_vk) *out_has_panic_vk = has_panic_vk;
     return true;
 }
+
+#ifdef REWINDVI_BRIDGE_NO_DLLMAIN
+static bool rvi_json_parse_menu_lock(const char *json, bool *out_open, int *out_menu_vk) {
+    return rvi_json_parse_menu_lock_ex(json, out_open, out_menu_vk, NULL, NULL, NULL, NULL, NULL);
+}
+#endif
 
 static bool rvi_json_parse_world_scan(const char *json, rvi_world_scan_req *out_req) {
     if (!json || !out_req) {
@@ -1833,9 +1831,18 @@ static bool rvi_json_parse_world_scan(const char *json, rvi_world_scan_req *out_
     return true;
 }
 
-static bool rvi_should_block_vk(int vk, int menu_vk) {
-    (void)menu_vk;
+static bool rvi_should_block_vk_ex(int vk, int menu_vk, int freeze_vk, int panic_vk) {
     if (vk < 0x08 || vk > 0xFE) {
+        return false;
+    }
+    /* Never block Time Stop / Panic / Mod Menu hotkeys. */
+    if (menu_vk != 0 && vk == menu_vk) {
+        return false;
+    }
+    if (freeze_vk != 0 && vk == freeze_vk) {
+        return false;
+    }
+    if (panic_vk != 0 && vk == panic_vk) {
         return false;
     }
     /* Never block walking keys (WASD). */
@@ -1854,8 +1861,372 @@ static bool rvi_should_block_vk(int vk, int menu_vk) {
     if (vk >= 0x70 && vk <= 0x7B) { /* F1..F12 (Kerosene F4, layer/mod hotkeys) */
         return false;
     }
-    /* Block everything else (Arrows 0x25..0x28, Enter, Esc, Backspace, Delete, Space, Shift, 0-9, non-WASD letters, OEM). */
+    /* Block everything else (Arrows 0x25..0x28, Enter, Esc, Backspace, Space, Shift, 0-9, non-WASD/non-hotkey letters, OEM). */
     return true;
+}
+
+#ifdef REWINDVI_BRIDGE_NO_DLLMAIN
+static bool rvi_should_block_vk(int vk, int menu_vk) {
+    return rvi_should_block_vk_ex(vk, menu_vk, RVI_DEFAULT_FREEZE_VK, RVI_DEFAULT_PANIC_VK);
+}
+#endif
+
+static bool rvi_buf_append_i32_dec(char *dst, size_t dst_cap, size_t *pos, int32_t v) {
+    uint32_t mag;
+    if (v < 0) {
+        if (!rvi_buf_append_char(dst, dst_cap, pos, '-')) {
+            return false;
+        }
+        mag = 0u - (uint32_t)v;
+    } else {
+        mag = (uint32_t)v;
+    }
+    return rvi_buf_append_u32_dec(dst, dst_cap, pos, mag);
+}
+
+static bool rvi_buf_append_f32_3dec(char *dst, size_t dst_cap, size_t *pos, float v) {
+    if (!(v == v)) {
+        return rvi_buf_append_bytes(dst, dst_cap, pos, "0.000", 5u);
+    }
+    if (v > 1000.0f) v = 1000.0f;
+    if (v < -1000.0f) v = -1000.0f;
+    int32_t scaled = (int32_t)(v * 1000.0f + (v >= 0.0f ? 0.5f : -0.5f));
+    if (scaled == 0) {
+        return rvi_buf_append_bytes(dst, dst_cap, pos, "0.000", 5u);
+    }
+    uint32_t mag;
+    if (scaled < 0) {
+        if (!rvi_buf_append_char(dst, dst_cap, pos, '-')) {
+            return false;
+        }
+        mag = 0u - (uint32_t)scaled;
+    } else {
+        mag = (uint32_t)scaled;
+    }
+    uint32_t whole = mag / 1000u;
+    uint32_t frac = mag % 1000u;
+    char fbuf[4];
+    fbuf[0] = '.';
+    fbuf[1] = (char)('0' + ((frac / 100u) % 10u));
+    fbuf[2] = (char)('0' + ((frac / 10u) % 10u));
+    fbuf[3] = (char)('0' + (frac % 10u));
+    return rvi_buf_append_u32_dec(dst, dst_cap, pos, whole) &&
+           rvi_buf_append_bytes(dst, dst_cap, pos, fbuf, 4u);
+}
+
+/* ---- Time Stop Input & Cursor Guard pure helpers (tested offline) ---- */
+
+typedef struct rvi_ts_control {
+    bool active;
+    bool hide_cursor;
+    bool capture_mouse;
+    bool esc_passthrough;
+    int  freeze_vk;
+    int  panic_vk;
+    int  menu_vk;
+    bool has_freeze_vk;
+    bool has_panic_vk;
+    bool has_menu_vk;
+} rvi_ts_control;
+
+typedef struct rvi_ts_edge_state {
+    bool seeded;
+    bool prev_freeze;
+    bool prev_panic;
+    bool prev_menu;
+    bool prev_esc;
+    int  last_freeze_vk;
+    int  last_panic_vk;
+    int  last_menu_vk;
+} rvi_ts_edge_state;
+
+typedef struct rvi_ts_edge_out {
+    bool freeze_edge;
+    bool panic_edge;
+    bool menu_edge;
+    bool esc_edge;
+} rvi_ts_edge_out;
+
+typedef struct rvi_ts_input_pkt {
+    uint32_t seq;
+    bool     freeze_edge;
+    bool     panic_edge;
+    bool     menu_edge;
+    bool     esc_edge;
+    int32_t  dx;
+    int32_t  dy;
+    float    wheel;
+    bool     w;
+    bool     a;
+    bool     s;
+    bool     d;
+    bool     q;
+    bool     e;
+    bool     shift;
+    bool     focus;
+} rvi_ts_input_pkt;
+
+static bool rvi_json_parse_ts_control(const char *json, rvi_ts_control *out) {
+    if (!json || !out) {
+        return false;
+    }
+    size_t len = rvi_strnlen(json, RVI_MAX_JSON_INPUT + 1u);
+    if (len == 0u || len > RVI_MAX_JSON_INPUT) {
+        return false;
+    }
+    rvi_jcursor c = { json, len, 0u };
+    rvi_j_skip_ws(&c);
+    if (c.pos >= c.len || c.s[c.pos] != '{') return false;
+    c.pos++;
+    rvi_j_skip_ws(&c);
+    if (c.pos < c.len && c.s[c.pos] == '}') return false;
+
+    rvi_ts_control parsed;
+    memset(&parsed, 0, sizeof(parsed));
+    parsed.freeze_vk = RVI_DEFAULT_FREEZE_VK;
+    parsed.panic_vk  = RVI_DEFAULT_PANIC_VK;
+    parsed.menu_vk   = RVI_DEFAULT_MENU_VK;
+    bool has_active = false;
+
+    for (;;) {
+        char key[24];
+        size_t klen = 0u;
+        rvi_j_skip_ws(&c);
+        size_t kstart = c.pos;
+        rvi_status kst = rvi_j_decode_string(&c, key, sizeof(key), &klen, true);
+        if (kst == RVI_ERR_TOO_LARGE) {
+            c.pos = kstart;
+            if (rvi_j_decode_string(&c, NULL, 0, NULL, false) != RVI_OK) return false;
+            key[0] = '\0';
+            klen = 0u;
+        } else if (kst != RVI_OK) {
+            return false;
+        }
+        rvi_j_skip_ws(&c);
+        if (c.pos >= c.len || c.s[c.pos] != ':') return false;
+        c.pos++;
+        rvi_j_skip_ws(&c);
+        if (c.pos >= c.len) return false;
+
+        if (klen == 6u && memcmp(key, "active", 6u) == 0) {
+            if (has_active) return false;
+            if (rvi_j_match_lit(&c, "true", 4u)) {
+                parsed.active = true;
+            } else if (rvi_j_match_lit(&c, "false", 5u)) {
+                parsed.active = false;
+            } else {
+                return false;
+            }
+            has_active = true;
+        } else if (klen == 11u && memcmp(key, "hide_cursor", 11u) == 0) {
+            if (rvi_j_match_lit(&c, "true", 4u)) {
+                parsed.hide_cursor = true;
+            } else if (rvi_j_match_lit(&c, "false", 5u)) {
+                parsed.hide_cursor = false;
+            } else {
+                return false;
+            }
+        } else if (klen == 13u && memcmp(key, "capture_mouse", 13u) == 0) {
+            if (rvi_j_match_lit(&c, "true", 4u)) {
+                parsed.capture_mouse = true;
+            } else if (rvi_j_match_lit(&c, "false", 5u)) {
+                parsed.capture_mouse = false;
+            } else {
+                return false;
+            }
+        } else if (klen == 15u && memcmp(key, "esc_passthrough", 15u) == 0) {
+            if (rvi_j_match_lit(&c, "true", 4u)) {
+                parsed.esc_passthrough = true;
+            } else if (rvi_j_match_lit(&c, "false", 5u)) {
+                parsed.esc_passthrough = false;
+            } else {
+                return false;
+            }
+        } else if (klen == 9u && memcmp(key, "freeze_vk", 9u) == 0) {
+            double d = 0.0;
+            if (!rvi_j_parse_double(&c, &d)) return false;
+            if (d >= 0.0 && d <= 255.0) {
+                parsed.freeze_vk = (int)d;
+                parsed.has_freeze_vk = true;
+            } else {
+                parsed.freeze_vk = 0;
+                parsed.has_freeze_vk = false;
+            }
+        } else if (klen == 8u && memcmp(key, "panic_vk", 8u) == 0) {
+            double d = 0.0;
+            if (!rvi_j_parse_double(&c, &d)) return false;
+            if (d >= 0.0 && d <= 255.0) {
+                parsed.panic_vk = (int)d;
+                parsed.has_panic_vk = true;
+            } else {
+                parsed.panic_vk = 0;
+                parsed.has_panic_vk = false;
+            }
+        } else if (klen == 7u && memcmp(key, "menu_vk", 7u) == 0) {
+            double d = 0.0;
+            if (!rvi_j_parse_double(&c, &d)) return false;
+            if (d >= 0.0 && d <= 255.0) {
+                parsed.menu_vk = (int)d;
+                parsed.has_menu_vk = true;
+            } else {
+                parsed.menu_vk = 0;
+                parsed.has_menu_vk = false;
+            }
+        } else {
+            if (rvi_j_skip_value(&c, 1) != RVI_OK) return false;
+        }
+
+        rvi_j_skip_ws(&c);
+        if (c.pos >= c.len) return false;
+        if (c.s[c.pos] == '}') {
+            c.pos++;
+            break;
+        }
+        if (c.s[c.pos] != ',') return false;
+        c.pos++;
+    }
+    rvi_j_skip_ws(&c);
+    if (c.pos != c.len || !has_active) return false;
+
+    if (!parsed.active) {
+        parsed.hide_cursor = false;
+        parsed.capture_mouse = false;
+        parsed.esc_passthrough = false;
+    }
+    *out = parsed;
+    return true;
+}
+
+static bool rvi_ts_ctrl_tick_watchdog(
+    rvi_ts_control *ctrl,
+    uint64_t last_hb_ms,
+    uint64_t now_ms,
+    uint64_t timeout_ms
+) {
+    if (!ctrl || !ctrl->active) {
+        return false;
+    }
+    if (now_ms < last_hb_ms || (now_ms - last_hb_ms) > timeout_ms) {
+        ctrl->active = false;
+        ctrl->hide_cursor = false;
+        ctrl->capture_mouse = false;
+        ctrl->esc_passthrough = false;
+        return true;
+    }
+    return false;
+}
+
+static void rvi_ts_edge_reset(rvi_ts_edge_state *st) {
+    if (!st) {
+        return;
+    }
+    memset(st, 0, sizeof(*st));
+}
+
+static bool rvi_ts_key_edges_vk(
+    rvi_ts_edge_state *st,
+    int freeze_vk, bool freeze_down,
+    int panic_vk,  bool panic_down,
+    int menu_vk,   bool menu_down,
+    bool esc_down,
+    rvi_ts_edge_out *out
+) {
+    if (!st || !out) {
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
+    if (!st->seeded) {
+        st->seeded = true;
+        st->prev_freeze = freeze_down;
+        st->prev_panic  = panic_down;
+        st->prev_menu   = menu_down;
+        st->prev_esc    = esc_down;
+        st->last_freeze_vk = freeze_vk;
+        st->last_panic_vk  = panic_vk;
+        st->last_menu_vk   = menu_vk;
+        return false;
+    }
+    if (st->last_freeze_vk != freeze_vk) {
+        st->prev_freeze = freeze_down;
+        st->last_freeze_vk = freeze_vk;
+    }
+    if (st->last_panic_vk != panic_vk) {
+        st->prev_panic = panic_down;
+        st->last_panic_vk = panic_vk;
+    }
+    if (st->last_menu_vk != menu_vk) {
+        st->prev_menu = menu_down;
+        st->last_menu_vk = menu_vk;
+    }
+    out->freeze_edge = freeze_down && !st->prev_freeze;
+    out->panic_edge  = panic_down  && !st->prev_panic;
+    out->menu_edge   = menu_down   && !st->prev_menu;
+    out->esc_edge    = esc_down    && !st->prev_esc;
+    st->prev_freeze = freeze_down;
+    st->prev_panic  = panic_down;
+    st->prev_menu   = menu_down;
+    st->prev_esc    = esc_down;
+    return out->freeze_edge || out->panic_edge || out->menu_edge || out->esc_edge;
+}
+
+#ifdef REWINDVI_BRIDGE_NO_DLLMAIN
+static bool rvi_ts_key_edges(
+    rvi_ts_edge_state *st,
+    bool freeze_down,
+    bool panic_down,
+    bool menu_down,
+    bool esc_down,
+    rvi_ts_edge_out *out
+) {
+    return rvi_ts_key_edges_vk(
+        st,
+        RVI_DEFAULT_FREEZE_VK, freeze_down,
+        RVI_DEFAULT_PANIC_VK,  panic_down,
+        RVI_DEFAULT_MENU_VK,   menu_down,
+        esc_down,
+        out
+    );
+}
+#endif
+
+static bool rvi_ts_format_input(const rvi_ts_input_pkt *p, char *dst, size_t dst_cap) {
+    size_t pos = 0u;
+    if (!p || !dst || dst_cap == 0u) {
+        return false;
+    }
+    dst[0] = '\0';
+    return rvi_buf_append_cstr(dst, dst_cap, &pos, "{\"seq\":") &&
+           rvi_buf_append_u32_dec(dst, dst_cap, &pos, p->seq) &&
+           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"freeze_edge\":") &&
+           rvi_buf_append_cstr(dst, dst_cap, &pos, p->freeze_edge ? "true" : "false") &&
+           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"panic_edge\":") &&
+           rvi_buf_append_cstr(dst, dst_cap, &pos, p->panic_edge ? "true" : "false") &&
+           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"menu_edge\":") &&
+           rvi_buf_append_cstr(dst, dst_cap, &pos, p->menu_edge ? "true" : "false") &&
+           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"esc_edge\":") &&
+           rvi_buf_append_cstr(dst, dst_cap, &pos, p->esc_edge ? "true" : "false") &&
+           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"dx\":") &&
+           rvi_buf_append_i32_dec(dst, dst_cap, &pos, p->dx) &&
+           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"dy\":") &&
+           rvi_buf_append_i32_dec(dst, dst_cap, &pos, p->dy) &&
+           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"wheel\":") &&
+           rvi_buf_append_f32_3dec(dst, dst_cap, &pos, p->wheel) &&
+           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"w\":") &&
+           rvi_buf_append_cstr(dst, dst_cap, &pos, p->w ? "true" : "false") &&
+           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"a\":") &&
+           rvi_buf_append_cstr(dst, dst_cap, &pos, p->a ? "true" : "false") &&
+           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"s\":") &&
+           rvi_buf_append_cstr(dst, dst_cap, &pos, p->s ? "true" : "false") &&
+           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"d\":") &&
+           rvi_buf_append_cstr(dst, dst_cap, &pos, p->d ? "true" : "false") &&
+           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"q\":") &&
+           rvi_buf_append_cstr(dst, dst_cap, &pos, p->q ? "true" : "false") &&
+           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"e\":") &&
+           rvi_buf_append_cstr(dst, dst_cap, &pos, p->e ? "true" : "false") &&
+           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"shift\":") &&
+           rvi_buf_append_cstr(dst, dst_cap, &pos, p->shift ? "true" : "false") &&
+           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"focus\":") &&
+           rvi_buf_append_cstr(dst, dst_cap, &pos, p->focus ? "true}" : "false}");
 }
 
 static bool rvi_is_menu_lock_active(LONG active, uint64_t last_hb_ms, uint64_t now_ms, uint64_t timeout_ms) {
@@ -1875,31 +2246,6 @@ static void rvi_encode_entity_hex(const uint8_t bytes[16], char out[33]) {
         out[i * 2 + 1] = HEX[bytes[i] & 0x0Fu];
     }
     out[32] = '\0';
-}
-
-static bool rvi_decode_entity_hex(const char *s, size_t len, uint64_t *out_a, uint64_t *out_b) {
-    if (!out_a || !out_b) {
-        return false;
-    }
-    *out_a = 0u;
-    *out_b = 0u;
-    if (!s || len == 0u) {
-        return true;
-    }
-    if (len != 32u) {
-        return false;
-    }
-    uint8_t raw[16];
-    for (int i = 0; i < 16; ++i) {
-        uint32_t hi = 0u, lo = 0u;
-        if (!rvi_hex_digit(s[i * 2], &hi) || !rvi_hex_digit(s[i * 2 + 1], &lo)) {
-            return false;
-        }
-        raw[i] = (uint8_t)((hi << 4u) | lo);
-    }
-    memcpy(out_a, raw, 8u);
-    memcpy(out_b, raw + 8u, 8u);
-    return true;
 }
 
 static void rvi_topk_insert(rvi_world_cand *arr, int *io_count, int cap, const uint8_t bytes[16], float d2) {
@@ -2171,7 +2517,7 @@ typedef struct rvi_vm_item_def {
 static const char *const RVI_VM_OPTS_BACKEND[]    = { "timescale", "focus" };
 static const char *const RVI_VM_OPTS_RW_MODE[]    = { "world", "player" };
 static const char *const RVI_VM_OPTS_RW_ANIM[]    = { "kinematic_vel", "frozen" };
-static const char *const RVI_VM_OPTS_TS_MODE[]    = { "all", "world_only" };
+static const char *const RVI_VM_OPTS_TS_BACKEND[] = { "game_pause", "hardstop" };
 static const char *const RVI_VM_OPTS_VEH_POLICY[] = { "teleport_vehicle", "exit_vehicle" };
 
 /* Exact 105-entry order matching Keys.VICEMENU_KEY_CHOICES in src/lib/rewindvi_keys.luau. */
@@ -2231,8 +2577,9 @@ static const rvi_vm_item_def RVI_VM_ITEMS[] = {
     { "rewind_mode",            "Rewind Mode [In Dev]",   "world\nplayer",                  VH_ITEM_CHOICE, RVI_VM_STR_CHOICE,  0, 0,   1, 1, RVI_VM_OPTS_RW_MODE, 2 },
     { "rewind_anim_mode",       "Rewind Anim [In Dev]",   "kinematic_vel\nfrozen",          VH_ITEM_CHOICE, RVI_VM_STR_CHOICE,  0, 0,   1, 1, RVI_VM_OPTS_RW_ANIM, 2 },
     { "world_stream_enabled",   "World Stream",             NULL,                             VH_ITEM_TOGGLE, RVI_VM_BOOL,        1, 0,   1, 1, NULL, 0 },
-    { "time_stop_freeze_world", "Freeze World On Stop",     NULL,                             VH_ITEM_TOGGLE, RVI_VM_BOOL,        1, 0,   1, 1, NULL, 0 },
-    { "time_stop_mode",         "Time Stop (world=dev)",  "all\nworld_only",                VH_ITEM_CHOICE, RVI_VM_STR_CHOICE,  0, 0,   1, 1, RVI_VM_OPTS_TS_MODE, 2 },
+    { "ts_backend",             "Time Stop Backend",        "game_pause\nhardstop",           VH_ITEM_CHOICE, RVI_VM_STR_CHOICE,  0, 0,   1, 1, RVI_VM_OPTS_TS_BACKEND, 2 },
+    { "ts_auto_fallback",       "Auto Fallback",            NULL,                             VH_ITEM_TOGGLE, RVI_VM_BOOL,        1, 0,   1, 1, NULL, 0 },
+    { "run_ts_probe",           "Run Pause Probe",          NULL,                             VH_ITEM_ACTION, RVI_VM_ACTION,      0, 0,   0, 0, NULL, 0 },
     { "bookmark_slot",          "Bookmark Slot",            NULL,                             VH_ITEM_SLIDER, RVI_VM_INT,         0, 0,   9, 1, NULL, 0 },
     { "bookmark_in_veh_policy", "Bookmark Veh Policy",      "teleport_vehicle\nexit_vehicle", VH_ITEM_CHOICE, RVI_VM_STR_CHOICE,  0, 0,   1, 1, RVI_VM_OPTS_VEH_POLICY, 2 },
     { NULL,                     "Post-Restore Actions",     NULL,                             VH_ITEM_INFO,   RVI_VM_NONE,        0, 0,   0, 0, NULL, 0 },
@@ -2447,16 +2794,16 @@ static void rvi_vm_seed_from_ini(const char *ini_text, size_t ini_len, int out_v
         if (sec_len == 7u && memcmp(section, "general", 7u) == 0) {
             if (rvi_ascii_ieq_span(kptr, klen, "dev_hud_visible") ||
                 rvi_ascii_ieq_span(kptr, klen, "preserve_velocity") ||
-                rvi_ascii_ieq_span(kptr, klen, "world_stream_enabled") ||
-                rvi_ascii_ieq_span(kptr, klen, "time_stop_freeze_world")) {
+                rvi_ascii_ieq_span(kptr, klen, "world_stream_enabled")) {
                 if (klen < sizeof(cfg_key)) {
                     for (size_t i = 0u; i < klen; ++i) cfg_key[i] = (char)rvi_ascii_lower((unsigned char)kptr[i]);
                     cfg_key[klen] = '\0';
                     cklen = klen;
                 }
             }
-        } else if (sec_len == 8u && memcmp(section, "timestop", 8u) == 0 && rvi_ascii_ieq_span(kptr, klen, "mode")) {
-            memcpy(cfg_key, "time_stop_mode", 15u); cklen = 14u;
+        } else if (sec_len == 8u && memcmp(section, "timestop", 8u) == 0) {
+            if (rvi_ascii_ieq_span(kptr, klen, "backend")) { memcpy(cfg_key, "ts_backend", 11u); cklen = 10u; }
+            else if (rvi_ascii_ieq_span(kptr, klen, "auto_fallback")) { memcpy(cfg_key, "ts_auto_fallback", 17u); cklen = 16u; }
         } else if (sec_len == 6u && memcmp(section, "slowmo", 6u) == 0) {
             if (rvi_ascii_ieq_span(kptr, klen, "backend")) { memcpy(cfg_key, "slowmo_backend", 15u); cklen = 14u; }
             else if (rvi_ascii_ieq_span(kptr, klen, "speed")) { memcpy(cfg_key, "slowmo_speed", 13u); cklen = 12u; }
@@ -2571,9 +2918,7 @@ static bool rvi_format_menu_lock_ready(
            rvi_buf_append_cstr(dst, dst_cap, &pos, has_key_block ? "true" : "false") &&
            rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"world_scan\":") &&
            rvi_buf_append_cstr(dst, dst_cap, &pos, has_ws ? "true" : "false") &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"world_freeze\":") &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, has_ws ? "true" : "false") &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"world_freeze_ver\":1,\"vm_page\":") &&
+           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"vm_page\":") &&
            rvi_buf_append_cstr(dst, dst_cap, &pos, has_vm_page ? "true}" : "false}");
 }
 
@@ -3103,7 +3448,7 @@ typedef struct rwvi_telem_v1 {
     uint64_t tick_count;         /* 0x30 */
     uint32_t game_build_id;      /* 0x38 */
     uint32_t fsm_state;          /* 0x3C */
-    uint32_t mode_flags;         /* 0x40 */
+    uint32_t mode_flags;         /* 0x40 (bit 0 reserved) */
     float    tick_hz;            /* 0x44 */
     uint32_t frame_us_min;       /* 0x48 */
     uint32_t frame_us_mean;      /* 0x4C */
@@ -3462,1023 +3807,6 @@ static void rvi_telem_apply_packet(
     InterlockedIncrement((volatile LONG *)&t->seq_gen);
 }
 
-/* =========================================================================
- * Option 1: 4-Pool 60 Hz Zero-Alloc World Freeze Engine (#11)
- * ========================================================================= */
-
-#define RVI_WF_CAP_PED          1024
-#define RVI_WF_CAP_VEH          1024
-#define RVI_WF_CAP_OBJ          2048
-#define RVI_WF_CAP_PKP          256
-#define RVI_WF_TOTAL_CAP        (RVI_WF_CAP_PED + RVI_WF_CAP_VEH + RVI_WF_CAP_OBJ + RVI_WF_CAP_PKP)
-#define RVI_WF_HASH_CAP         8192u
-#define RVI_WF_HASH_EMPTY       0xFFFFu
-#define RVI_WF_HASH_TOMB        0xFFFEu
-#define RVI_WF_RAW_CAP          2048
-
-#define RVI_WF_TIMEOUT_MS       500ull
-#define RVI_WF_SCAN_INTERVAL_MS 100ull
-#define RVI_WF_STATS_INTERVAL_MS 500ull
-#define RVI_WF_MIN_RADIUS       5.0f
-#define RVI_WF_MAX_RADIUS       1000.0f
-#define RVI_WF_GRACE_MIN_MS     2500ull
-#define RVI_WF_GRACE_MAX_MS     6000ull
-
-#define RVI_WF_KIND_PED         0u
-#define RVI_WF_KIND_VEH         1u
-#define RVI_WF_KIND_OBJ         2u
-#define RVI_WF_KIND_PKP         3u
-
-#define RVI_WF_F_GRAV_OFF       (1u << 0)
-#define RVI_WF_F_HB_ON          (1u << 1)
-#define RVI_WF_F_MR_ZERO        (1u << 2)
-#define RVI_WF_F_EV_BLOCK       (1u << 3)
-#define RVI_WF_F_NO_RAGDOLL     (1u << 4)
-#define RVI_WF_F_DYN_OFF        (1u << 5)
-#define RVI_WF_F_HAS_VEL        (1u << 6)
-#define RVI_WF_F_HAS_ANGVEL     (1u << 7)
-
-typedef struct rvi_wf_handle {
-    uint64_t a, b;
-} rvi_wf_handle;
-
-typedef struct rvi_wf_req {
-    bool          active;
-    uint32_t      seq;
-    float         radius;
-    bool          freeze_objects;
-    bool          freeze_pickups;
-    bool          freeze_weather;
-    bool          freeze_density;
-    bool          freeze_dynamic;
-    bool          restore_vel;
-    float         slowmo_scale;
-    rvi_wf_handle player_ped;
-    rvi_wf_handle player_veh;
-} rvi_wf_req;
-
-typedef struct rvi_wf_slot {
-    uint64_t a, b;
-    uint32_t model_u32;
-    uint32_t seen_gen;
-    float    vx, vy, vz;
-    float    wx, wy, wz;
-    uint8_t  kind;
-    uint8_t  flags;
-    uint8_t  active;
-    uint8_t  pad;
-} rvi_wf_slot;
-
-typedef struct rvi_wf_ops {
-    bool          (*has_pool_api)(void);
-    int           (*world_get_all)(int kind, rvi_wf_handle *out, int cap);
-    uint64_t      (*now_us)(void);
-    void          (*emit_stats)(const char *json);
-    void          (*log_line)(const char *msg);
-    rvi_wf_handle (*get_player_ped)(void);
-    bool          (*entity_exists)(rvi_wf_handle h);
-    bool          (*get_model)(rvi_wf_handle h, uint32_t *out_model);
-    bool          (*get_coords)(rvi_wf_handle h, float *ox, float *oy, float *oz);
-    rvi_wf_handle (*get_veh_using)(rvi_wf_handle ped, bool include_last);
-    rvi_wf_handle (*get_veh_entering)(rvi_wf_handle ped);
-    rvi_wf_handle (*get_veh_alt)(rvi_wf_handle ped);
-    bool          (*is_in_any_veh)(rvi_wf_handle ped);
-    bool          (*is_exiting_trans)(rvi_wf_handle ped, rvi_wf_handle veh);
-    bool          (*is_entering_trans)(rvi_wf_handle ped, rvi_wf_handle veh);
-    bool          (*is_jumping_out)(rvi_wf_handle ped);
-    bool          (*get_vel)(rvi_wf_handle h, float *ox, float *oy, float *oz);
-    bool          (*get_rotvel)(rvi_wf_handle h, float *ox, float *oy, float *oz);
-    void          (*set_freeze)(rvi_wf_handle h, bool freeze);
-    void          (*set_vel)(rvi_wf_handle h, float vx, float vy, float vz);
-    void          (*set_angvel)(rvi_wf_handle h, float wx, float wy, float wz);
-    bool          (*set_entity_gravity)(rvi_wf_handle h, bool on);
-    bool          (*set_entity_dynamic)(rvi_wf_handle h, bool on);
-    bool          (*set_veh_handbrake)(rvi_wf_handle h, bool on);
-    bool          (*set_veh_gravity)(rvi_wf_handle h, bool on);
-    void          (*stop_veh_horn)(rvi_wf_handle h);
-    bool          (*set_ped_can_ragdoll)(rvi_wf_handle h, bool on);
-    bool          (*set_ped_block_events)(rvi_wf_handle h, bool on);
-    bool          (*set_ped_move_rate)(rvi_wf_handle h, float rate);
-    bool          (*clear_ped_move_rate)(rvi_wf_handle h);
-    void          (*apply_density_frame)(void);
-    void          (*set_density_toggles)(bool frozen);
-    void          (*apply_ai_events_frame)(void);
-    void          (*set_walla)(bool frozen);
-    void          (*set_weather_frozen)(bool frozen);
-    void          (*set_ptfx_disabled)(bool frozen);
-    bool          (*save_clock)(int *hh, int *mm, int *ss, int *dd, int *mo, int *yy, int *ms_per_min);
-    void          (*apply_clock_pause)(bool pause, int ms_per_min);
-    void          (*pin_clock)(int hh, int mm, int ss, int dd, int mo, int yy);
-    void          (*restore_ms_per_min)(int saved_ms_per_min);
-} rvi_wf_ops;
-
-typedef struct rvi_wf_state {
-    bool          active;
-    bool          need_scan;
-    bool          need_globals;
-    bool          applied_density_tog;
-    bool          applied_walla;
-    bool          applied_weather;
-    bool          applied_clock;
-    bool          applied_ptfx;
-    bool          clock_pinned;
-    int           pin_hh, pin_mm, pin_ss, pin_dd, pin_mo, pin_yy;
-    int           saved_ms_per_min;
-    uint32_t      seq;
-    uint32_t      gen;
-    uint32_t      last_scan_us;
-    uint32_t      counts[4]; /* ped=0, veh=1, obj=2, pkp=3 */
-    uint64_t      last_hb_ms;
-    uint64_t      last_scan_ms;
-    uint64_t      last_stats_ms;
-    rvi_wf_handle last_active_veh;
-    rvi_wf_handle grace_veh;
-    uint64_t      grace_start_ms;
-    uint64_t      grace_until_ms;
-    rvi_wf_req    req;
-    rvi_wf_slot   slots[RVI_WF_TOTAL_CAP];
-    uint16_t      hash_tab[RVI_WF_HASH_CAP];
-    rvi_wf_handle raw[RVI_WF_RAW_CAP];
-} rvi_wf_state;
-
-static bool rvi_wf_valid_h(rvi_wf_handle h) {
-    return (h.a != 0u || h.b != 0u);
-}
-
-static bool rvi_wf_eq_h(rvi_wf_handle x, rvi_wf_handle y) {
-    return (x.a == y.a && x.b == y.b);
-}
-
-static uint32_t rvi_wf_hash_h(rvi_wf_handle h) {
-    uint64_t x = h.a ^ (h.b * 0x9E3779B97F4A7C15ULL);
-    x ^= x >> 30;
-    x *= 0xBF58476D1CE4E5B9ULL;
-    x ^= x >> 27;
-    return (uint32_t)x & (RVI_WF_HASH_CAP - 1u);
-}
-
-static void rvi_wf_hash_clear(rvi_wf_state *st) {
-    for (size_t i = 0u; i < RVI_WF_HASH_CAP; ++i) {
-        st->hash_tab[i] = RVI_WF_HASH_EMPTY;
-    }
-}
-
-static void rvi_wf_hash_insert(rvi_wf_state *st, uint16_t slot_idx) {
-    rvi_wf_handle h = { st->slots[slot_idx].a, st->slots[slot_idx].b };
-    uint32_t pos = rvi_wf_hash_h(h);
-    for (size_t step = 0u; step < RVI_WF_HASH_CAP; ++step) {
-        uint16_t cur = st->hash_tab[pos];
-        if (cur == RVI_WF_HASH_EMPTY || cur == RVI_WF_HASH_TOMB) {
-            st->hash_tab[pos] = slot_idx;
-            return;
-        }
-        pos = (pos + 1u) & (RVI_WF_HASH_CAP - 1u);
-    }
-}
-
-static int rvi_wf_hash_find(const rvi_wf_state *st, rvi_wf_handle h) {
-    uint32_t pos = rvi_wf_hash_h(h);
-    for (size_t step = 0u; step < RVI_WF_HASH_CAP; ++step) {
-        uint16_t cur = st->hash_tab[pos];
-        if (cur == RVI_WF_HASH_EMPTY) {
-            return -1;
-        }
-        if (cur != RVI_WF_HASH_TOMB && st->slots[cur].active &&
-            st->slots[cur].a == h.a && st->slots[cur].b == h.b) {
-            return (int)cur;
-        }
-        pos = (pos + 1u) & (RVI_WF_HASH_CAP - 1u);
-    }
-    return -1;
-}
-
-static void rvi_wf_hash_erase(rvi_wf_state *st, rvi_wf_handle h) {
-    uint32_t pos = rvi_wf_hash_h(h);
-    for (size_t step = 0u; step < RVI_WF_HASH_CAP; ++step) {
-        uint16_t cur = st->hash_tab[pos];
-        if (cur == RVI_WF_HASH_EMPTY) {
-            return;
-        }
-        if (cur != RVI_WF_HASH_TOMB && st->slots[cur].a == h.a && st->slots[cur].b == h.b) {
-            st->hash_tab[pos] = RVI_WF_HASH_TOMB;
-            return;
-        }
-        pos = (pos + 1u) & (RVI_WF_HASH_CAP - 1u);
-    }
-}
-
-static void rvi_wf_hash_rebuild(rvi_wf_state *st) {
-    rvi_wf_hash_clear(st);
-    for (uint16_t i = 0u; i < (uint16_t)RVI_WF_TOTAL_CAP; ++i) {
-        if (st->slots[i].active) {
-            rvi_wf_hash_insert(st, i);
-        }
-    }
-}
-
-static size_t rvi_wf_kind_base(uint8_t kind) {
-    switch (kind) {
-        case RVI_WF_KIND_PED: return 0u;
-        case RVI_WF_KIND_VEH: return RVI_WF_CAP_PED;
-        case RVI_WF_KIND_OBJ: return RVI_WF_CAP_PED + RVI_WF_CAP_VEH;
-        case RVI_WF_KIND_PKP: return RVI_WF_CAP_PED + RVI_WF_CAP_VEH + RVI_WF_CAP_OBJ;
-        default:              return RVI_WF_TOTAL_CAP;
-    }
-}
-
-static size_t rvi_wf_kind_cap(uint8_t kind) {
-    switch (kind) {
-        case RVI_WF_KIND_PED: return RVI_WF_CAP_PED;
-        case RVI_WF_KIND_VEH: return RVI_WF_CAP_VEH;
-        case RVI_WF_KIND_OBJ: return RVI_WF_CAP_OBJ;
-        case RVI_WF_KIND_PKP: return RVI_WF_CAP_PKP;
-        default:              return 0u;
-    }
-}
-
-static void rvi_wf_state_reset(rvi_wf_state *st) {
-    if (!st) {
-        return;
-    }
-    st->active = false;
-    st->need_scan = false;
-    st->need_globals = false;
-    st->applied_density_tog = false;
-    st->applied_walla = false;
-    st->applied_weather = false;
-    st->applied_clock = false;
-    st->applied_ptfx = false;
-    st->clock_pinned = false;
-    st->pin_hh = st->pin_mm = st->pin_ss = 0;
-    st->pin_dd = 1;
-    st->pin_mo = 0;
-    st->pin_yy = 2026;
-    st->saved_ms_per_min = 0;
-    st->seq = 0u;
-    st->gen = 0u;
-    st->last_scan_us = 0u;
-    memset(st->counts, 0, sizeof(st->counts));
-    st->last_hb_ms = 0u;
-    st->last_scan_ms = 0u;
-    st->last_stats_ms = 0u;
-    st->last_active_veh.a = st->last_active_veh.b = 0u;
-    st->grace_veh.a = st->grace_veh.b = 0u;
-    st->grace_start_ms = 0u;
-    st->grace_until_ms = 0u;
-    memset(&st->req, 0, sizeof(st->req));
-    st->req.freeze_objects = true;
-    st->req.freeze_pickups = true;
-    st->req.freeze_weather = true;
-    st->req.freeze_density = true;
-    st->req.restore_vel = true;
-    st->req.slowmo_scale = 1.0f;
-    memset(st->slots, 0, sizeof(st->slots));
-    rvi_wf_hash_clear(st);
-}
-
-static bool rvi_json_parse_world_freeze(const char *json, rvi_wf_req *out) {
-    if (!json || !out) {
-        return false;
-    }
-    size_t len = rvi_strnlen(json, RVI_MAX_JSON_INPUT + 1u);
-    if (len == 0u || len > RVI_MAX_JSON_INPUT) {
-        return false;
-    }
-    rvi_wf_req req;
-    memset(&req, 0, sizeof(req));
-    req.freeze_objects = true;
-    req.freeze_pickups = true;
-    req.freeze_weather = true;
-    req.freeze_density = true;
-    req.freeze_dynamic = false;
-    req.restore_vel = true;
-    req.slowmo_scale = 1.0f;
-
-    bool has_active = false;
-    rvi_jcursor c = { json, len, 0u };
-    rvi_j_skip_ws(&c);
-    if (c.pos >= c.len || c.s[c.pos] != '{') return false;
-    c.pos++;
-    rvi_j_skip_ws(&c);
-    if (c.pos < c.len && c.s[c.pos] == '}') return false;
-
-    for (;;) {
-        char key[24];
-        size_t klen = 0u;
-        rvi_j_skip_ws(&c);
-        size_t kstart = c.pos;
-        rvi_status kst = rvi_j_decode_string(&c, key, sizeof(key), &klen, true);
-        if (kst == RVI_ERR_TOO_LARGE) {
-            c.pos = kstart;
-            if (rvi_j_decode_string(&c, NULL, 0, NULL, false) != RVI_OK) return false;
-            key[0] = '\0';
-            klen = 0u;
-        } else if (kst != RVI_OK) {
-            return false;
-        }
-        rvi_j_skip_ws(&c);
-        if (c.pos >= c.len || c.s[c.pos] != ':') return false;
-        c.pos++;
-        rvi_j_skip_ws(&c);
-        if (c.pos >= c.len) return false;
-
-        if (klen == 6u && memcmp(key, "active", 6u) == 0) {
-            if (has_active) return false;
-            if (rvi_j_match_lit(&c, "true", 4u)) req.active = true;
-            else if (rvi_j_match_lit(&c, "false", 5u)) req.active = false;
-            else return false;
-            has_active = true;
-        } else if (klen == 3u && memcmp(key, "seq", 3u) == 0) {
-            double d = 0.0;
-            if (!rvi_j_parse_double(&c, &d) || d < 0.0 || d > 4294967295.0) return false;
-            req.seq = (uint32_t)d;
-        } else if (klen == 6u && memcmp(key, "radius", 6u) == 0) {
-            double d = 0.0;
-            if (!rvi_j_parse_double(&c, &d)) return false;
-            float r = (float)d;
-            if (!(r == r) || r < 0.0f) return false;
-            if (r > 0.0f) {
-                if (r < RVI_WF_MIN_RADIUS) r = RVI_WF_MIN_RADIUS;
-                if (r > RVI_WF_MAX_RADIUS) r = RVI_WF_MAX_RADIUS;
-            }
-            req.radius = r;
-        } else if (klen == 12u && memcmp(key, "slowmo_scale", 12u) == 0) {
-            double d = 0.0;
-            if (!rvi_j_parse_double(&c, &d)) return false;
-            req.slowmo_scale = rvi_clamp_f32_d(d, 0.05f, 1.0f);
-            if (req.slowmo_scale < 0.05f) req.slowmo_scale = 0.05f;
-        } else if ((klen == 14u && memcmp(key, "freeze_objects", 14u) == 0) ||
-                   (klen == 14u && memcmp(key, "freeze_pickups", 14u) == 0) ||
-                   (klen == 14u && memcmp(key, "freeze_weather", 14u) == 0) ||
-                   (klen == 14u && memcmp(key, "freeze_density", 14u) == 0) ||
-                   (klen == 14u && memcmp(key, "freeze_dynamic", 14u) == 0) ||
-                   (klen == 11u && memcmp(key, "restore_vel", 11u) == 0)) {
-            bool bv = false;
-            if (rvi_j_match_lit(&c, "true", 4u)) bv = true;
-            else if (rvi_j_match_lit(&c, "false", 5u)) bv = false;
-            else return false;
-            if (klen == 11u) req.restore_vel = bv;
-            else if (memcmp(key + 7, "objects", 7u) == 0) req.freeze_objects = bv;
-            else if (memcmp(key + 7, "pickups", 7u) == 0) req.freeze_pickups = bv;
-            else if (memcmp(key + 7, "weather", 7u) == 0) req.freeze_weather = bv;
-            else if (memcmp(key + 7, "density", 7u) == 0) req.freeze_density = bv;
-            else if (memcmp(key + 7, "dynamic", 7u) == 0) req.freeze_dynamic = bv;
-        } else if ((klen == 10u && memcmp(key, "player_ped", 10u) == 0) ||
-                   (klen == 10u && memcmp(key, "player_veh", 10u) == 0)) {
-            rvi_wf_handle h = { 0u, 0u };
-            if (rvi_j_match_lit(&c, "null", 4u)) {
-                /* null -> zero handle */
-            } else if (c.s[c.pos] == '"') {
-                char hex[40];
-                size_t hlen = 0u;
-                rvi_status vst = rvi_j_decode_string(&c, hex, sizeof(hex), &hlen, true);
-                if (vst != RVI_OK) return false;
-                if (!rvi_decode_entity_hex(hex, hlen, &h.a, &h.b)) return false;
-            } else {
-                return false;
-            }
-            if (memcmp(key + 7, "ped", 3u) == 0) req.player_ped = h;
-            else req.player_veh = h;
-        } else {
-            if (rvi_j_skip_value(&c, 1) != RVI_OK) return false;
-        }
-
-        rvi_j_skip_ws(&c);
-        if (c.pos >= c.len) return false;
-        if (c.s[c.pos] == '}') {
-            c.pos++;
-            break;
-        }
-        if (c.s[c.pos] != ',') return false;
-        c.pos++;
-    }
-    rvi_j_skip_ws(&c);
-    if (c.pos != c.len || !has_active) return false;
-    *out = req;
-    return true;
-}
-
-static bool rvi_wf_format_stats(
-    const rvi_wf_state *st,
-    bool ok,
-    bool watchdog,
-    const char *err,
-    char *dst,
-    size_t dst_cap
-) {
-    size_t pos = 0u;
-    if (!dst || dst_cap == 0u) return false;
-    dst[0] = '\0';
-    return rvi_buf_append_cstr(dst, dst_cap, &pos, "{\"ok\":") &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, ok ? "true" : "false") &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"active\":") &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, st->active ? "true" : "false") &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"seq\":") &&
-           rvi_buf_append_u32_dec(dst, dst_cap, &pos, st->seq) &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"veh\":") &&
-           rvi_buf_append_u32_dec(dst, dst_cap, &pos, st->counts[RVI_WF_KIND_VEH]) &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"ped\":") &&
-           rvi_buf_append_u32_dec(dst, dst_cap, &pos, st->counts[RVI_WF_KIND_PED]) &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"obj\":") &&
-           rvi_buf_append_u32_dec(dst, dst_cap, &pos, st->counts[RVI_WF_KIND_OBJ]) &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"pkp\":") &&
-           rvi_buf_append_u32_dec(dst, dst_cap, &pos, st->counts[RVI_WF_KIND_PKP]) &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"scan_us\":") &&
-           rvi_buf_append_u32_dec(dst, dst_cap, &pos, st->last_scan_us) &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"watchdog\":") &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, watchdog ? "true" : "false") &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"err\":\"") &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, err ? err : "") &&
-           rvi_buf_append_bytes(dst, dst_cap, &pos, "\"}", 2u);
-}
-
-static void rvi_wf_emit_stats(const rvi_wf_ops *ops, const rvi_wf_state *st, bool ok, bool watchdog, const char *err) {
-    if (!ops || !ops->emit_stats) {
-        return;
-    }
-    char buf[256];
-    if (rvi_wf_format_stats(st, ok, watchdog, err, buf, sizeof(buf))) {
-        ops->emit_stats(buf);
-    }
-}
-
-static bool rvi_wf_slot_alive_same_model(const rvi_wf_ops *ops, const rvi_wf_slot *slot) {
-    rvi_wf_handle h = { slot->a, slot->b };
-    if (!rvi_wf_valid_h(h) || !ops->entity_exists || !ops->entity_exists(h)) {
-        return false;
-    }
-    if (ops->get_model) {
-        uint32_t cur_model = 0u;
-        if (!ops->get_model(h, &cur_model)) {
-            return false;
-        }
-        if (cur_model != slot->model_u32) {
-            return false;
-        }
-    }
-    return true;
-}
-
-static void rvi_wf_restore_slot(
-    const rvi_wf_ops *ops,
-    rvi_wf_state *st,
-    uint16_t slot_idx,
-    bool restore_vel,
-    bool zero_vel
-) {
-    rvi_wf_slot *slot = &st->slots[slot_idx];
-    if (!slot->active) {
-        return;
-    }
-    rvi_wf_handle h = { slot->a, slot->b };
-    if (rvi_wf_slot_alive_same_model(ops, slot)) {
-        if (ops->set_freeze) {
-            ops->set_freeze(h, false);
-        }
-        if ((slot->flags & RVI_WF_F_DYN_OFF) && ops->set_entity_dynamic) {
-            (void)ops->set_entity_dynamic(h, true);
-        }
-        if (slot->kind == RVI_WF_KIND_VEH) {
-            if ((slot->flags & RVI_WF_F_GRAV_OFF) && ops->set_veh_gravity) {
-                (void)ops->set_veh_gravity(h, true);
-            }
-            if ((slot->flags & RVI_WF_F_HB_ON) && ops->set_veh_handbrake) {
-                (void)ops->set_veh_handbrake(h, false);
-            }
-        } else if (slot->kind == RVI_WF_KIND_PED) {
-            if ((slot->flags & RVI_WF_F_NO_RAGDOLL) && ops->set_ped_can_ragdoll) {
-                (void)ops->set_ped_can_ragdoll(h, true);
-            }
-            if ((slot->flags & RVI_WF_F_EV_BLOCK) && ops->set_ped_block_events) {
-                (void)ops->set_ped_block_events(h, false);
-            }
-            if (slot->flags & RVI_WF_F_MR_ZERO) {
-                if (ops->clear_ped_move_rate && ops->clear_ped_move_rate(h)) {
-                    /* cleared */
-                } else if (ops->set_ped_move_rate) {
-                    (void)ops->set_ped_move_rate(h, 1.0f);
-                }
-            }
-        } else {
-            if ((slot->flags & RVI_WF_F_GRAV_OFF) && ops->set_entity_gravity) {
-                (void)ops->set_entity_gravity(h, true);
-            }
-        }
-
-        if (zero_vel || !restore_vel) {
-            if (ops->set_vel) ops->set_vel(h, 0.0f, 0.0f, 0.0f);
-            if ((slot->kind == RVI_WF_KIND_VEH || slot->kind == RVI_WF_KIND_OBJ) && ops->set_angvel) {
-                ops->set_angvel(h, 0.0f, 0.0f, 0.0f);
-            }
-        } else {
-            if ((slot->flags & RVI_WF_F_HAS_VEL) && ops->set_vel) {
-                ops->set_vel(h, slot->vx, slot->vy, slot->vz);
-            }
-            if ((slot->flags & RVI_WF_F_HAS_ANGVEL) &&
-                (slot->kind == RVI_WF_KIND_VEH || slot->kind == RVI_WF_KIND_OBJ) && ops->set_angvel) {
-                ops->set_angvel(h, slot->wx, slot->wy, slot->wz);
-            }
-        }
-    }
-
-    rvi_wf_hash_erase(st, h);
-    if (slot->kind < 4u && st->counts[slot->kind] > 0u) {
-        st->counts[slot->kind]--;
-    }
-    slot->active = 0u;
-    slot->flags = 0u;
-    slot->a = 0u;
-    slot->b = 0u;
-}
-
-static void rvi_wf_restore_kind(const rvi_wf_ops *ops, rvi_wf_state *st, uint8_t kind, bool restore_vel) {
-    size_t base = rvi_wf_kind_base(kind);
-    size_t cap = rvi_wf_kind_cap(kind);
-    for (size_t i = 0u; i < cap; ++i) {
-        uint16_t idx = (uint16_t)(base + i);
-        if (st->slots[idx].active) {
-            rvi_wf_restore_slot(ops, st, idx, restore_vel, false);
-        }
-    }
-}
-
-static void rvi_wf_restore_globals(const rvi_wf_ops *ops, rvi_wf_state *st, bool only_density, bool only_weather) {
-    if (!ops) return;
-    if ((!only_weather) && st->applied_density_tog) {
-        if (ops->set_density_toggles) ops->set_density_toggles(false);
-        st->applied_density_tog = false;
-    }
-    if ((!only_density && !only_weather) && st->applied_walla) {
-        if (ops->set_walla) ops->set_walla(false);
-        st->applied_walla = false;
-    }
-    if ((!only_density) && st->applied_weather) {
-        if (ops->set_weather_frozen) ops->set_weather_frozen(false);
-        st->applied_weather = false;
-    }
-    if ((!only_density) && st->applied_clock) {
-        if (ops->apply_clock_pause) ops->apply_clock_pause(false, 0);
-        if (ops->restore_ms_per_min) ops->restore_ms_per_min(st->saved_ms_per_min);
-        st->applied_clock = false;
-        st->clock_pinned = false;
-        st->saved_ms_per_min = 0;
-    }
-    if ((!only_density) && st->applied_ptfx) {
-        if (ops->set_ptfx_disabled) ops->set_ptfx_disabled(false);
-        st->applied_ptfx = false;
-    }
-}
-
-static void rvi_wf_release(
-    const rvi_wf_ops *ops,
-    rvi_wf_state *st,
-    bool restore_vel,
-    bool watchdog,
-    const char *err,
-    uint64_t now_ms
-) {
-    if (!st) return;
-    if (ops) {
-        for (uint16_t i = 0u; i < (uint16_t)RVI_WF_TOTAL_CAP; ++i) {
-            if (st->slots[i].active) {
-                rvi_wf_restore_slot(ops, st, i, restore_vel, false);
-            }
-        }
-        rvi_wf_restore_globals(ops, st, false, false);
-    }
-    st->active = false;
-    st->need_scan = false;
-    st->need_globals = false;
-    st->last_hb_ms = 0u;
-    st->last_stats_ms = now_ms;
-    st->last_active_veh.a = st->last_active_veh.b = 0u;
-    st->grace_veh.a = st->grace_veh.b = 0u;
-    st->grace_start_ms = 0u;
-    st->grace_until_ms = 0u;
-    memset(st->counts, 0, sizeof(st->counts));
-    rvi_wf_hash_clear(st);
-    if (watchdog && ops && ops->log_line) {
-        ops->log_line("[RewindVI_INI] world_freeze watchdog expired -> released");
-    }
-    rvi_wf_emit_stats(ops, st, true, watchdog, err);
-}
-
-static uint64_t rvi_wf_grace_ms(float slowmo_scale) {
-    float s = slowmo_scale;
-    if (!(s == s) || s < 0.05f) s = 0.05f;
-    if (s > 1.0f) s = 1.0f;
-    float ms = 2500.0f / s;
-    if (ms < (float)RVI_WF_GRACE_MIN_MS) return RVI_WF_GRACE_MIN_MS;
-    if (ms > (float)RVI_WF_GRACE_MAX_MS) return RVI_WF_GRACE_MAX_MS;
-    return (uint64_t)(ms + 0.5f);
-}
-
-static void rvi_wf_push_exempt(rvi_wf_handle arr[8], int *io_n, rvi_wf_handle h) {
-    if (!rvi_wf_valid_h(h) || *io_n >= 8) return;
-    for (int i = 0; i < *io_n; ++i) {
-        if (rvi_wf_eq_h(arr[i], h)) return;
-    }
-    arr[(*io_n)++] = h;
-}
-
-static bool rvi_wf_is_exempt(const rvi_wf_handle arr[8], int n, rvi_wf_handle h) {
-    for (int i = 0; i < n; ++i) {
-        if (rvi_wf_eq_h(arr[i], h)) return true;
-    }
-    return false;
-}
-
-static int rvi_wf_collect_exempt(
-    const rvi_wf_ops *ops,
-    rvi_wf_state *st,
-    uint64_t now_ms,
-    rvi_wf_handle out_ex[8],
-    rvi_wf_handle *out_ped
-) {
-    int n = 0;
-    rvi_wf_handle ped_live = ops->get_player_ped ? ops->get_player_ped() : (rvi_wf_handle){ 0u, 0u };
-    rvi_wf_push_exempt(out_ex, &n, ped_live);
-    rvi_wf_push_exempt(out_ex, &n, st->req.player_ped);
-    rvi_wf_push_exempt(out_ex, &n, st->req.player_veh);
-
-    rvi_wf_handle ped = rvi_wf_valid_h(ped_live) ? ped_live : st->req.player_ped;
-    if (out_ped) *out_ped = ped;
-
-    rvi_wf_handle veh_cur = { 0u, 0u };
-    rvi_wf_handle veh_ent = { 0u, 0u };
-    rvi_wf_handle veh_alt = { 0u, 0u };
-    rvi_wf_handle veh_last = { 0u, 0u };
-    bool exiting = false, entering = false, jumping = false;
-
-    if (rvi_wf_valid_h(ped)) {
-        if (ops->get_veh_using) {
-            veh_cur = ops->get_veh_using(ped, false);
-            veh_last = ops->get_veh_using(ped, true);
-        }
-        if (ops->get_veh_entering) {
-            veh_ent = ops->get_veh_entering(ped);
-        }
-        if (!rvi_wf_valid_h(veh_cur) && ops->is_in_any_veh && ops->is_in_any_veh(ped) && ops->get_veh_alt) {
-            veh_alt = ops->get_veh_alt(ped);
-        }
-        rvi_wf_handle check_v = rvi_wf_valid_h(veh_last) ? veh_last :
-                                (rvi_wf_valid_h(veh_ent) ? veh_ent : st->last_active_veh);
-        if (ops->is_exiting_trans && rvi_wf_valid_h(check_v)) {
-            exiting = ops->is_exiting_trans(ped, check_v);
-        }
-        if (ops->is_entering_trans && rvi_wf_valid_h(check_v)) {
-            entering = ops->is_entering_trans(ped, check_v);
-        }
-        if (ops->is_jumping_out) {
-            jumping = ops->is_jumping_out(ped);
-        }
-    }
-
-    rvi_wf_push_exempt(out_ex, &n, veh_cur);
-    rvi_wf_push_exempt(out_ex, &n, veh_ent);
-    rvi_wf_push_exempt(out_ex, &n, veh_alt);
-
-    rvi_wf_handle occ = rvi_wf_valid_h(veh_cur) ? veh_cur :
-                        (rvi_wf_valid_h(veh_alt) ? veh_alt : veh_ent);
-    uint64_t g_ms = rvi_wf_grace_ms(st->req.slowmo_scale);
-
-    if (exiting || entering || jumping) {
-        rvi_wf_handle gv = rvi_wf_valid_h(veh_last) ? veh_last :
-                           (rvi_wf_valid_h(veh_ent) ? veh_ent : st->last_active_veh);
-        rvi_wf_push_exempt(out_ex, &n, veh_last);
-        if (rvi_wf_valid_h(gv)) {
-            st->grace_veh = gv;
-            st->grace_start_ms = now_ms;
-            st->grace_until_ms = now_ms + g_ms;
-        }
-    }
-    if (rvi_wf_valid_h(occ)) {
-        st->last_active_veh = occ;
-    } else if (rvi_wf_valid_h(st->last_active_veh)) {
-        st->grace_veh = st->last_active_veh;
-        st->grace_start_ms = now_ms;
-        st->grace_until_ms = now_ms + g_ms;
-        st->last_active_veh.a = st->last_active_veh.b = 0u;
-    }
-
-    if (rvi_wf_valid_h(st->grace_veh)) {
-        if (now_ms >= st->grace_start_ms && now_ms < st->grace_until_ms) {
-            rvi_wf_push_exempt(out_ex, &n, st->grace_veh);
-        } else {
-            st->grace_veh.a = st->grace_veh.b = 0u;
-            st->grace_start_ms = 0u;
-            st->grace_until_ms = 0u;
-        }
-    }
-    return n;
-}
-
-static void rvi_wf_freeze_new_slot(
-    const rvi_wf_ops *ops,
-    rvi_wf_state *st,
-    uint8_t kind,
-    rvi_wf_handle h,
-    uint32_t model_u32
-) {
-    size_t base = rvi_wf_kind_base(kind);
-    size_t cap = rvi_wf_kind_cap(kind);
-    uint16_t free_idx = RVI_WF_HASH_EMPTY;
-    for (size_t i = 0u; i < cap; ++i) {
-        uint16_t idx = (uint16_t)(base + i);
-        if (!st->slots[idx].active) {
-            free_idx = idx;
-            break;
-        }
-    }
-    if (free_idx == RVI_WF_HASH_EMPTY) {
-        return;
-    }
-
-    rvi_wf_slot *slot = &st->slots[free_idx];
-    memset(slot, 0, sizeof(*slot));
-    slot->a = h.a;
-    slot->b = h.b;
-    slot->model_u32 = model_u32;
-    slot->seen_gen = st->gen;
-    slot->kind = kind;
-    slot->active = 1u;
-
-    if (ops->get_vel) {
-        float vx = 0.0f, vy = 0.0f, vz = 0.0f;
-        if (ops->get_vel(h, &vx, &vy, &vz) &&
-            rvi_is_finite_coord(vx) && rvi_is_finite_coord(vy) && rvi_is_finite_coord(vz)) {
-            slot->vx = vx; slot->vy = vy; slot->vz = vz;
-            slot->flags |= RVI_WF_F_HAS_VEL;
-        }
-    }
-    if ((kind == RVI_WF_KIND_VEH || kind == RVI_WF_KIND_OBJ) && ops->get_rotvel) {
-        float wx = 0.0f, wy = 0.0f, wz = 0.0f;
-        if (ops->get_rotvel(h, &wx, &wy, &wz) &&
-            rvi_is_finite_coord(wx) && rvi_is_finite_coord(wy) && rvi_is_finite_coord(wz)) {
-            slot->wx = wx; slot->wy = wy; slot->wz = wz;
-            slot->flags |= RVI_WF_F_HAS_ANGVEL;
-        }
-    }
-
-    if (ops->set_freeze) ops->set_freeze(h, true);
-    if (ops->set_vel) ops->set_vel(h, 0.0f, 0.0f, 0.0f);
-
-    if (kind == RVI_WF_KIND_VEH) {
-        if (ops->set_angvel) ops->set_angvel(h, 0.0f, 0.0f, 0.0f);
-        if (ops->set_veh_handbrake && ops->set_veh_handbrake(h, true)) slot->flags |= RVI_WF_F_HB_ON;
-        if (ops->set_veh_gravity && ops->set_veh_gravity(h, false)) slot->flags |= RVI_WF_F_GRAV_OFF;
-        if (ops->stop_veh_horn) ops->stop_veh_horn(h);
-    } else if (kind == RVI_WF_KIND_PED) {
-        if (ops->set_ped_can_ragdoll && ops->set_ped_can_ragdoll(h, false)) slot->flags |= RVI_WF_F_NO_RAGDOLL;
-        if (ops->set_ped_block_events && ops->set_ped_block_events(h, true)) slot->flags |= RVI_WF_F_EV_BLOCK;
-        if (ops->set_ped_move_rate && ops->set_ped_move_rate(h, 0.0f)) slot->flags |= RVI_WF_F_MR_ZERO;
-    } else {
-        if (kind == RVI_WF_KIND_OBJ && ops->set_angvel) ops->set_angvel(h, 0.0f, 0.0f, 0.0f);
-        if (ops->set_entity_gravity && ops->set_entity_gravity(h, false)) slot->flags |= RVI_WF_F_GRAV_OFF;
-    }
-
-    if (st->req.freeze_dynamic && ops->set_entity_dynamic && ops->set_entity_dynamic(h, false)) {
-        slot->flags |= RVI_WF_F_DYN_OFF;
-    }
-
-    st->counts[kind]++;
-    rvi_wf_hash_insert(st, free_idx);
-}
-
-static void rvi_wf_apply_cmd(const rvi_wf_ops *ops, rvi_wf_state *st, const rvi_wf_req *req, uint64_t now_ms) {
-    if (!st || !req) return;
-    if (!req->active) {
-        st->seq = req->seq;
-        rvi_wf_release(ops, st, req->restore_vel, false, "", now_ms);
-        return;
-    }
-    if (!ops || !ops->has_pool_api || !ops->has_pool_api()) {
-        st->seq = req->seq;
-        st->active = false;
-        rvi_wf_emit_stats(ops, st, false, false, "no_world_api");
-        return;
-    }
-
-    bool was_active = st->active;
-    bool prev_obj = st->req.freeze_objects;
-    bool prev_pkp = st->req.freeze_pickups;
-    bool prev_weather = st->req.freeze_weather;
-    bool prev_density = st->req.freeze_density;
-
-    st->req = *req;
-    st->seq = req->seq;
-    st->last_hb_ms = now_ms;
-    st->active = true;
-
-    if (!was_active) {
-        st->need_scan = true;
-        st->need_globals = true;
-        st->last_stats_ms = 0u; /* force stats emit on enter */
-    } else {
-        if (prev_obj && !req->freeze_objects) {
-            rvi_wf_restore_kind(ops, st, RVI_WF_KIND_OBJ, req->restore_vel);
-        } else if (!prev_obj && req->freeze_objects) {
-            st->need_scan = true;
-        }
-        if (prev_pkp && !req->freeze_pickups) {
-            rvi_wf_restore_kind(ops, st, RVI_WF_KIND_PKP, req->restore_vel);
-        } else if (!prev_pkp && req->freeze_pickups) {
-            st->need_scan = true;
-        }
-        if (prev_weather && !req->freeze_weather) {
-            rvi_wf_restore_globals(ops, st, false, true);
-        } else if (!prev_weather && req->freeze_weather) {
-            st->need_globals = true;
-        }
-        if (prev_density && !req->freeze_density) {
-            rvi_wf_restore_globals(ops, st, true, false);
-        } else if (!prev_density && req->freeze_density) {
-            st->need_globals = true;
-        }
-    }
-}
-
-static void rvi_wf_scan_pool(
-    const rvi_wf_ops *ops,
-    rvi_wf_state *st,
-    uint8_t kind,
-    const rvi_wf_handle exempt[8],
-    int exempt_n,
-    bool has_px,
-    float px, float py, float pz
-) {
-    if (!ops->world_get_all) return;
-    int n = ops->world_get_all((int)kind, st->raw, RVI_WF_RAW_CAP);
-    if (n <= 0) return;
-    if (n > RVI_WF_RAW_CAP) n = RVI_WF_RAW_CAP;
-
-    bool use_radius = (st->req.radius > 0.0f && has_px && ops->get_coords != NULL);
-    float r2 = st->req.radius * st->req.radius;
-
-    for (int i = 0; i < n; ++i) {
-        rvi_wf_handle h = st->raw[i];
-        if (!rvi_wf_valid_h(h) || rvi_wf_is_exempt(exempt, exempt_n, h)) {
-            continue;
-        }
-        int existing = rvi_wf_hash_find(st, h);
-        if (existing >= 0) {
-            if (use_radius) {
-                float ex = 0.0f, ey = 0.0f, ez = 0.0f;
-                if (ops->get_coords(h, &ex, &ey, &ez) &&
-                    rvi_is_finite_coord(ex) && rvi_is_finite_coord(ey) && rvi_is_finite_coord(ez)) {
-                    float dx = ex - px, dy = ey - py, dz = ez - pz;
-                    if (dx * dx + dy * dy + dz * dz > r2) {
-                        rvi_wf_restore_slot(ops, st, (uint16_t)existing, st->req.restore_vel, false);
-                        continue;
-                    }
-                }
-            }
-            if (rvi_wf_slot_alive_same_model(ops, &st->slots[existing])) {
-                st->slots[existing].seen_gen = st->gen;
-            } else {
-                rvi_wf_restore_slot(ops, st, (uint16_t)existing, false, false);
-            }
-            continue;
-        }
-
-        if (!ops->entity_exists || !ops->entity_exists(h)) continue;
-        uint32_t model_u32 = 0u;
-        if (ops->get_model && !ops->get_model(h, &model_u32)) continue;
-        if (use_radius) {
-            float ex = 0.0f, ey = 0.0f, ez = 0.0f;
-            if (!ops->get_coords(h, &ex, &ey, &ez) ||
-                !rvi_is_finite_coord(ex) || !rvi_is_finite_coord(ey) || !rvi_is_finite_coord(ez)) {
-                continue;
-            }
-            float dx = ex - px, dy = ey - py, dz = ez - pz;
-            if (dx * dx + dy * dy + dz * dz > r2) {
-                continue;
-            }
-        }
-        rvi_wf_freeze_new_slot(ops, st, kind, h, model_u32);
-    }
-}
-
-static void rvi_wf_tick(const rvi_wf_ops *ops, rvi_wf_state *st, uint64_t now_ms) {
-    if (!ops || !st || !st->active) {
-        return;
-    }
-
-    if (!rvi_is_menu_lock_active(1, st->last_hb_ms, now_ms, RVI_WF_TIMEOUT_MS)) {
-        rvi_wf_release(ops, st, false, true, "watchdog_timeout", now_ms);
-        return;
-    }
-
-    rvi_wf_handle exempt[8];
-    rvi_wf_handle ped = { 0u, 0u };
-    int exempt_n = rvi_wf_collect_exempt(ops, st, now_ms, exempt, &ped);
-
-    /* Immediately unfreeze (with zero velocity) any tracked entity the player entered/exempted. */
-    for (int k = 0; k < exempt_n; ++k) {
-        int idx = rvi_wf_hash_find(st, exempt[k]);
-        if (idx >= 0) {
-            rvi_wf_restore_slot(ops, st, (uint16_t)idx, false, true);
-        }
-    }
-
-    /* One-shot toggle globals on enter or mode toggle-on. */
-    if (st->need_globals) {
-        st->need_globals = false;
-        if (st->req.freeze_density && !st->applied_density_tog && ops->set_density_toggles) {
-            ops->set_density_toggles(true);
-            st->applied_density_tog = true;
-        }
-        if (!st->applied_walla && ops->set_walla) {
-            ops->set_walla(true);
-            st->applied_walla = true;
-        }
-        if (st->req.freeze_weather) {
-            if (!st->applied_weather && ops->set_weather_frozen) {
-                ops->set_weather_frozen(true);
-                st->applied_weather = true;
-            }
-            if (!st->applied_clock && ops->apply_clock_pause) {
-                if (ops->save_clock &&
-                    ops->save_clock(&st->pin_hh, &st->pin_mm, &st->pin_ss,
-                                    &st->pin_dd, &st->pin_mo, &st->pin_yy, &st->saved_ms_per_min)) {
-                    st->clock_pinned = true;
-                }
-                ops->apply_clock_pause(true, 0x7FFFFFFF);
-                st->applied_clock = true;
-            }
-            if (!st->applied_ptfx && ops->set_ptfx_disabled) {
-                ops->set_ptfx_disabled(true);
-                st->applied_ptfx = true;
-            }
-        }
-    }
-
-    /* Per-frame global suppression (60 Hz). */
-    if (st->req.freeze_density && ops->apply_density_frame) {
-        ops->apply_density_frame();
-    }
-    if (ops->apply_ai_events_frame) {
-        ops->apply_ai_events_frame();
-    }
-    if (st->req.freeze_weather && st->clock_pinned && ops->pin_clock) {
-        ops->pin_clock(st->pin_hh, st->pin_mm, st->pin_ss, st->pin_dd, st->pin_mo, st->pin_yy);
-    }
-
-    /* Throttled 10 Hz full 4-pool discovery sweep (+ immediate on enter). */
-    if (st->need_scan || now_ms < st->last_scan_ms || (now_ms - st->last_scan_ms) >= RVI_WF_SCAN_INTERVAL_MS) {
-        uint64_t t0 = ops->now_us ? ops->now_us() : 0u;
-        st->need_scan = false;
-        st->last_scan_ms = now_ms;
-        st->gen++;
-        rvi_wf_hash_rebuild(st);
-
-        float px = 0.0f, py = 0.0f, pz = 0.0f;
-        bool has_px = (st->req.radius > 0.0f && rvi_wf_valid_h(ped) && ops->get_coords &&
-                       ops->get_coords(ped, &px, &py, &pz) &&
-                       rvi_is_finite_coord(px) && rvi_is_finite_coord(py) && rvi_is_finite_coord(pz));
-
-        rvi_wf_scan_pool(ops, st, RVI_WF_KIND_VEH, exempt, exempt_n, has_px, px, py, pz);
-        rvi_wf_scan_pool(ops, st, RVI_WF_KIND_PED, exempt, exempt_n, has_px, px, py, pz);
-        if (st->req.freeze_objects) {
-            rvi_wf_scan_pool(ops, st, RVI_WF_KIND_OBJ, exempt, exempt_n, has_px, px, py, pz);
-        }
-        if (st->req.freeze_pickups) {
-            rvi_wf_scan_pool(ops, st, RVI_WF_KIND_PKP, exempt, exempt_n, has_px, px, py, pz);
-        }
-        if (ops->now_us) {
-            uint64_t t1 = ops->now_us();
-            uint64_t dt = (t1 >= t0) ? (t1 - t0) : 0u;
-            st->last_scan_us = (dt > 0xFFFFFFFFULL) ? 0xFFFFFFFFu : (uint32_t)dt;
-        }
-    }
-
-    /* 60 Hz freeze re-assert with strict DOES_ENTITY_EXIST + model_u32 guard. */
-    for (uint16_t i = 0u; i < (uint16_t)RVI_WF_TOTAL_CAP; ++i) {
-        rvi_wf_slot *slot = &st->slots[i];
-        if (!slot->active) continue;
-        rvi_wf_handle h = { slot->a, slot->b };
-        if (rvi_wf_is_exempt(exempt, exempt_n, h)) {
-            rvi_wf_restore_slot(ops, st, i, false, true);
-            continue;
-        }
-        if (!rvi_wf_slot_alive_same_model(ops, slot)) {
-            rvi_wf_hash_erase(st, h);
-            if (slot->kind < 4u && st->counts[slot->kind] > 0u) st->counts[slot->kind]--;
-            slot->active = 0u;
-            slot->flags = 0u;
-            continue;
-        }
-        if (ops->set_freeze) {
-            ops->set_freeze(h, true);
-        }
-    }
-
-    if (st->last_stats_ms == 0u || now_ms < st->last_stats_ms || (now_ms - st->last_stats_ms) >= RVI_WF_STATS_INTERVAL_MS) {
-        st->last_stats_ms = now_ms;
-        rvi_wf_emit_stats(ops, st, true, false, "");
-    }
-}
-
 #ifndef REWINDVI_BRIDGE_NO_DLLMAIN
 
 /* ---- ViceHook C11 ABI (sdk/inc/main.h) ---- */
@@ -4540,7 +3868,7 @@ static volatile LONG g_sub_world_scan = 0;
 static volatile LONG g_sub_menu_sync = 0;
 static volatile LONG g_sub_menu_open = 0;
 static volatile LONG g_sub_telem = 0;
-static volatile LONG g_sub_wf = 0;
+static volatile LONG g_sub_ts_control = 0;
 
 static rvi_vm_state g_vm_state = {0};
 static char         g_vm_evt[256];
@@ -4556,10 +3884,54 @@ _Alignas(16) static rwvi_telem_v1 g_rwvi_telem = {
 static volatile LONG g_menu_lock_on = 0;
 static uint64_t      g_menu_lock_hb_ms = 0u;
 static int           g_menu_lock_vk = 0;
+static int           g_menu_lock_freeze_vk = 0;
+static int           g_menu_lock_panic_vk = 0;
+static bool          g_menu_lock_has_vk = false;
+static bool          g_menu_lock_has_freeze_vk = false;
+static bool          g_menu_lock_has_panic_vk = false;
 static bool          g_lock_natives_probed = false;
 static bool          g_has_disable_all = false;
 static bool          g_has_disable_ctrl = false;
 static bool          g_has_enable_ctrl = false;
+
+/* Time Stop input & cursor guard state (zero game-memory hooks, zero background threads). */
+static rvi_ts_control    g_ts_ctrl = {
+    .active = false,
+    .hide_cursor = false,
+    .capture_mouse = false,
+    .esc_passthrough = false,
+    .freeze_vk = RVI_DEFAULT_FREEZE_VK,
+    .panic_vk = RVI_DEFAULT_PANIC_VK,
+    .menu_vk = RVI_DEFAULT_MENU_VK
+};
+static uint64_t          g_ts_ctrl_hb_ms = 0u;
+static int               g_ts_known_freeze_vk = RVI_DEFAULT_FREEZE_VK;
+static int               g_ts_known_panic_vk = RVI_DEFAULT_PANIC_VK;
+static int               g_ts_known_menu_vk = RVI_DEFAULT_MENU_VK;
+static bool              g_ts_known_has_freeze_vk = false;
+static bool              g_ts_known_has_panic_vk = false;
+static bool              g_ts_known_has_menu_vk = false;
+static bool              g_ts_need_reset_edges = false;
+static bool              g_ts_need_release = false;
+
+static rvi_ts_edge_state g_ts_edges = {0};
+static uint32_t          g_ts_input_seq = 0u;
+static uint64_t          g_ts_last_emit_ms = 0u;
+static uint32_t          g_ts_prev_move_mask = 0u;
+static bool              g_ts_prev_focus = false;
+static bool              g_ts_mouse_seeded = false;
+static bool              g_ts_clip_active = false;
+static int32_t           g_ts_dx_accum = 0;
+static int32_t           g_ts_dy_accum = 0;
+static char              g_ts_input_evt[256];
+
+/* Cross-thread atomics read by rvi_ts_wndproc (MUST NEVER lock g_io_cs in WndProc!). */
+static PVOID volatile    g_ts_orig_wndproc = NULL;
+static PVOID volatile    g_ts_hwnd = NULL;
+static volatile LONG     g_ts_cursor_hide = 0;
+static volatile LONG     g_ts_capture_mouse = 0;
+static volatile LONG     g_ts_wheel_accum = 0;
+static volatile LONG     g_ts_focus_lost = 0;
 
 /* Read-only world scan request/scratch buffers (zero malloc). */
 static volatile LONG      g_world_scan_pending = 0;
@@ -4569,67 +3941,6 @@ static rvi_world_cand     g_world_top_veh[RVI_WORLD_TOP_CAP];
 static rvi_world_cand     g_world_top_ped[RVI_WORLD_TOP_CAP];
 static rvi_world_cand     g_world_top_obj[RVI_WORLD_TOP_CAP];
 static char               g_world_evt[RVI_MAX_EVENT_BYTES + 1u];
-
-/* Option 1: 4-Pool World Freeze Engine state (zero malloc, static BSS). */
-static volatile LONG g_wf_cmd_pending = 0;
-static rvi_wf_req    g_wf_pending_req = {0};
-static uint64_t      g_wf_live_hb_ms = 0u;
-static rvi_wf_state  g_wf_state = {0};
-static bool          g_wf_natives_probed = false;
-static bool          g_wf_has_nat_call = false;
-static bool          g_wf_nat_player_ped = false;
-static bool          g_wf_nat_exists = false;
-static bool          g_wf_nat_model = false;
-static bool          g_wf_nat_coords = false;
-static bool          g_wf_nat_veh_using = false;
-static bool          g_wf_nat_veh_entering = false;
-static bool          g_wf_nat_veh_alt = false;
-static bool          g_wf_nat_in_any_veh = false;
-static bool          g_wf_nat_exiting_trans = false;
-static bool          g_wf_nat_entering_trans = false;
-static bool          g_wf_nat_jumping_out = false;
-static bool          g_wf_nat_freeze = false;
-static bool          g_wf_nat_get_vel = false;
-static bool          g_wf_nat_get_rotvel = false;
-static bool          g_wf_nat_set_vel = false;
-static bool          g_wf_nat_set_angvel = false;
-static bool          g_wf_nat_ent_grav = false;
-static bool          g_wf_nat_ent_dyn = false;
-static bool          g_wf_nat_veh_hb = false;
-static bool          g_wf_nat_veh_grav = false;
-static bool          g_wf_nat_stop_horn = false;
-static bool          g_wf_nat_can_ragdoll = false;
-static bool          g_wf_nat_block_events = false;
-static bool          g_wf_nat_move_rate = false;
-static bool          g_wf_nat_clear_move_rate = false;
-static bool          g_wf_nat_dens_veh = false;
-static bool          g_wf_nat_dens_rveh = false;
-static bool          g_wf_nat_dens_park = false;
-static bool          g_wf_nat_dens_ped = false;
-static bool          g_wf_nat_dens_scn = false;
-static bool          g_wf_nat_no_trains = false;
-static bool          g_wf_nat_rnd_boats = false;
-static bool          g_wf_nat_rnd_cops = false;
-static bool          g_wf_nat_block_amb = false;
-static bool          g_wf_nat_sup_shock = false;
-static bool          g_wf_nat_sup_agit = false;
-static bool          g_wf_nat_weather_frz = false;
-static bool          g_wf_nat_pause_clk = false;
-static bool          g_wf_nat_get_mspm = false;
-static bool          g_wf_nat_set_mspm = false;
-static bool          g_wf_nat_rst_mspm = false;
-static bool          g_wf_nat_clk_hh = false;
-static bool          g_wf_nat_clk_mm = false;
-static bool          g_wf_nat_clk_ss = false;
-static bool          g_wf_nat_clk_dd = false;
-static bool          g_wf_nat_clk_mo = false;
-static bool          g_wf_nat_clk_yy = false;
-static bool          g_wf_nat_set_clk_t = false;
-static bool          g_wf_nat_set_clk_d = false;
-static bool          g_wf_nat_water_ptfx = false;
-static bool          g_wf_nat_down_ptfx = false;
-static bool          g_wf_nat_set_walla = false;
-static bool          g_wf_nat_rst_walla = false;
 
 /* Recursive lock guards static buffers across threads and synchronous eventEmit re-entrancy. */
 static INIT_ONCE        g_cs_once = INIT_ONCE_STATIC_INIT;
@@ -4662,8 +3973,8 @@ static void rvi_unlock_io(void) {
 static uint32_t rvi_bridge_static_rss_kb(void) {
     size_t bytes = sizeof(g_ini_buf) + sizeof(g_evt_buf) + sizeof(g_world_evt) +
                    sizeof(g_world_raw) + sizeof(g_world_top_veh) + sizeof(g_world_top_ped) +
-                   sizeof(g_world_top_obj) + sizeof(g_wf_state) + sizeof(g_rwvi_telem) +
-                   sizeof(g_vm_state) + sizeof(g_vm_evt);
+                   sizeof(g_world_top_obj) + sizeof(g_rwvi_telem) +
+                   sizeof(g_vm_state) + sizeof(g_vm_evt) + sizeof(g_ts_input_evt);
     return (uint32_t)((bytes + 1023u) / 1024u);
 }
 
@@ -4682,532 +3993,6 @@ static uint32_t rvi_current_bridge_flags(void) {
 __declspec(dllexport) const void *rwvi_get_telem_ptr(void) {
     return &g_rwvi_telem;
 }
-
-static uint64_t rvi_f32_cell(float f) {
-    uint32_t bits = 0u;
-    memcpy(&bits, &f, 4u);
-    return (uint64_t)bits;
-}
-
-static bool rvi_nat_has(uint64_t hash) {
-    if (!g_wf_has_nat_call) return false;
-    return g_vh.nativeExists ? (g_vh.nativeExists(hash) != FALSE) : true;
-}
-
-static void rvi_probe_wf_natives_once(void) {
-    if (g_wf_natives_probed) return;
-    g_wf_natives_probed = true;
-    g_wf_has_nat_call = (g_vh.nativeInit != NULL && g_vh.nativePush64 != NULL && g_vh.nativeCall != NULL);
-    g_wf_nat_player_ped      = rvi_nat_has(RVI_NAT_PLAYER_PED_ID);
-    g_wf_nat_exists          = rvi_nat_has(RVI_NAT_DOES_ENTITY_EXIST);
-    g_wf_nat_model           = rvi_nat_has(RVI_NAT_GET_ENTITY_MODEL);
-    g_wf_nat_coords          = rvi_nat_has(RVI_NAT_GET_ENTITY_COORDS);
-    g_wf_nat_veh_using       = rvi_nat_has(RVI_NAT_GET_VEH_PED_IS_USING);
-    g_wf_nat_veh_entering    = rvi_nat_has(RVI_NAT_GET_VEH_PED_ENTERING);
-    g_wf_nat_veh_alt         = rvi_nat_has(RVI_NAT_GET_VEH_PED_ALT);
-    g_wf_nat_in_any_veh      = rvi_nat_has(RVI_NAT_IS_PED_IN_ANY_VEH);
-    g_wf_nat_exiting_trans   = rvi_nat_has(RVI_NAT_IS_PED_EXITING_TRANS);
-    g_wf_nat_entering_trans  = rvi_nat_has(RVI_NAT_IS_PED_ENTERING_TRANS);
-    g_wf_nat_jumping_out     = rvi_nat_has(RVI_NAT_IS_PED_JUMPING_OUT_VEH);
-    g_wf_nat_freeze          = rvi_nat_has(RVI_NAT_FREEZE_ENTITY_POS);
-    g_wf_nat_get_vel         = rvi_nat_has(RVI_NAT_GET_ENTITY_SPEED_VEC);
-    g_wf_nat_get_rotvel      = rvi_nat_has(RVI_NAT_GET_ENTITY_ROTVEL);
-    g_wf_nat_set_vel         = rvi_nat_has(RVI_NAT_SET_ENTITY_VELOCITY);
-    g_wf_nat_set_angvel      = rvi_nat_has(RVI_NAT_SET_ENTITY_ANGVEL);
-    g_wf_nat_ent_grav        = rvi_nat_has(RVI_NAT_SET_ENTITY_HAS_GRAVITY);
-    g_wf_nat_ent_dyn         = rvi_nat_has(RVI_NAT_SET_ENTITY_DYNAMIC);
-    g_wf_nat_veh_hb          = rvi_nat_has(RVI_NAT_SET_VEH_HANDBRAKE);
-    g_wf_nat_veh_grav        = rvi_nat_has(RVI_NAT_SET_VEH_GRAVITY);
-    g_wf_nat_stop_horn       = rvi_nat_has(RVI_NAT_STOP_VEH_HORN);
-    g_wf_nat_can_ragdoll     = rvi_nat_has(RVI_NAT_SET_PED_CAN_RAGDOLL);
-    g_wf_nat_block_events    = rvi_nat_has(RVI_NAT_SET_PED_BLOCK_EVENTS);
-    g_wf_nat_move_rate       = rvi_nat_has(RVI_NAT_SET_PED_MOVE_RATE);
-    g_wf_nat_clear_move_rate = rvi_nat_has(RVI_NAT_CLEAR_PED_MOVE_RATE);
-    g_wf_nat_dens_veh        = rvi_nat_has(RVI_NAT_SET_VEH_DENS_FRAME);
-    g_wf_nat_dens_rveh       = rvi_nat_has(RVI_NAT_SET_RND_VEH_DENS_FRAME);
-    g_wf_nat_dens_park       = rvi_nat_has(RVI_NAT_SET_PRK_VEH_DENS_FRAME);
-    g_wf_nat_dens_ped        = rvi_nat_has(RVI_NAT_SET_PED_DENS_FRAME);
-    g_wf_nat_dens_scn        = rvi_nat_has(RVI_NAT_SET_SCN_PED_DENS_FRAME);
-    g_wf_nat_no_trains       = rvi_nat_has(RVI_NAT_DISABLE_TRAINS_FRAME);
-    g_wf_nat_rnd_boats       = rvi_nat_has(RVI_NAT_SET_RANDOM_BOATS);
-    g_wf_nat_rnd_cops        = rvi_nat_has(RVI_NAT_SET_RANDOM_COPS);
-    g_wf_nat_block_amb       = rvi_nat_has(RVI_NAT_BLOCK_AMB_PEDS_FRAME);
-    g_wf_nat_sup_shock       = rvi_nat_has(RVI_NAT_SUPPRESS_SHOCKING);
-    g_wf_nat_sup_agit        = rvi_nat_has(RVI_NAT_SUPPRESS_AGITATION);
-    g_wf_nat_weather_frz     = rvi_nat_has(RVI_NAT_SET_WEATHER_FROZEN);
-    g_wf_nat_pause_clk       = rvi_nat_has(RVI_NAT_PAUSE_CLOCK);
-    g_wf_nat_get_mspm        = rvi_nat_has(RVI_NAT_GET_MS_PER_GAME_MIN);
-    g_wf_nat_set_mspm        = rvi_nat_has(RVI_NAT_SET_MS_PER_GAME_MIN);
-    g_wf_nat_rst_mspm        = rvi_nat_has(RVI_NAT_RESET_MS_PER_GAME_MIN);
-    g_wf_nat_clk_hh          = rvi_nat_has(RVI_NAT_GET_CLOCK_HOURS);
-    g_wf_nat_clk_mm          = rvi_nat_has(RVI_NAT_GET_CLOCK_MINUTES);
-    g_wf_nat_clk_ss          = rvi_nat_has(RVI_NAT_GET_CLOCK_SECONDS);
-    g_wf_nat_clk_dd          = rvi_nat_has(RVI_NAT_GET_CLOCK_DAY);
-    g_wf_nat_clk_mo          = rvi_nat_has(RVI_NAT_GET_CLOCK_MONTH);
-    g_wf_nat_clk_yy          = rvi_nat_has(RVI_NAT_GET_CLOCK_YEAR);
-    g_wf_nat_set_clk_t       = rvi_nat_has(RVI_NAT_SET_CLOCK_TIME);
-    g_wf_nat_set_clk_d       = rvi_nat_has(RVI_NAT_SET_CLOCK_DATE);
-    g_wf_nat_water_ptfx      = rvi_nat_has(RVI_NAT_DISABLE_WATER_PTFX);
-    g_wf_nat_down_ptfx       = rvi_nat_has(RVI_NAT_DISABLE_DOWNWASH_PTFX);
-    g_wf_nat_set_walla       = rvi_nat_has(RVI_NAT_SET_PED_WALLA_DENSITY);
-    g_wf_nat_rst_walla       = rvi_nat_has(RVI_NAT_RESET_PED_WALLA_DENS);
-}
-
-static bool rvi_wf_vh_has_pool_api(void) {
-    return (g_vh.worldGetAll != NULL && g_vh.nativeInit != NULL &&
-            g_vh.nativePush64 != NULL && g_vh.nativeCall != NULL);
-}
-
-static int rvi_wf_vh_world_get_all(int kind, rvi_wf_handle *out, int cap) {
-    if (!g_vh.worldGetAll || !out || cap <= 0) return 0;
-    return g_vh.worldGetAll(kind, (VhEntity *)out, cap);
-}
-
-static uint64_t rvi_wf_vh_now_us(void) {
-    LARGE_INTEGER freq, cnt;
-    if (!QueryPerformanceFrequency(&freq) || freq.QuadPart <= 0 || !QueryPerformanceCounter(&cnt)) {
-        return 0u;
-    }
-    return (uint64_t)((cnt.QuadPart * 1000000LL) / freq.QuadPart);
-}
-
-static void rvi_wf_vh_emit_stats(const char *json) {
-    if (g_vh.eventEmit && json) {
-        (void)g_vh.eventEmit("rewindvi:world_freeze_stats", json);
-    }
-}
-
-static void rvi_wf_vh_log_line(const char *msg) {
-    if (g_vh.logLine && msg) g_vh.logLine(msg);
-}
-
-static rvi_wf_handle rvi_wf_vh_get_player_ped(void) {
-    rvi_wf_handle z = { 0u, 0u };
-    if (!g_wf_nat_player_ped) return z;
-    g_vh.nativeInit(RVI_NAT_PLAYER_PED_ID);
-    uint64_t *res = g_vh.nativeCall();
-    if (!res) return z;
-    rvi_wf_handle out = { res[0], res[1] };
-    return out;
-}
-
-static bool rvi_wf_vh_entity_exists(rvi_wf_handle h) {
-    if (!g_wf_nat_exists || !rvi_wf_valid_h(h)) return false;
-    g_vh.nativeInit(RVI_NAT_DOES_ENTITY_EXIST);
-    g_vh.nativePush64(h.a);
-    g_vh.nativePush64(h.b);
-    uint64_t *res = g_vh.nativeCall();
-    return res && ((int32_t)res[0] != 0);
-}
-
-static bool rvi_wf_vh_get_model(rvi_wf_handle h, uint32_t *out_model) {
-    if (!g_wf_nat_model || !out_model) return false;
-    g_vh.nativeInit(RVI_NAT_GET_ENTITY_MODEL);
-    g_vh.nativePush64(h.a);
-    g_vh.nativePush64(h.b);
-    uint64_t *res = g_vh.nativeCall();
-    if (!res) return false;
-    *out_model = (uint32_t)res[0];
-    return true;
-}
-
-static bool rvi_wf_vh_get_coords(rvi_wf_handle h, float *ox, float *oy, float *oz) {
-    if (!g_wf_nat_coords) return false;
-    g_vh.nativeInit(RVI_NAT_GET_ENTITY_COORDS);
-    g_vh.nativePush64(h.a);
-    g_vh.nativePush64(h.b);
-    g_vh.nativePush64(1u);
-    uint64_t *res = g_vh.nativeCall();
-    if (!res) return false;
-    float f[4];
-    memcpy(f, res, 16u);
-    *ox = f[0]; *oy = f[1]; *oz = f[2];
-    return true;
-}
-
-static rvi_wf_handle rvi_wf_vh_get_veh_using(rvi_wf_handle ped, bool include_last) {
-    rvi_wf_handle z = { 0u, 0u };
-    if (!g_wf_nat_veh_using) return z;
-    g_vh.nativeInit(RVI_NAT_GET_VEH_PED_IS_USING);
-    g_vh.nativePush64(ped.a);
-    g_vh.nativePush64(ped.b);
-    g_vh.nativePush64(include_last ? 1u : 0u);
-    uint64_t *res = g_vh.nativeCall();
-    if (!res) return z;
-    return (rvi_wf_handle){ res[0], res[1] };
-}
-
-static rvi_wf_handle rvi_wf_vh_get_veh_entering(rvi_wf_handle ped) {
-    rvi_wf_handle z = { 0u, 0u };
-    if (!g_wf_nat_veh_entering) return z;
-    g_vh.nativeInit(RVI_NAT_GET_VEH_PED_ENTERING);
-    g_vh.nativePush64(ped.a);
-    g_vh.nativePush64(ped.b);
-    g_vh.nativePush64(0u);
-    uint64_t *res = g_vh.nativeCall();
-    if (!res) return z;
-    return (rvi_wf_handle){ res[0], res[1] };
-}
-
-static rvi_wf_handle rvi_wf_vh_get_veh_alt(rvi_wf_handle ped) {
-    rvi_wf_handle z = { 0u, 0u };
-    if (!g_wf_nat_veh_alt) return z;
-    g_vh.nativeInit(RVI_NAT_GET_VEH_PED_ALT);
-    g_vh.nativePush64(ped.a);
-    g_vh.nativePush64(ped.b);
-    uint64_t *res = g_vh.nativeCall();
-    if (!res) return z;
-    return (rvi_wf_handle){ res[0], res[1] };
-}
-
-static bool rvi_wf_vh_is_in_any_veh(rvi_wf_handle ped) {
-    if (!g_wf_nat_in_any_veh) return false;
-    g_vh.nativeInit(RVI_NAT_IS_PED_IN_ANY_VEH);
-    g_vh.nativePush64(ped.a);
-    g_vh.nativePush64(ped.b);
-    g_vh.nativePush64(0u);
-    g_vh.nativePush64(0u);
-    g_vh.nativePush64(0u);
-    uint64_t *res = g_vh.nativeCall();
-    return res && ((int32_t)res[0] != 0);
-}
-
-static bool rvi_wf_vh_is_exiting_trans(rvi_wf_handle ped, rvi_wf_handle veh) {
-    if (!g_wf_nat_exiting_trans) return false;
-    g_vh.nativeInit(RVI_NAT_IS_PED_EXITING_TRANS);
-    g_vh.nativePush64(ped.a);
-    g_vh.nativePush64(ped.b);
-    g_vh.nativePush64(veh.a);
-    g_vh.nativePush64(veh.b);
-    uint64_t *res = g_vh.nativeCall();
-    return res && ((int32_t)res[0] != 0);
-}
-
-static bool rvi_wf_vh_is_entering_trans(rvi_wf_handle ped, rvi_wf_handle veh) {
-    if (!g_wf_nat_entering_trans) return false;
-    g_vh.nativeInit(RVI_NAT_IS_PED_ENTERING_TRANS);
-    g_vh.nativePush64(ped.a);
-    g_vh.nativePush64(ped.b);
-    g_vh.nativePush64(veh.a);
-    g_vh.nativePush64(veh.b);
-    g_vh.nativePush64(0u);
-    uint64_t *res = g_vh.nativeCall();
-    return res && ((int32_t)res[0] != 0);
-}
-
-static bool rvi_wf_vh_is_jumping_out(rvi_wf_handle ped) {
-    if (!g_wf_nat_jumping_out) return false;
-    g_vh.nativeInit(RVI_NAT_IS_PED_JUMPING_OUT_VEH);
-    g_vh.nativePush64(ped.a);
-    g_vh.nativePush64(ped.b);
-    uint64_t *res = g_vh.nativeCall();
-    return res && ((int32_t)res[0] != 0);
-}
-
-static bool rvi_wf_vh_get_vel(rvi_wf_handle h, float *ox, float *oy, float *oz) {
-    if (!g_wf_nat_get_vel) return false;
-    g_vh.nativeInit(RVI_NAT_GET_ENTITY_SPEED_VEC);
-    g_vh.nativePush64(h.a);
-    g_vh.nativePush64(h.b);
-    g_vh.nativePush64(0u);
-    uint64_t *res = g_vh.nativeCall();
-    if (!res) return false;
-    float f[4];
-    memcpy(f, res, 16u);
-    *ox = f[0]; *oy = f[1]; *oz = f[2];
-    return true;
-}
-
-static bool rvi_wf_vh_get_rotvel(rvi_wf_handle h, float *ox, float *oy, float *oz) {
-    if (!g_wf_nat_get_rotvel) return false;
-    g_vh.nativeInit(RVI_NAT_GET_ENTITY_ROTVEL);
-    g_vh.nativePush64(h.a);
-    g_vh.nativePush64(h.b);
-    uint64_t *res = g_vh.nativeCall();
-    if (!res) return false;
-    float f[4];
-    memcpy(f, res, 16u);
-    *ox = f[0]; *oy = f[1]; *oz = f[2];
-    return true;
-}
-
-static void rvi_wf_vh_set_freeze(rvi_wf_handle h, bool freeze) {
-    if (!g_wf_nat_freeze) return;
-    g_vh.nativeInit(RVI_NAT_FREEZE_ENTITY_POS);
-    g_vh.nativePush64(h.a);
-    g_vh.nativePush64(h.b);
-    g_vh.nativePush64(freeze ? 1u : 0u);
-    (void)g_vh.nativeCall();
-}
-
-static void rvi_wf_vh_push_v3(float x, float y, float z) {
-    float four[4] = { x, y, z, 0.0f };
-    uint64_t two[2];
-    memcpy(two, four, 16u);
-    g_vh.nativePush64(two[0]);
-    g_vh.nativePush64(two[1]);
-}
-
-static void rvi_wf_vh_set_vel(rvi_wf_handle h, float vx, float vy, float vz) {
-    if (!g_wf_nat_set_vel) return;
-    g_vh.nativeInit(RVI_NAT_SET_ENTITY_VELOCITY);
-    g_vh.nativePush64(h.a);
-    g_vh.nativePush64(h.b);
-    rvi_wf_vh_push_v3(vx, vy, vz);
-    (void)g_vh.nativeCall();
-}
-
-static void rvi_wf_vh_set_angvel(rvi_wf_handle h, float wx, float wy, float wz) {
-    if (!g_wf_nat_set_angvel) return;
-    g_vh.nativeInit(RVI_NAT_SET_ENTITY_ANGVEL);
-    g_vh.nativePush64(h.a);
-    g_vh.nativePush64(h.b);
-    rvi_wf_vh_push_v3(wx, wy, wz);
-    (void)g_vh.nativeCall();
-}
-
-static bool rvi_wf_vh_set_hb_bool(bool avail, uint64_t nat, rvi_wf_handle h, bool on) {
-    if (!avail) return false;
-    g_vh.nativeInit(nat);
-    g_vh.nativePush64(h.a);
-    g_vh.nativePush64(h.b);
-    g_vh.nativePush64(on ? 1u : 0u);
-    (void)g_vh.nativeCall();
-    return true;
-}
-
-static bool rvi_wf_vh_set_ent_grav(rvi_wf_handle h, bool on) {
-    return rvi_wf_vh_set_hb_bool(g_wf_nat_ent_grav, RVI_NAT_SET_ENTITY_HAS_GRAVITY, h, on);
-}
-
-static bool rvi_wf_vh_set_ent_dyn(rvi_wf_handle h, bool on) {
-    return rvi_wf_vh_set_hb_bool(g_wf_nat_ent_dyn, RVI_NAT_SET_ENTITY_DYNAMIC, h, on);
-}
-
-static bool rvi_wf_vh_set_veh_hb(rvi_wf_handle h, bool on) {
-    return rvi_wf_vh_set_hb_bool(g_wf_nat_veh_hb, RVI_NAT_SET_VEH_HANDBRAKE, h, on);
-}
-
-static bool rvi_wf_vh_set_veh_grav(rvi_wf_handle h, bool on) {
-    return rvi_wf_vh_set_hb_bool(g_wf_nat_veh_grav, RVI_NAT_SET_VEH_GRAVITY, h, on);
-}
-
-static void rvi_wf_vh_stop_horn(rvi_wf_handle h) {
-    if (!g_wf_nat_stop_horn) return;
-    g_vh.nativeInit(RVI_NAT_STOP_VEH_HORN);
-    g_vh.nativePush64(h.a);
-    g_vh.nativePush64(h.b);
-    (void)g_vh.nativeCall();
-}
-
-static bool rvi_wf_vh_set_ped_ragdoll(rvi_wf_handle h, bool on) {
-    return rvi_wf_vh_set_hb_bool(g_wf_nat_can_ragdoll, RVI_NAT_SET_PED_CAN_RAGDOLL, h, on);
-}
-
-static bool rvi_wf_vh_set_ped_block_ev(rvi_wf_handle h, bool on) {
-    return rvi_wf_vh_set_hb_bool(g_wf_nat_block_events, RVI_NAT_SET_PED_BLOCK_EVENTS, h, on);
-}
-
-static bool rvi_wf_vh_set_ped_move_rate(rvi_wf_handle h, float rate) {
-    if (!g_wf_nat_move_rate) return false;
-    g_vh.nativeInit(RVI_NAT_SET_PED_MOVE_RATE);
-    g_vh.nativePush64(h.a);
-    g_vh.nativePush64(h.b);
-    g_vh.nativePush64(rvi_f32_cell(rate));
-    (void)g_vh.nativeCall();
-    return true;
-}
-
-static bool rvi_wf_vh_clear_ped_move_rate(rvi_wf_handle h) {
-    if (!g_wf_nat_clear_move_rate) return false;
-    g_vh.nativeInit(RVI_NAT_CLEAR_PED_MOVE_RATE);
-    g_vh.nativePush64(h.a);
-    g_vh.nativePush64(h.b);
-    (void)g_vh.nativeCall();
-    return true;
-}
-
-static void rvi_wf_vh_call_f32(bool avail, uint64_t nat, float v) {
-    if (!avail) return;
-    g_vh.nativeInit(nat);
-    g_vh.nativePush64(rvi_f32_cell(v));
-    (void)g_vh.nativeCall();
-}
-
-static void rvi_wf_vh_call_bool(bool avail, uint64_t nat, bool v) {
-    if (!avail) return;
-    g_vh.nativeInit(nat);
-    g_vh.nativePush64(v ? 1u : 0u);
-    (void)g_vh.nativeCall();
-}
-
-static void rvi_wf_vh_call_void(bool avail, uint64_t nat) {
-    if (!avail) return;
-    g_vh.nativeInit(nat);
-    (void)g_vh.nativeCall();
-}
-
-static void rvi_wf_vh_apply_density_frame(void) {
-    rvi_wf_vh_call_f32(g_wf_nat_dens_veh, RVI_NAT_SET_VEH_DENS_FRAME, 0.0f);
-    rvi_wf_vh_call_f32(g_wf_nat_dens_rveh, RVI_NAT_SET_RND_VEH_DENS_FRAME, 0.0f);
-    rvi_wf_vh_call_f32(g_wf_nat_dens_park, RVI_NAT_SET_PRK_VEH_DENS_FRAME, 0.0f);
-    rvi_wf_vh_call_f32(g_wf_nat_dens_ped, RVI_NAT_SET_PED_DENS_FRAME, 0.0f);
-    rvi_wf_vh_call_f32(g_wf_nat_dens_scn, RVI_NAT_SET_SCN_PED_DENS_FRAME, 0.0f);
-    rvi_wf_vh_call_bool(g_wf_nat_no_trains, RVI_NAT_DISABLE_TRAINS_FRAME, true);
-}
-
-static void rvi_wf_vh_set_density_toggles(bool frozen) {
-    rvi_wf_vh_call_bool(g_wf_nat_rnd_boats, RVI_NAT_SET_RANDOM_BOATS, !frozen);
-    rvi_wf_vh_call_bool(g_wf_nat_rnd_cops, RVI_NAT_SET_RANDOM_COPS, !frozen);
-}
-
-static void rvi_wf_vh_apply_ai_events_frame(void) {
-    rvi_wf_vh_call_bool(g_wf_nat_block_amb, RVI_NAT_BLOCK_AMB_PEDS_FRAME, true);
-    rvi_wf_vh_call_void(g_wf_nat_sup_shock, RVI_NAT_SUPPRESS_SHOCKING);
-    rvi_wf_vh_call_void(g_wf_nat_sup_agit, RVI_NAT_SUPPRESS_AGITATION);
-}
-
-static void rvi_wf_vh_set_walla(bool frozen) {
-    if (frozen) {
-        if (!g_wf_nat_set_walla) return;
-        g_vh.nativeInit(RVI_NAT_SET_PED_WALLA_DENSITY);
-        g_vh.nativePush64(rvi_f32_cell(0.0f));
-        g_vh.nativePush64(rvi_f32_cell(0.0f));
-        (void)g_vh.nativeCall();
-    } else if (g_wf_nat_rst_walla) {
-        rvi_wf_vh_call_void(true, RVI_NAT_RESET_PED_WALLA_DENS);
-    } else if (g_wf_nat_set_walla) {
-        g_vh.nativeInit(RVI_NAT_SET_PED_WALLA_DENSITY);
-        g_vh.nativePush64(rvi_f32_cell(1.0f));
-        g_vh.nativePush64(rvi_f32_cell(1.0f));
-        (void)g_vh.nativeCall();
-    }
-}
-
-static void rvi_wf_vh_set_weather_frozen(bool frozen) {
-    rvi_wf_vh_call_bool(g_wf_nat_weather_frz, RVI_NAT_SET_WEATHER_FROZEN, frozen);
-}
-
-static void rvi_wf_vh_set_ptfx_disabled(bool frozen) {
-    rvi_wf_vh_call_bool(g_wf_nat_water_ptfx, RVI_NAT_DISABLE_WATER_PTFX, frozen);
-    rvi_wf_vh_call_bool(g_wf_nat_down_ptfx, RVI_NAT_DISABLE_DOWNWASH_PTFX, frozen);
-}
-
-static int rvi_wf_vh_get_i32(uint64_t nat, bool *ok) {
-    g_vh.nativeInit(nat);
-    uint64_t *res = g_vh.nativeCall();
-    if (!res) { *ok = false; return 0; }
-    *ok = true;
-    return (int)(int32_t)res[0];
-}
-
-static bool rvi_wf_vh_save_clock(int *hh, int *mm, int *ss, int *dd, int *mo, int *yy, int *ms_per_min) {
-    if (!g_wf_nat_clk_hh || !g_wf_nat_clk_mm || !g_wf_nat_clk_ss) return false;
-    bool ok1 = false, ok2 = false, ok3 = false;
-    *hh = rvi_wf_vh_get_i32(RVI_NAT_GET_CLOCK_HOURS, &ok1);
-    *mm = rvi_wf_vh_get_i32(RVI_NAT_GET_CLOCK_MINUTES, &ok2);
-    *ss = rvi_wf_vh_get_i32(RVI_NAT_GET_CLOCK_SECONDS, &ok3);
-    if (!ok1 || !ok2 || !ok3) return false;
-    *dd = 1; *mo = 0; *yy = 2026; *ms_per_min = 0;
-    if (g_wf_nat_clk_dd && g_wf_nat_clk_mo && g_wf_nat_clk_yy) {
-        bool d1 = false, d2 = false, d3 = false;
-        int d = rvi_wf_vh_get_i32(RVI_NAT_GET_CLOCK_DAY, &d1);
-        int m = rvi_wf_vh_get_i32(RVI_NAT_GET_CLOCK_MONTH, &d2);
-        int y = rvi_wf_vh_get_i32(RVI_NAT_GET_CLOCK_YEAR, &d3);
-        if (d1 && d2 && d3) { *dd = d; *mo = m; *yy = y; }
-    }
-    if (g_wf_nat_get_mspm) {
-        bool mok = false;
-        int ms = rvi_wf_vh_get_i32(RVI_NAT_GET_MS_PER_GAME_MIN, &mok);
-        if (mok && ms > 0) *ms_per_min = ms;
-    }
-    return true;
-}
-
-static void rvi_wf_vh_apply_clock_pause(bool pause, int ms_per_min) {
-    if (g_wf_nat_pause_clk) {
-        g_vh.nativeInit(RVI_NAT_PAUSE_CLOCK);
-        g_vh.nativePush64(pause ? 1u : 0u);
-        g_vh.nativePush64(0u);
-        (void)g_vh.nativeCall();
-    }
-    if (pause && g_wf_nat_set_mspm && ms_per_min > 0) {
-        g_vh.nativeInit(RVI_NAT_SET_MS_PER_GAME_MIN);
-        g_vh.nativePush64((uint64_t)(uint32_t)ms_per_min);
-        (void)g_vh.nativeCall();
-    }
-}
-
-static void rvi_wf_vh_pin_clock(int hh, int mm, int ss, int dd, int mo, int yy) {
-    if (g_wf_nat_set_clk_t) {
-        g_vh.nativeInit(RVI_NAT_SET_CLOCK_TIME);
-        g_vh.nativePush64((uint64_t)(uint32_t)hh);
-        g_vh.nativePush64((uint64_t)(uint32_t)mm);
-        g_vh.nativePush64((uint64_t)(uint32_t)ss);
-        g_vh.nativePush64(0u);
-        (void)g_vh.nativeCall();
-    }
-    if (g_wf_nat_set_clk_d) {
-        g_vh.nativeInit(RVI_NAT_SET_CLOCK_DATE);
-        g_vh.nativePush64((uint64_t)(uint32_t)dd);
-        g_vh.nativePush64((uint64_t)(uint32_t)mo);
-        g_vh.nativePush64((uint64_t)(uint32_t)yy);
-        (void)g_vh.nativeCall();
-    }
-}
-
-static void rvi_wf_vh_restore_ms_per_min(int saved_ms_per_min) {
-    if (saved_ms_per_min > 0 && g_wf_nat_set_mspm) {
-        g_vh.nativeInit(RVI_NAT_SET_MS_PER_GAME_MIN);
-        g_vh.nativePush64((uint64_t)(uint32_t)saved_ms_per_min);
-        (void)g_vh.nativeCall();
-    } else if (g_wf_nat_rst_mspm) {
-        rvi_wf_vh_call_void(true, RVI_NAT_RESET_MS_PER_GAME_MIN);
-    }
-}
-
-static const rvi_wf_ops RVI_WF_VH_OPS = {
-    rvi_wf_vh_has_pool_api,
-    rvi_wf_vh_world_get_all,
-    rvi_wf_vh_now_us,
-    rvi_wf_vh_emit_stats,
-    rvi_wf_vh_log_line,
-    rvi_wf_vh_get_player_ped,
-    rvi_wf_vh_entity_exists,
-    rvi_wf_vh_get_model,
-    rvi_wf_vh_get_coords,
-    rvi_wf_vh_get_veh_using,
-    rvi_wf_vh_get_veh_entering,
-    rvi_wf_vh_get_veh_alt,
-    rvi_wf_vh_is_in_any_veh,
-    rvi_wf_vh_is_exiting_trans,
-    rvi_wf_vh_is_entering_trans,
-    rvi_wf_vh_is_jumping_out,
-    rvi_wf_vh_get_vel,
-    rvi_wf_vh_get_rotvel,
-    rvi_wf_vh_set_freeze,
-    rvi_wf_vh_set_vel,
-    rvi_wf_vh_set_angvel,
-    rvi_wf_vh_set_ent_grav,
-    rvi_wf_vh_set_ent_dyn,
-    rvi_wf_vh_set_veh_hb,
-    rvi_wf_vh_set_veh_grav,
-    rvi_wf_vh_stop_horn,
-    rvi_wf_vh_set_ped_ragdoll,
-    rvi_wf_vh_set_ped_block_ev,
-    rvi_wf_vh_set_ped_move_rate,
-    rvi_wf_vh_clear_ped_move_rate,
-    rvi_wf_vh_apply_density_frame,
-    rvi_wf_vh_set_density_toggles,
-    rvi_wf_vh_apply_ai_events_frame,
-    rvi_wf_vh_set_walla,
-    rvi_wf_vh_set_weather_frozen,
-    rvi_wf_vh_set_ptfx_disabled,
-    rvi_wf_vh_save_clock,
-    rvi_wf_vh_apply_clock_pause,
-    rvi_wf_vh_pin_clock,
-    rvi_wf_vh_restore_ms_per_min
-};
 
 static void rvi_log_save_err(const char *err, DWORD win32_err) {
     if (!g_vh.logLine) {
@@ -5358,27 +4143,6 @@ static void rvi_on_telemetry(const char *name, const char *json, void *ctx) {
     InterlockedDecrement(&g_inflight);
 }
 
-static void rvi_on_world_freeze(const char *name, const char *json, void *ctx) {
-    (void)name;
-    (void)ctx;
-    InterlockedIncrement(&g_inflight);
-    if (InterlockedCompareExchange(&g_stopping, 0, 0) == 0 && json) {
-        rvi_wf_req req;
-        if (rvi_json_parse_world_freeze(json, &req)) {
-            uint64_t now_ms = (uint64_t)GetTickCount64();
-            rvi_lock_io();
-            g_wf_pending_req = req;
-            g_wf_live_hb_ms = req.active ? now_ms : 0u;
-            if (req.active && g_wf_state.active) {
-                g_wf_state.last_hb_ms = now_ms;
-            }
-            InterlockedExchange(&g_wf_cmd_pending, 1);
-            rvi_unlock_io();
-        }
-    }
-    InterlockedDecrement(&g_inflight);
-}
-
 static void rvi_unsubscribe_all(void) {
     if (!g_vh.eventUnsubscribe) {
         return;
@@ -5391,7 +4155,7 @@ static void rvi_unsubscribe_all(void) {
     if ((id = InterlockedExchange(&g_sub_menu_sync, 0)) > 0)  (void)g_vh.eventUnsubscribe((int)id);
     if ((id = InterlockedExchange(&g_sub_menu_open, 0)) > 0)  (void)g_vh.eventUnsubscribe((int)id);
     if ((id = InterlockedExchange(&g_sub_telem, 0)) > 0)      (void)g_vh.eventUnsubscribe((int)id);
-    if ((id = InterlockedExchange(&g_sub_wf, 0)) > 0)         (void)g_vh.eventUnsubscribe((int)id);
+    if ((id = InterlockedExchange(&g_sub_ts_control, 0)) > 0) (void)g_vh.eventUnsubscribe((int)id);
 }
 
 static void rvi_emit_menu_lock_ready(void) {
@@ -5417,23 +4181,472 @@ static void rvi_on_menu_lock(const char *name, const char *json, void *ctx) {
     InterlockedIncrement(&g_inflight);
     if (InterlockedCompareExchange(&g_stopping, 0, 0) == 0 && json) {
         bool open_val = false;
-        int menu_vk = 0;
-        if (rvi_json_parse_menu_lock(json, &open_val, &menu_vk)) {
+        int menu_vk = 0, freeze_vk = 0, panic_vk = 0;
+        bool has_menu_vk = false, has_freeze_vk = false, has_panic_vk = false;
+        if (rvi_json_parse_menu_lock_ex(json, &open_val, &menu_vk, &freeze_vk, &panic_vk,
+                                        &has_menu_vk, &has_freeze_vk, &has_panic_vk)) {
             uint64_t now_ms = (uint64_t)GetTickCount64();
             rvi_lock_io();
             if (open_val) {
                 g_menu_lock_hb_ms = now_ms;
                 g_menu_lock_vk = menu_vk;
+                g_menu_lock_freeze_vk = freeze_vk;
+                g_menu_lock_panic_vk = panic_vk;
+                g_menu_lock_has_vk = has_menu_vk;
+                g_menu_lock_has_freeze_vk = has_freeze_vk;
+                g_menu_lock_has_panic_vk = has_panic_vk;
                 InterlockedExchange(&g_menu_lock_on, 1);
             } else {
                 g_menu_lock_hb_ms = 0u;
                 g_menu_lock_vk = 0;
+                g_menu_lock_freeze_vk = 0;
+                g_menu_lock_panic_vk = 0;
+                g_menu_lock_has_vk = false;
+                g_menu_lock_has_freeze_vk = false;
+                g_menu_lock_has_panic_vk = false;
                 InterlockedExchange(&g_menu_lock_on, 0);
             }
             rvi_unlock_io();
         }
     }
     InterlockedDecrement(&g_inflight);
+}
+
+/* ---- Time Stop Win32 cursor/input guard (script-thread driven, zero hooks, zero threads) ---- */
+
+static LRESULT CALLBACK rvi_ts_wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    WNDPROC orig = NULL;
+    PVOID orig_p = InterlockedCompareExchangePointer(&g_ts_orig_wndproc, NULL, NULL);
+    if (orig_p) {
+        memcpy(&orig, &orig_p, sizeof(orig));
+    }
+    if (msg == WM_SETCURSOR) {
+        if (InterlockedCompareExchange(&g_ts_cursor_hide, 0, 0) != 0 &&
+            LOWORD(lParam) == HTCLIENT) {
+            SetCursor(NULL);
+            return TRUE;
+        }
+    } else if (msg == WM_MOUSEWHEEL) {
+        if (InterlockedCompareExchange(&g_ts_capture_mouse, 0, 0) != 0) {
+            LONG delta = (LONG)(short)HIWORD(wParam);
+            InterlockedExchangeAdd(&g_ts_wheel_accum, delta);
+            return 0;
+        }
+    } else if ((msg == WM_ACTIVATE && LOWORD(wParam) == WA_INACTIVE) || msg == WM_KILLFOCUS) {
+        ClipCursor(NULL);
+        InterlockedExchange(&g_ts_cursor_hide, 0);
+        InterlockedExchange(&g_ts_capture_mouse, 0);
+        InterlockedExchange(&g_ts_wheel_accum, 0);
+        InterlockedExchange(&g_ts_focus_lost, 1);
+    } else if (msg == WM_NCDESTROY) {
+        ClipCursor(NULL);
+        InterlockedExchange(&g_ts_cursor_hide, 0);
+        InterlockedExchange(&g_ts_capture_mouse, 0);
+        InterlockedExchange(&g_ts_wheel_accum, 0);
+        PVOID cur_hwnd = InterlockedCompareExchangePointer(&g_ts_hwnd, NULL, NULL);
+        if (orig && (HWND)cur_hwnd == hwnd) {
+            if (GetWindowLongPtrW(hwnd, GWLP_WNDPROC) == (LONG_PTR)rvi_ts_wndproc) {
+                (void)SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)orig);
+            }
+            (void)InterlockedExchangePointer(&g_ts_orig_wndproc, NULL);
+            (void)InterlockedExchangePointer(&g_ts_hwnd, NULL);
+        }
+    }
+    if (orig && orig != rvi_ts_wndproc) {
+        return CallWindowProcW(orig, hwnd, msg, wParam, lParam);
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+static HWND rvi_ts_find_game_hwnd(void) {
+    DWORD my_pid = GetCurrentProcessId();
+    HWND fg = GetForegroundWindow();
+    if (fg && IsWindow(fg)) {
+        DWORD fg_pid = 0u;
+        GetWindowThreadProcessId(fg, &fg_pid);
+        if (fg_pid == my_pid) {
+            return fg;
+        }
+    }
+    HWND sga = FindWindowW(L"sgaWindowClass", NULL);
+    if (sga && IsWindow(sga)) {
+        DWORD sga_pid = 0u;
+        GetWindowThreadProcessId(sga, &sga_pid);
+        if (sga_pid == my_pid) {
+            return sga;
+        }
+    }
+    return NULL;
+}
+
+static bool rvi_ts_is_game_foreground(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd)) {
+        return false;
+    }
+    HWND fg = GetForegroundWindow();
+    if (!fg) {
+        return false;
+    }
+    if (fg == hwnd) {
+        return true;
+    }
+    DWORD my_pid = GetCurrentProcessId();
+    DWORD fg_pid = 0u;
+    GetWindowThreadProcessId(fg, &fg_pid);
+    return (fg_pid == my_pid);
+}
+
+static void rvi_ts_release_cursor_and_subclass(bool restore_cursor_shape) {
+    bool was_hidden = (InterlockedExchange(&g_ts_cursor_hide, 0) != 0);
+    (void)InterlockedExchange(&g_ts_capture_mouse, 0);
+    (void)InterlockedExchange(&g_ts_wheel_accum, 0);
+    (void)InterlockedExchange(&g_ts_focus_lost, 0);
+    g_ts_mouse_seeded = false;
+    g_ts_clip_active = false;
+    g_ts_dx_accum = 0;
+    g_ts_dy_accum = 0;
+    ClipCursor(NULL);
+
+    PVOID hwnd_p = InterlockedCompareExchangePointer(&g_ts_hwnd, NULL, NULL);
+    PVOID orig_p = InterlockedCompareExchangePointer(&g_ts_orig_wndproc, NULL, NULL);
+    HWND hwnd = (HWND)hwnd_p;
+    bool had_subclass = (hwnd && orig_p != NULL);
+    if (hwnd && orig_p && IsWindow(hwnd)) {
+        LONG_PTR cur = GetWindowLongPtrW(hwnd, GWLP_WNDPROC);
+        if (cur == (LONG_PTR)rvi_ts_wndproc) {
+            (void)SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)orig_p);
+            (void)InterlockedExchangePointer(&g_ts_orig_wndproc, NULL);
+            (void)InterlockedExchangePointer(&g_ts_hwnd, NULL);
+        }
+        /* If another overlay subclassed on top of us, keep orig_p intact so pass-through chains cleanly. */
+    } else if (!hwnd || !IsWindow(hwnd)) {
+        (void)InterlockedExchangePointer(&g_ts_orig_wndproc, NULL);
+        (void)InterlockedExchangePointer(&g_ts_hwnd, NULL);
+    }
+
+    if (restore_cursor_shape) {
+        HCURSOR arrow = LoadCursorW(NULL, MAKEINTRESOURCEW(32512)); /* IDC_ARROW */
+        if (arrow) {
+            SetCursor(arrow);
+        }
+        if ((was_hidden || had_subclass) && hwnd && IsWindow(hwnd)) {
+            (void)PostMessageW(hwnd, WM_SETCURSOR, (WPARAM)hwnd, MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+        }
+    }
+}
+
+static bool rvi_ts_ensure_subclassed(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd)) {
+        return false;
+    }
+    DWORD pid = 0u;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid != GetCurrentProcessId()) {
+        return false;
+    }
+
+    HWND cur_sub = (HWND)InterlockedCompareExchangePointer(&g_ts_hwnd, NULL, NULL);
+    PVOID cur_orig = InterlockedCompareExchangePointer(&g_ts_orig_wndproc, NULL, NULL);
+    if (cur_sub == hwnd && cur_orig != NULL) {
+        return true;
+    }
+    if (cur_sub && cur_sub != hwnd) {
+        rvi_ts_release_cursor_and_subclass(true);
+    }
+
+    LONG_PTR prev_lp = GetWindowLongPtrW(hwnd, GWLP_WNDPROC);
+    if (prev_lp == 0 || prev_lp == (LONG_PTR)rvi_ts_wndproc) {
+        return false;
+    }
+    (void)InterlockedExchangePointer(&g_ts_orig_wndproc, (PVOID)prev_lp);
+    (void)InterlockedExchangePointer(&g_ts_hwnd, (PVOID)hwnd);
+
+    SetLastError(0u);
+    LONG_PTR old_lp = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)rvi_ts_wndproc);
+    if (old_lp == 0 && GetLastError() != 0u) {
+        (void)InterlockedExchangePointer(&g_ts_orig_wndproc, NULL);
+        (void)InterlockedExchangePointer(&g_ts_hwnd, NULL);
+        return false;
+    }
+    if (old_lp != 0 && old_lp != prev_lp && old_lp != (LONG_PTR)rvi_ts_wndproc) {
+        (void)InterlockedExchangePointer(&g_ts_orig_wndproc, (PVOID)old_lp);
+    }
+    return true;
+}
+
+static void rvi_ts_force_release(bool restore_cursor_shape) {
+    InterlockedExchange(&g_ts_cursor_hide, 0);
+    InterlockedExchange(&g_ts_capture_mouse, 0);
+    InterlockedExchange(&g_ts_wheel_accum, 0);
+    rvi_ts_release_cursor_and_subclass(restore_cursor_shape);
+}
+
+static void rvi_ts_clear_ctrl_state(void) {
+    g_ts_ctrl.active = false;
+    g_ts_ctrl.hide_cursor = false;
+    g_ts_ctrl.capture_mouse = false;
+    g_ts_ctrl.esc_passthrough = false;
+    g_ts_ctrl_hb_ms = 0u;
+    g_ts_need_release = true;
+}
+
+static void rvi_on_ts_control(const char *name, const char *json, void *ctx) {
+    (void)name;
+    (void)ctx;
+    InterlockedIncrement(&g_inflight);
+    if (InterlockedCompareExchange(&g_stopping, 0, 0) == 0 && json) {
+        rvi_ts_control parsed;
+        if (rvi_json_parse_ts_control(json, &parsed)) {
+            uint64_t now_ms = (uint64_t)GetTickCount64();
+            bool deactivated = false;
+            rvi_lock_io();
+            bool was_active = g_ts_ctrl.active;
+            if (parsed.has_freeze_vk) {
+                g_ts_known_freeze_vk = parsed.freeze_vk;
+                g_ts_known_has_freeze_vk = true;
+            }
+            if (parsed.has_panic_vk) {
+                g_ts_known_panic_vk = parsed.panic_vk;
+                g_ts_known_has_panic_vk = true;
+            }
+            if (parsed.has_menu_vk) {
+                g_ts_known_menu_vk = parsed.menu_vk;
+                g_ts_known_has_menu_vk = true;
+            }
+            g_ts_ctrl = parsed;
+            if (!g_ts_ctrl.has_freeze_vk) g_ts_ctrl.freeze_vk = g_ts_known_freeze_vk;
+            if (!g_ts_ctrl.has_panic_vk)  g_ts_ctrl.panic_vk  = g_ts_known_panic_vk;
+            if (!g_ts_ctrl.has_menu_vk)   g_ts_ctrl.menu_vk   = g_ts_known_menu_vk;
+            if (g_ts_ctrl.active) {
+                g_ts_ctrl_hb_ms = now_ms;
+                if (!was_active) {
+                    g_ts_need_reset_edges = true;
+                }
+            } else {
+                g_ts_ctrl_hb_ms = 0u;
+                g_ts_need_release = true;
+                if (was_active) {
+                    deactivated = true;
+                }
+            }
+            rvi_unlock_io();
+
+            if (!parsed.active || (!parsed.hide_cursor && !parsed.capture_mouse)) {
+                InterlockedExchange(&g_ts_cursor_hide, 0);
+                InterlockedExchange(&g_ts_capture_mouse, 0);
+                ClipCursor(NULL);
+            }
+            if (deactivated && g_vh.logLine) {
+                g_vh.logLine("[RewindVI_INI] ts_control active=false -> releasing cursor/input guard");
+            }
+        }
+    }
+    InterlockedDecrement(&g_inflight);
+}
+
+static bool rvi_vk_is_down(int vk) {
+    if (vk < 0x08 || vk > 0xFE) {
+        return false;
+    }
+    return GetAsyncKeyState(vk) < 0;
+}
+
+static void rvi_ts_input_tick(void) {
+    uint64_t now_ms = (uint64_t)GetTickCount64();
+    rvi_ts_control ctrl;
+    bool expired = false;
+    bool need_reset_edges = false;
+    bool need_release = false;
+
+    rvi_lock_io();
+    if (g_ts_ctrl.active && rvi_ts_ctrl_tick_watchdog(&g_ts_ctrl, g_ts_ctrl_hb_ms, now_ms, RVI_TS_CTRL_TIMEOUT_MS)) {
+        g_ts_ctrl_hb_ms = 0u;
+        g_ts_need_release = true;
+        expired = true;
+    }
+    ctrl = g_ts_ctrl;
+    need_reset_edges = g_ts_need_reset_edges;
+    g_ts_need_reset_edges = false;
+    need_release = g_ts_need_release;
+    g_ts_need_release = false;
+    rvi_unlock_io();
+
+    if (expired && g_vh.logLine) {
+        g_vh.logLine("[RewindVI_INI] ts_control watchdog expired -> released cursor/input guard");
+    }
+
+    if (!ctrl.active) {
+        if (need_release ||
+            InterlockedCompareExchangePointer(&g_ts_hwnd, NULL, NULL) != NULL ||
+            g_ts_clip_active ||
+            InterlockedCompareExchange(&g_ts_cursor_hide, 0, 0) != 0 ||
+            InterlockedCompareExchange(&g_ts_capture_mouse, 0, 0) != 0) {
+            rvi_ts_release_cursor_and_subclass(true);
+        }
+        rvi_ts_edge_reset(&g_ts_edges);
+        g_ts_prev_move_mask = 0u;
+        g_ts_prev_focus = false;
+        g_ts_last_emit_ms = 0u;
+        return;
+    }
+
+    if (need_reset_edges) {
+        rvi_ts_edge_reset(&g_ts_edges);
+        g_ts_prev_move_mask = 0u;
+        g_ts_prev_focus = false;
+        g_ts_mouse_seeded = false;
+        g_ts_dx_accum = 0;
+        g_ts_dy_accum = 0;
+        g_ts_last_emit_ms = 0u;
+        InterlockedExchange(&g_ts_wheel_accum, 0);
+        InterlockedExchange(&g_ts_focus_lost, 0);
+    }
+
+    HWND hwnd = rvi_ts_find_game_hwnd();
+    bool focus = rvi_ts_is_game_foreground(hwnd);
+    if (InterlockedExchange(&g_ts_focus_lost, 0) != 0) {
+        focus = false;
+    }
+
+    if (!focus) {
+        bool lost_focus = g_ts_prev_focus;
+        g_ts_prev_focus = false;
+        rvi_ts_edge_reset(&g_ts_edges);
+        g_ts_prev_move_mask = 0u;
+        if (lost_focus ||
+            InterlockedCompareExchangePointer(&g_ts_hwnd, NULL, NULL) != NULL ||
+            g_ts_clip_active ||
+            InterlockedCompareExchange(&g_ts_cursor_hide, 0, 0) != 0 ||
+            InterlockedCompareExchange(&g_ts_capture_mouse, 0, 0) != 0) {
+            rvi_ts_release_cursor_and_subclass(true);
+        }
+        if (lost_focus && g_vh.eventEmit) {
+            rvi_ts_input_pkt pkt;
+            memset(&pkt, 0, sizeof(pkt));
+            pkt.seq = ++g_ts_input_seq;
+            pkt.focus = false;
+            if (rvi_ts_format_input(&pkt, g_ts_input_evt, sizeof(g_ts_input_evt))) {
+                (void)g_vh.eventEmit("rewindvi:ts_input", g_ts_input_evt);
+                g_ts_last_emit_ms = now_ms;
+            }
+        }
+        return;
+    }
+
+    g_ts_prev_focus = true;
+
+    /* Cursor hide & mouse delta (WndProc subclass attached ONLY when hide_cursor || capture_mouse). */
+    bool want_subclass = (ctrl.hide_cursor || ctrl.capture_mouse);
+    if (want_subclass && hwnd && rvi_ts_ensure_subclassed(hwnd)) {
+        LONG prev_hide = InterlockedExchange(&g_ts_cursor_hide, ctrl.hide_cursor ? 1 : 0);
+        (void)InterlockedExchange(&g_ts_capture_mouse, ctrl.capture_mouse ? 1 : 0);
+        if (ctrl.hide_cursor && prev_hide == 0) {
+            (void)PostMessageW(hwnd, WM_SETCURSOR, (WPARAM)hwnd, MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+        } else if (!ctrl.hide_cursor && prev_hide != 0) {
+            HCURSOR arrow = LoadCursorW(NULL, MAKEINTRESOURCEW(32512)); /* IDC_ARROW */
+            if (arrow) SetCursor(arrow);
+            (void)PostMessageW(hwnd, WM_SETCURSOR, (WPARAM)hwnd, MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+        }
+    } else if (InterlockedCompareExchangePointer(&g_ts_hwnd, NULL, NULL) != NULL ||
+               g_ts_clip_active ||
+               InterlockedCompareExchange(&g_ts_cursor_hide, 0, 0) != 0 ||
+               InterlockedCompareExchange(&g_ts_capture_mouse, 0, 0) != 0) {
+        rvi_ts_release_cursor_and_subclass(true);
+    }
+
+    if (ctrl.capture_mouse && hwnd && InterlockedCompareExchange(&g_ts_capture_mouse, 0, 0) != 0) {
+        RECT cr;
+        if (GetClientRect(hwnd, &cr) && cr.right > cr.left && cr.bottom > cr.top) {
+            POINT tl = { cr.left, cr.top };
+            POINT br = { cr.right, cr.bottom };
+            if (ClientToScreen(hwnd, &tl) && ClientToScreen(hwnd, &br)) {
+                RECT scr = { tl.x, tl.y, br.x, br.y };
+                POINT center = { (tl.x + br.x) / 2, (tl.y + br.y) / 2 };
+                ClipCursor(&scr);
+                g_ts_clip_active = true;
+                if (!g_ts_mouse_seeded) {
+                    SetCursorPos(center.x, center.y);
+                    g_ts_mouse_seeded = true;
+                } else {
+                    POINT cur;
+                    if (GetCursorPos(&cur)) {
+                        int32_t dx = (int32_t)(cur.x - center.x);
+                        int32_t dy = (int32_t)(cur.y - center.y);
+                        if (dx != 0 || dy != 0) {
+                            g_ts_dx_accum += dx;
+                            g_ts_dy_accum += dy;
+                            SetCursorPos(center.x, center.y);
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        if (g_ts_clip_active) {
+            ClipCursor(NULL);
+            g_ts_clip_active = false;
+        }
+        g_ts_mouse_seeded = false;
+        g_ts_dx_accum = 0;
+        g_ts_dy_accum = 0;
+        InterlockedExchange(&g_ts_wheel_accum, 0);
+    }
+
+    /* Foreground-gated key edge polling + live WASD/Q/E/Shift state. */
+    rvi_ts_edge_out edges;
+    bool any_edge = rvi_ts_key_edges_vk(
+        &g_ts_edges,
+        ctrl.freeze_vk, rvi_vk_is_down(ctrl.freeze_vk),
+        ctrl.panic_vk,  rvi_vk_is_down(ctrl.panic_vk),
+        ctrl.menu_vk,   rvi_vk_is_down(ctrl.menu_vk),
+        rvi_vk_is_down(VK_ESCAPE),
+        &edges
+    );
+
+    bool kw = rvi_vk_is_down(0x57);
+    bool ka = rvi_vk_is_down(0x41);
+    bool ks = rvi_vk_is_down(0x53);
+    bool kd = rvi_vk_is_down(0x44);
+    bool kq = rvi_vk_is_down(0x51);
+    bool ke = rvi_vk_is_down(0x45);
+    bool ksh = rvi_vk_is_down(VK_SHIFT);
+    uint32_t move_mask = (kw ? 1u : 0u) | (ka ? 2u : 0u) | (ks ? 4u : 0u) |
+                         (kd ? 8u : 0u) | (kq ? 16u : 0u) | (ke ? 32u : 0u) | (ksh ? 64u : 0u);
+    bool move_changed = (move_mask != g_ts_prev_move_mask);
+    LONG wheel_peek = InterlockedCompareExchange(&g_ts_wheel_accum, 0, 0);
+
+    bool throttled_ready = (g_ts_last_emit_ms == 0u) || (now_ms < g_ts_last_emit_ms) ||
+                           ((now_ms - g_ts_last_emit_ms) >= RVI_TS_INPUT_THROTTLE_MS);
+    bool want_motion_emit = throttled_ready &&
+                            (g_ts_dx_accum != 0 || g_ts_dy_accum != 0 || wheel_peek != 0 || move_changed);
+
+    if ((any_edge || want_motion_emit) && g_vh.eventEmit) {
+        LONG wheel_raw = InterlockedExchange(&g_ts_wheel_accum, 0);
+        rvi_ts_input_pkt pkt;
+        pkt.seq = ++g_ts_input_seq;
+        pkt.freeze_edge = edges.freeze_edge;
+        pkt.panic_edge  = edges.panic_edge;
+        pkt.menu_edge   = edges.menu_edge;
+        pkt.esc_edge    = edges.esc_edge;
+        pkt.dx = g_ts_dx_accum;
+        pkt.dy = g_ts_dy_accum;
+        pkt.wheel = (float)wheel_raw / 120.0f;
+        pkt.w = kw;
+        pkt.a = ka;
+        pkt.s = ks;
+        pkt.d = kd;
+        pkt.q = kq;
+        pkt.e = ke;
+        pkt.shift = ksh;
+        pkt.focus = true;
+        g_ts_dx_accum = 0;
+        g_ts_dy_accum = 0;
+        g_ts_prev_move_mask = move_mask;
+        if (rvi_ts_format_input(&pkt, g_ts_input_evt, sizeof(g_ts_input_evt))) {
+            (void)g_vh.eventEmit("rewindvi:ts_input", g_ts_input_evt);
+            g_ts_last_emit_ms = now_ms;
+        }
+    }
 }
 
 static void rvi_on_world_scan(const char *name, const char *json, void *ctx) {
@@ -5494,17 +4707,38 @@ static void rvi_menu_lock_tick(void) {
     uint64_t now_ms = (uint64_t)GetTickCount64();
     bool active = false;
     bool expired = false;
-    int menu_vk = 0;
+    int menu_vk = RVI_DEFAULT_MENU_VK;
+    int freeze_vk = RVI_DEFAULT_FREEZE_VK;
+    int panic_vk = RVI_DEFAULT_PANIC_VK;
 
     rvi_lock_io();
     LONG flag = InterlockedCompareExchange(&g_menu_lock_on, 0, 0);
     if (flag != 0) {
         if (rvi_is_menu_lock_active(flag, g_menu_lock_hb_ms, now_ms, RVI_MENU_LOCK_TIMEOUT_MS)) {
             active = true;
-            menu_vk = g_menu_lock_vk;
+            if (g_menu_lock_has_vk && g_menu_lock_vk > 0) {
+                menu_vk = g_menu_lock_vk;
+            } else if (g_ts_known_has_menu_vk) {
+                menu_vk = g_ts_known_menu_vk;
+            }
+            if (g_menu_lock_has_freeze_vk && g_menu_lock_freeze_vk > 0) {
+                freeze_vk = g_menu_lock_freeze_vk;
+            } else if (g_ts_known_has_freeze_vk) {
+                freeze_vk = g_ts_known_freeze_vk;
+            }
+            if (g_menu_lock_has_panic_vk && g_menu_lock_panic_vk > 0) {
+                panic_vk = g_menu_lock_panic_vk;
+            } else if (g_ts_known_has_panic_vk) {
+                panic_vk = g_ts_known_panic_vk;
+            }
         } else {
             g_menu_lock_hb_ms = 0u;
             g_menu_lock_vk = 0;
+            g_menu_lock_freeze_vk = 0;
+            g_menu_lock_panic_vk = 0;
+            g_menu_lock_has_vk = false;
+            g_menu_lock_has_freeze_vk = false;
+            g_menu_lock_has_panic_vk = false;
             InterlockedExchange(&g_menu_lock_on, 0);
             expired = true;
         }
@@ -5529,7 +4763,7 @@ static void rvi_menu_lock_tick(void) {
     }
     if (g_vh.blockGameKey) {
         for (int vk = 0x08; vk <= 0xFE; ++vk) {
-            if (rvi_should_block_vk(vk, menu_vk)) {
+            if (rvi_should_block_vk_ex(vk, menu_vk, freeze_vk, panic_vk)) {
                 g_vh.blockGameKey(vk);
             }
         }
@@ -5669,23 +4903,6 @@ static void rvi_process_world_scan_if_pending(void) {
         rvi_buf_append_char(g_world_evt, sizeof(g_world_evt), &pos, '}')) {
         (void)g_vh.eventEmit("rewindvi:world_entities", g_world_evt);
     }
-}
-
-static void rvi_wf_process_and_tick(void) {
-    bool has_cmd = (InterlockedExchange(&g_wf_cmd_pending, 0) != 0);
-    if (!has_cmd && !g_wf_state.active) {
-        return;
-    }
-    uint64_t now_ms = (uint64_t)GetTickCount64();
-    rvi_probe_wf_natives_once();
-    rvi_lock_io();
-    if (has_cmd) {
-        rvi_wf_req req = g_wf_pending_req;
-        uint64_t hb_ms = req.active ? (g_wf_live_hb_ms ? g_wf_live_hb_ms : now_ms) : now_ms;
-        rvi_wf_apply_cmd(&RVI_WF_VH_OPS, &g_wf_state, &req, hb_ms);
-    }
-    rvi_wf_tick(&RVI_WF_VH_OPS, &g_wf_state, now_ms);
-    rvi_unlock_io();
 }
 
 static void rvi_on_ini_load(const char *name, const char *json, void *ctx) {
@@ -5856,10 +5073,10 @@ static void rvi_subscribe_all(void) {
             }
         }
     }
-    if (InterlockedCompareExchange(&g_sub_wf, 0, 0) == 0) {
-        int id = g_vh.eventSubscribe(g_hMod, "rewindvi:world_freeze", rvi_on_world_freeze, NULL);
+    if (InterlockedCompareExchange(&g_sub_ts_control, 0, 0) == 0) {
+        int id = g_vh.eventSubscribe(g_hMod, "rewindvi:ts_control", rvi_on_ts_control, NULL);
         if (id > 0) {
-            if (InterlockedCompareExchange(&g_sub_wf, (LONG)id, 0) != 0) {
+            if (InterlockedCompareExchange(&g_sub_ts_control, (LONG)id, 0) != 0) {
                 (void)g_vh.eventUnsubscribe(id);
             }
         }
@@ -5871,16 +5088,11 @@ static void rvi_on_unload(void) {
     InterlockedExchange(&g_stopping, 1);
     InterlockedExchange(&g_menu_lock_on, 0);
     InterlockedExchange(&g_world_scan_pending, 0);
-    InterlockedExchange(&g_wf_cmd_pending, 0);
+    rvi_lock_io();
+    rvi_ts_clear_ctrl_state();
+    rvi_unlock_io();
+    rvi_ts_force_release(true);
     rvi_unsubscribe_all();
-    if (g_wf_state.active) {
-        rvi_probe_wf_natives_once();
-        rvi_lock_io();
-        if (g_wf_state.active) {
-            rvi_wf_release(&RVI_WF_VH_OPS, &g_wf_state, false, false, "unload", (uint64_t)GetTickCount64());
-        }
-        rvi_unlock_io();
-    }
     rvi_vm_state_reset(&g_vm_state);
     InterlockedDecrement(&g_inflight);
 }
@@ -5893,7 +5105,6 @@ static void rvi_script_main(void) {
     InterlockedIncrement(&g_inflight);
     rvi_lock_io();
     {
-        rvi_wf_state_reset(&g_wf_state);
         size_t ini_len = 0u;
         bool exists = false;
         const char *err = NULL;
@@ -5925,7 +5136,7 @@ static void rvi_script_main(void) {
 
     rvi_subscribe_all();
     if (g_vh.logLine) {
-        g_vh.logLine("[RewindVI_INI] ready (scripts\\RewindVI.ini + frame menu lock + world_freeze v1 + telem v1)");
+        g_vh.logLine("[RewindVI_INI] ready (scripts\\RewindVI.ini + frame menu lock + telem v1)");
     }
     if (g_vh.eventEmit) {
         (void)g_vh.eventEmit("rewindvi:ini_ready", "{\"ok\":true,\"path\":\"scripts\\\\RewindVI.ini\"}");
@@ -5934,23 +5145,18 @@ static void rvi_script_main(void) {
 
     while (InterlockedCompareExchange(&g_stopping, 0, 0) == 0) {
         rvi_process_world_scan_if_pending();
-        rvi_wf_process_and_tick();
         rvi_menu_lock_tick();
+        rvi_ts_input_tick();
         g_vh.scriptWait(0u);
     }
 
     InterlockedExchange(&g_menu_lock_on, 0);
     InterlockedExchange(&g_world_scan_pending, 0);
-    InterlockedExchange(&g_wf_cmd_pending, 0);
+    rvi_lock_io();
+    rvi_ts_clear_ctrl_state();
+    rvi_unlock_io();
+    rvi_ts_force_release(true);
     rvi_unsubscribe_all();
-    if (g_wf_state.active) {
-        rvi_probe_wf_natives_once();
-        rvi_lock_io();
-        if (g_wf_state.active) {
-            rvi_wf_release(&RVI_WF_VH_OPS, &g_wf_state, false, false, "shutdown", (uint64_t)GetTickCount64());
-        }
-        rvi_unlock_io();
-    }
     rvi_vm_state_reset(&g_vm_state);
     InterlockedDecrement(&g_inflight);
 }
@@ -5991,7 +5197,12 @@ BOOL WINAPI DllMain(HINSTANCE hMod, DWORD reason, LPVOID lpReserved) {
         InterlockedExchange(&g_stopping, 1);
         InterlockedExchange(&g_menu_lock_on, 0);
         InterlockedExchange(&g_world_scan_pending, 0);
-        InterlockedExchange(&g_wf_cmd_pending, 0);
+        g_ts_ctrl.active = false;
+        g_ts_ctrl.hide_cursor = false;
+        g_ts_ctrl.capture_mouse = false;
+        g_ts_ctrl.esc_passthrough = false;
+        g_ts_ctrl_hb_ms = 0u;
+        rvi_ts_force_release(lpReserved == NULL);
         if (lpReserved == NULL) {
             rvi_unsubscribe_all();
             rvi_vm_state_reset(&g_vm_state);

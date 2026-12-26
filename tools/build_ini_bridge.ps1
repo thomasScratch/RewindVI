@@ -30,7 +30,8 @@ $gccArgs = @(
     '-Wl,--subsystem,windows',
     '-o', $OutAsi,
     $SrcPath,
-    '-lkernel32'
+    '-lkernel32',
+    '-luser32'
 )
 
 Write-Host "[build_ini_bridge] gcc $($gccArgs -join ' ')"
@@ -52,7 +53,7 @@ Write-Host "[build_ini_bridge] Imported DLLs:"
 foreach ($line in $imports) {
     $dllName = $line.Line.Trim()
     Write-Host "  $dllName"
-    if ($dllName -notmatch '^(DLL Name:\s+)?(KERNEL32\.dll|api-ms-win-crt-[a-z0-9-]+\.dll|ucrtbase\.dll|msvcrt\.dll)$') {
+    if ($dllName -notmatch '^(DLL Name:\s+)?(KERNEL32\.dll|USER32\.dll|api-ms-win-crt-[a-z0-9-]+\.dll|ucrtbase\.dll|msvcrt\.dll)$') {
         throw "Unexpected DLL dependency in ${OutAsi}: $dllName"
     }
 }

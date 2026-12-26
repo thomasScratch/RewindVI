@@ -1501,8 +1501,7 @@ function M.new(deps: any)
 	-- Affects ONLY the player mover; world entities always keep their rewound velocity.
 	function self:exit(stay_frozen: boolean, timestop_ref: any?, preserve_velocity: boolean?): (boolean, any)
 		local keep_vel = if preserve_velocity ~= nil then preserve_velocity == true else (cfg.preserve_velocity ~= false)
-		local ts_mode = (timestop_ref ~= nil and type(timestop_ref.get_mode) == "function") and timestop_ref:get_mode() or "all"
-		local skip_self_unfreeze = (stay_frozen == true) and (timestop_ref ~= nil) and (ts_mode ~= "world_only")
+		local skip_self_unfreeze = (stay_frozen == true) and (timestop_ref ~= nil)
 		pcall(rb.truncate_after, rb, self.t_cursor)
 		restore_all_mut(skip_self_unfreeze)
 

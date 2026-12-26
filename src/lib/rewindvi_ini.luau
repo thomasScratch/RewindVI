@@ -342,9 +342,9 @@ function M.serialize(cfg: any, keys_mod: any?, extras: any?): string
 			preserve_vel = false
 		end
 	end
-	local ts_mode = if c.time_stop_mode == "world_only" or c.time_stop_mode == "all"
-		then c.time_stop_mode
-		else "all"
+	local ts_backend = if c.ts_backend == "hardstop" or c.ts_backend == "game_pause"
+		then c.ts_backend
+		else "game_pause"
 	local slowmo_backend = if c.slowmo_backend == "focus" or c.slowmo_backend == "timescale"
 		then c.slowmo_backend
 		else "timescale"
@@ -354,7 +354,6 @@ function M.serialize(cfg: any, keys_mod: any?, extras: any?): string
 		ui_mode_raw = "vicemenu"
 	end
 	local ui_mode = if ui_mode_raw == "native" then "native" else "vicemenu"
-	local exp_val = if type(c.experimental) == "string" and string.lower(trim(c.experimental)) == "done" then "done" else "off"
 	local veh_policy = if c.bookmark_in_veh_policy == "exit_vehicle" or c.bookmark_in_veh_policy == "teleport_vehicle"
 		then c.bookmark_in_veh_policy
 		else "teleport_vehicle"
@@ -363,13 +362,11 @@ function M.serialize(cfg: any, keys_mod: any?, extras: any?): string
 		"; RewindVI settings (human-readable key names; \"None\" = unbound)",
 		"[General]",
 		"ui_mode = " .. ui_mode,
-		"experimental = " .. exp_val,
 		"dev_hud_visible = " .. fmt_bool(dev_hud, true),
 		"preserve_velocity = " .. fmt_bool(preserve_vel, true),
 		"world_stream_enabled = " .. fmt_bool(c.world_stream_enabled, true),
 		"world_max_entities = " .. fmt_int(c.world_max_entities, 16),
 		"world_scan_radius = " .. fmt_float_clean(c.world_scan_radius, 85.0),
-		"time_stop_freeze_world = " .. fmt_bool(c.time_stop_freeze_world, true),
 		"probe_enabled = " .. fmt_bool(c.probe_enabled, true),
 		"probe_build_id = " .. fmt_int(c.probe_build_id, 1794606036),
 		"perf_log_interval_s = " .. fmt_float_clean(c.perf_log_interval_s, 10.0),
@@ -378,7 +375,8 @@ function M.serialize(cfg: any, keys_mod: any?, extras: any?): string
 
 	lines[#lines + 1] = ""
 	lines[#lines + 1] = "[TimeStop]"
-	lines[#lines + 1] = "mode = " .. ts_mode
+	lines[#lines + 1] = "backend = " .. ts_backend
+	lines[#lines + 1] = "auto_fallback = " .. fmt_bool(c.ts_auto_fallback, true)
 	append_extra_keys(lines, extra_keys, "timestop")
 
 	lines[#lines + 1] = ""
@@ -649,18 +647,6 @@ function M.apply_to_config(ini_text: any, base_cfg: any, keys_mod: any?): (any, 
 				warnings[#warnings + 1] = string.format("[General].ui_mode: invalid value '%s'", uim)
 			end
 		end
-		local exp_raw = pick_raw(g, { "experimental" }, seen)
-		if exp_raw ~= nil then
-			local low_exp = string.lower(trim(exp_raw))
-			if low_exp == "done" then
-				cfg.experimental = "done"
-			elseif low_exp == "" or low_exp == "off" or low_exp == "none" or low_exp == "false" or low_exp == "0" then
-				cfg.experimental = "off"
-			else
-				cfg.experimental = "off"
-				warnings[#warnings + 1] = string.format("[General].experimental: invalid value '%s' (expected 'done' or 'off')", exp_raw)
-			end
-		end
 		if apply_bool(g, "dev_hud_visible", "hud_visible", cfg, "dev_hud_visible", "[General].dev_hud_visible", warnings, seen) then
 			cfg.hud_visible = cfg.dev_hud_visible
 		end
@@ -682,7 +668,6 @@ function M.apply_to_config(ini_text: any, base_cfg: any, keys_mod: any?): (any, 
 			local v = parse_num_clamped(wr, 5.0, 500.0, false, "[General].world_scan_radius", warnings)
 			if v ~= nil then cfg.world_scan_radius = v end
 		end
-		apply_bool(g, "time_stop_freeze_world", nil, cfg, "time_stop_freeze_world", "[General].time_stop_freeze_world", warnings, seen)
 		apply_bool(g, "probe_enabled", nil, cfg, "probe_enabled", "[General].probe_enabled", warnings, seen)
 		local pb = pick_raw(g, { "probe_build_id" }, seen)
 		if pb ~= nil then
@@ -701,14 +686,18 @@ function M.apply_to_config(ini_text: any, base_cfg: any, keys_mod: any?): (any, 
 	local ts_sec = sections.timestop
 	if ts_sec ~= nil then
 		local seen: { [string]: boolean } = {}
-		local tm = pick_raw(ts_sec, { "mode", "time_stop_mode" }, seen)
-		if tm ~= nil then
-			local low = string.lower(trim(tm))
-			if low == "all" or low == "world_only" then
-				cfg.time_stop_mode = low
+		local be = pick_raw(ts_sec, { "backend", "ts_backend" }, seen)
+		if be ~= nil then
+			local low = string.lower(trim(be))
+			if low == "game_pause" or low == "hardstop" then
+				cfg.ts_backend = low
 			else
-				warnings[#warnings + 1] = string.format("[TimeStop].mode: invalid value '%s'", tm)
+				warnings[#warnings + 1] = string.format("[TimeStop].backend: invalid value '%s'", be)
 			end
+		end
+		apply_bool(ts_sec, "auto_fallback", "ts_auto_fallback", cfg, "ts_auto_fallback", "[TimeStop].auto_fallback", warnings, seen)
+		if ts_sec.ts_auto_fallback ~= nil then
+			seen.ts_auto_fallback = true
 		end
 		warn_unknown_keys("timestop", ts_sec, seen, warnings, extras.keys)
 	end

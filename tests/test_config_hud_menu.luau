@@ -180,7 +180,8 @@ with_mock_ui(function(ctx)
 	assert_eq(d.bm_post_refill_focus, false, "v2 bm_post_refill_focus false")
 	assert_eq(d.bm_post_extinguish_fire, false, "v2 bm_post_extinguish_fire false")
 	assert_eq(d.bm_post_flip_upright, false, "v2 bm_post_flip_upright false")
-	assert_eq(d.time_stop_mode, "all", "v2 time_stop_mode default all")
+	assert_eq(d.ts_backend, "game_pause", "v2 ts_backend default game_pause")
+	assert_eq(d.ts_auto_fallback, true, "v2 ts_auto_fallback default true")
 	assert_eq(d.rewind_mode, "world", "v2 rewind_mode default world")
 	assert_eq(d.rewind_anim_mode, "kinematic_vel", "v2 rewind_anim_mode default kinematic_vel")
 	assert_eq(d.world_max_entities, 16, "v2 world_max_entities default 16")
@@ -309,7 +310,8 @@ with_mock_ui(function(ctx)
 	})
 	assert_eq(Config.get_storage_info(), "scripts\\RewindVI.ini", "bridge label active")
 	local to_save = Config.reset_defaults()
-	to_save.time_stop_mode = "world_only"
+	to_save.ts_backend = "hardstop"
+	to_save.ts_auto_fallback = false
 	to_save.slowmo_speed = 0.45
 	to_save.slowmo_backend = "focus"
 	to_save.preserve_velocity = false
@@ -322,12 +324,14 @@ with_mock_ui(function(ctx)
 	local parsed, warnings = Config.apply_ini_text(exp_txt :: string, nil, Keys)
 	assert_true(parsed ~= nil, "apply_ini_text parsed")
 	assert_eq(warnings == nil or #warnings == 0, true, "apply_ini_text clean warnings")
-	assert_eq(parsed.time_stop_mode, "world_only", "INI round-trip time_stop_mode")
+	assert_eq(parsed.ts_backend, "hardstop", "INI round-trip ts_backend")
+	assert_eq(parsed.ts_auto_fallback, false, "INI round-trip ts_auto_fallback")
 	assert_near(parsed.slowmo_speed, 0.45, 1e-6, "INI round-trip slowmo_speed")
 	assert_eq(parsed.slowmo_backend, "focus", "INI round-trip slowmo_backend")
 	assert_eq(parsed.preserve_velocity, false, "INI round-trip preserve_velocity")
-	local bad_ts = Config.sanitize({ time_stop_mode = "bogus" })
-	assert_eq(bad_ts.time_stop_mode, "all", "invalid time_stop_mode falls back to all")
+	local bad_ts = Config.sanitize({ ts_backend = "bogus", ts_auto_fallback = "nope" })
+	assert_eq(bad_ts.ts_backend, "game_pause", "invalid ts_backend falls back to game_pause")
+	assert_eq(bad_ts.ts_auto_fallback, true, "invalid ts_auto_fallback falls back to true")
 	assert_eq(Config.sanitize({ ui_mode = "native" }).ui_mode, "native", "ui_mode native accepted")
 	assert_eq(Config.sanitize({ ui_mode = "NATIVE" }).ui_mode, "native", "ui_mode case-insensitive")
 	assert_eq(Config.sanitize({ ui_mode = "vice" }).ui_mode, "vicemenu", "ui_mode alias vice -> vicemenu")
@@ -415,13 +419,15 @@ with_mock_ui(function(ctx)
 	assert_eq(hud.line_probe, nil, "L6 hidden when probe not running")
 	assert_eq(hud.line_extra, "BM #0 | Vel: KEEP", "L3 KEEP")
 
-	-- FROZEN(ALL) and FROZEN(WORLD) display
-	hud:update({ state = "FROZEN", time_stop_mode = "all" }, 11.05)
-	assert_eq(hud.line_state, "Dev HUD | FROZEN(ALL)", "FROZEN(ALL) label")
-	hud:update({ state = "FROZEN", time_stop_mode = "world_only", ts_frozen_veh = 4, ts_frozen_ped = 7 }, 11.06)
-	assert_eq(hud.line_state, "Dev HUD | FROZEN(WORLD) v:4 p:7", "FROZEN(WORLD) label with counts")
-	hud:update({ state = "FROZEN", time_stop_mode = "world_only", resume_slowmo = true }, 11.07)
-	assert_eq(hud.line_state, "Dev HUD | FROZEN(WORLD) [+S]", "FROZEN(WORLD) label without counts")
+	-- FROZEN (PAUSE) / FROZEN (HARD) + optional 0-tick / fb display
+	hud:update({ state = "FROZEN", ts_backend = "game_pause" }, 11.05)
+	assert_eq(hud.line_state, "Dev HUD | FROZEN (PAUSE)", "FROZEN (PAUSE) label")
+	hud:update({ state = "FROZEN", ts_backend = "game_pause", ts_zero_tick = true }, 11.06)
+	assert_eq(hud.line_state, "Dev HUD | FROZEN (PAUSE) 0-tick", "FROZEN (PAUSE) 0-tick label")
+	hud:update({ state = "FROZEN", ts_backend = "hardstop", ts_fallback = true }, 11.07)
+	assert_eq(hud.line_state, "Dev HUD | FROZEN (HARD) fb", "FROZEN (HARD) fb label")
+	hud:update({ state = "FROZEN", ts_backend = "hardstop", resume_slowmo = true, ts_zero_tick = true, ts_fallback = true }, 11.08)
+	assert_eq(hud.line_state, "Dev HUD | FROZEN (HARD) [+S] 0-tick fb", "FROZEN (HARD) [+S] 0-tick fb label")
 
 	-- Toast-when-hidden
 	ctx.now_ms = 12000.0
@@ -527,15 +533,35 @@ with_mock_ui(function(ctx)
 	press_vk(0x27, 1.33)
 	assert_eq(cfg.rewind_anim_mode, "kinematic_vel", "Right wraps rewind_anim_mode -> kinematic_vel")
 
-	-- Time Stop Mode enum row cycles all <-> world_only right next to Freeze World On Stop
-	local fws_idx = find_row(menu, function(r) return r.key == "time_stop_freeze_world" end)
-	local tsm_idx = find_row(menu, function(r) return r.key == "time_stop_mode" end)
-	assert_eq(tsm_idx, fws_idx + 1, "Time Stop Mode row sits right after Freeze World On Stop")
-	menu.cursor = tsm_idx
+	-- Time Stop Backend enum, Auto Fallback bool, and Run Pause Probe action rows
+	local tsb_idx = find_row(menu, function(r) return r.key == "ts_backend" end)
+	local tsaf_idx = find_row(menu, function(r) return r.key == "ts_auto_fallback" end)
+	local tsp_idx = find_row(menu, function(r) return r.kind == "action" and r.id == "run_ts_probe" end)
+	assert_eq(tsaf_idx, tsb_idx + 1, "Auto Fallback row sits right after Time Stop Backend")
+	assert_eq(tsp_idx, tsaf_idx + 1, "Run Pause Probe row sits right after Auto Fallback")
+	menu.cursor = tsb_idx
 	press_vk(0x27, 1.34)
-	assert_eq(cfg.time_stop_mode, "world_only", "Right cycles time_stop_mode -> world_only")
+	assert_eq(cfg.ts_backend, "hardstop", "Right cycles ts_backend -> hardstop")
 	press_vk(0x27, 1.36)
-	assert_eq(cfg.time_stop_mode, "all", "Right wraps time_stop_mode -> all")
+	assert_eq(cfg.ts_backend, "game_pause", "Right wraps ts_backend -> game_pause")
+	menu.cursor = tsaf_idx
+	press_vk(0x27, 1.37)
+	assert_eq(cfg.ts_auto_fallback, false, "Right toggles ts_auto_fallback -> false")
+	press_vk(0x27, 1.38)
+	assert_eq(cfg.ts_auto_fallback, true, "Right toggles ts_auto_fallback -> true")
+	local probe_emitted = false
+	local orig_probe_cb = menu.on_change
+	menu.on_change = function(k, v)
+		if k == "run_ts_probe" and v == true then probe_emitted = true end
+	end
+	menu.cursor = tsp_idx
+	press_vk(0x0D, 1.39)
+	assert_eq(probe_emitted, true, "Enter on run_ts_probe emits run_ts_probe=true")
+	assert_eq(menu:is_open(), false, "run_ts_probe closes menu")
+	menu.on_change = orig_probe_cb
+	menu:open()
+	step_tick(1.391)
+	step_tick(1.392)
 
 	-- Confirm NO ui_mode row exists in native menu (config-only switch!)
 	for i = 1, #menu.rows do

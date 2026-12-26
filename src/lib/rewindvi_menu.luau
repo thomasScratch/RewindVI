@@ -123,8 +123,9 @@ local function build_rows(): { any }
 		{ kind = "enum", key = "rewind_mode", label = "Rewind Mode [In Dev]", options = { "world", "player" } },
 		{ kind = "enum", key = "rewind_anim_mode", label = "Rewind Anim Mode [In Dev]", options = { "kinematic_vel", "frozen" } },
 		{ kind = "bool", key = "world_stream_enabled", label = "World Stream", on_txt = "ON", off_txt = "OFF" },
-		{ kind = "bool", key = "time_stop_freeze_world", label = "Freeze World On Stop", on_txt = "ON", off_txt = "OFF" },
-		{ kind = "enum", key = "time_stop_mode", label = "Time Stop (world=dev)", options = { "all", "world_only" } },
+		{ kind = "enum", key = "ts_backend", label = "Time Stop Backend", options = { "game_pause", "hardstop" } },
+		{ kind = "bool", key = "ts_auto_fallback", label = "Auto Fallback", on_txt = "ON", off_txt = "OFF" },
+		{ kind = "action", id = "run_ts_probe", label = "Run Pause Probe" },
 		{ kind = "int", key = "bookmark_slot", label = "Bookmark Slot", min = 0, max = 9 },
 		{ kind = "enum", key = "bookmark_in_veh_policy", label = "Bookmark Veh Policy", options = { "teleport_vehicle", "exit_vehicle" } },
 
@@ -708,7 +709,11 @@ function M:_activate_row(row: any, t_now: number)
 	elseif k == "kb" or k == "pad" then
 		self:_start_capture(row, t_now)
 	elseif k == "action" then
-		if row.id == "save" then
+		if row.id == "run_ts_probe" then
+			self:_emit_change("run_ts_probe", true)
+			self:close()
+			self:set_status("Pause probe started", false)
+		elseif row.id == "save" then
 			local saved = self:_save_now()
 			self:set_status(saved and "Saved" or "Save FAILED!", not saved)
 		elseif row.id == "reload" then
