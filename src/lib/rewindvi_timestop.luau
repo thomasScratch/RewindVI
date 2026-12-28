@@ -573,21 +573,60 @@ function M.new(deps: any)
 		natives.pause_clock(true, false)
 		natives.freeze(target, true)
 
-		-- Optional tracked World vehicles when s_stop > 0.
+		-- Optional tracked World entities when s_stop > 0.
 		unfreeze_world_list()
-		if cfg.time_stop_freeze_world and self.s_stop_used > 0.0 and ringbuf and ringbuf.world_slots then
+		if cfg.time_stop_freeze_world and self.s_stop_used > 0.0 and ringbuf then
 			local wcount = 0
 			local max_w = math.min(MAX_WORLD_FROZEN, cfg.world_max_entities or MAX_WORLD_FROZEN)
-			for i = 1, max_w do
-				local ws = ringbuf.world_slots[i]
-				if ws and ws.active and ws.handle ~= nil and ws.handle ~= target and natives.valid_entity(ws.handle) then
-					local ok_wm, wm = natives.get_model(ws.handle)
-					if ok_wm and wm == ws.model_u32 then
-						natives.freeze(ws.handle, true)
+			if type(ringbuf.track_keys) == "function" then
+				local keys = ringbuf:track_keys()
+				local has_meta_fn = type(ringbuf.get_owner_meta) == "function"
+				local has_track_fn = type(ringbuf.get_track) == "function"
+				for i = 1, #keys do
+					if wcount >= max_w then
+						break
+					end
+					local k = keys[i]
+					local meta = if has_meta_fn then ringbuf:get_owner_meta(k) else nil
+					local tr = if has_track_fn then ringbuf:get_track(k) else nil
+					local h = if type(meta) == "table" and meta.handle ~= nil then meta.handle else k
+					local kind = if type(meta) == "table" and meta.kind ~= nil then meta.kind elseif tr ~= nil then tr.kind else nil
+					local model_u32 = 0
+					if type(meta) == "table" and is_finite(meta.model) then
+						model_u32 = math.floor(meta.model)
+					elseif type(meta) == "table" and is_finite(meta.model_u32) then
+						model_u32 = math.floor(meta.model_u32)
+					elseif tr ~= nil and is_finite(tr.model) then
+						model_u32 = math.floor(tr.model)
+					end
+					if kind ~= "player"
+						and model_u32 ~= 0
+						and h ~= nil
+						and h ~= target
+						and h ~= ped
+						and h ~= exit_trans_ped
+						and natives.valid_entity(h)
+						and model_matches_closed(h, model_u32)
+					then
+						natives.freeze(h, true)
 						wcount += 1
 						local dst = world_frozen_list[wcount]
-						dst.h = ws.handle
-						dst.model_u32 = ws.model_u32
+						dst.h = h
+						dst.model_u32 = model_u32
+					end
+				end
+			elseif ringbuf.world_slots then
+				for i = 1, max_w do
+					local ws = ringbuf.world_slots[i]
+					if ws and ws.active and ws.handle ~= nil and ws.handle ~= target and natives.valid_entity(ws.handle) then
+						local ok_wm, wm = natives.get_model(ws.handle)
+						if ok_wm and wm == ws.model_u32 then
+							natives.freeze(ws.handle, true)
+							wcount += 1
+							local dst = world_frozen_list[wcount]
+							dst.h = ws.handle
+							dst.model_u32 = ws.model_u32
+						end
 					end
 				end
 			end

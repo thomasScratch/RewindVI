@@ -27,6 +27,10 @@ local DEFAULT_SAVE_DEBOUNCE_S = 0.5
 local NATIVE_UI_FALLBACK_S = 1.5
 local TICK_ERR_LOG_INTERVAL_S = 2.0
 local TICK_ERR_CLEANUP_INTERVAL_S = 1.0
+local HEAP_STEP_KB = 10240 -- 10 MiB soft GC step threshold (ViceLuau cap ~16 MiB)
+local HEAP_RESET_KB = 12288 -- 12 MiB emergency timeline reset threshold
+local MEM_GUARD_COOLDOWN_S = 2.0
+local MEM_RESET_LOG_INTERVAL_S = 5.0
 local HUD_MEM_INTERVAL_S = 1.0
 local MAX_EVENT_JSON_BYTES = 32768
 local INI_BRIDGE_LABEL = "scripts\\RewindVI.ini"
@@ -35,9 +39,9 @@ local MAX_JSON_STR_ARRAY = 128
 local TELEM_EMIT_INTERVAL_S = 0.50
 local TELEM_RING_CAP = 128
 local CAPTURE_TIMEOUT_S = 5.0
--- Experimental opt-in (config-only: [General] experimental = done enables Rewind & world_only).
+-- Experimental opt-in (config-only: [General] experimental = done enables world_only Time Stop).
 local experimental_enabled = false
-local REWIND_ENABLED = false
+local REWIND_ENABLED = true
 
 -- RWVI_TELEM_V1 flag / mode_flag / FSM constants (#8, matches rewindvi_ini_bridge.c)
 local RWVI_TF_LUAU_ATTACHED = 1
@@ -49,7 +53,6 @@ local RWVI_TF_ERROR_STATE = 128
 
 local RWVI_MF_TS_WORLD_ONLY = 1
 local RWVI_MF_SM_FOCUS_BACKEND = 2
-local RWVI_MF_RW_WORLD_MODE = 4
 local RWVI_MF_RESUME_FROZEN = 8
 local RWVI_MF_RESUME_SLOWMO = 16
 local RWVI_MF_FALLBACK_ACTIVE = 32
@@ -80,7 +83,6 @@ local MENU_ACTION_BOOL_KEYS: { [string]: boolean } = {
 	dev_hud_visible = true,
 	slowmo_keep_on_action = true,
 	preserve_velocity = true,
-	world_stream_enabled = true,
 	time_stop_freeze_world = true,
 	bm_post_repair_vehicle = true,
 	bm_post_heal_player = true,
@@ -617,9 +619,6 @@ if vise ~= nil and type(vise.hot) == "table" and type(vise.hot.take) == "functio
 				cfg.rewind_speed_idx = idx
 			end
 		end
-		if kept.rewind_mode == "world" or kept.rewind_mode == "player" then
-			cfg.rewind_mode = kept.rewind_mode
-		end
 		if kept.rewind_anim_mode == "kinematic_vel" or kept.rewind_anim_mode == "frozen" then
 			cfg.rewind_anim_mode = kept.rewind_anim_mode
 		end
@@ -633,9 +632,9 @@ if vise ~= nil and type(vise.hot) == "table" and type(vise.hot.take) == "functio
 	end
 end
 
--- Pre-allocate clock, ring buffers (ONCE), and all subsystems.
+-- Pre-allocate clock, unified per-entity timeline (ONCE), and all subsystems.
 local clk = clock_mod.new({ unit = natives.cal.clock_unit or "ms" })
-local rb = ringbuf_mod.new({ u32_diff = clock_mod.u32_diff, ticks_per_sec = clk.ticks_per_sec })
+local rb = ringbuf_mod.new({ horizon_s = cfg.rewind_horizon_s, math3d = math3d })
 local hud = hud_mod.new({ dev_hud_visible = cfg.dev_hud_visible, visible = cfg.dev_hud_visible, auto_attach = true })
 local sm = slowmo_mod.new(natives, math3d, cfg)
 local ts = timestop_mod.new({
@@ -669,6 +668,13 @@ local rw = rewind_mod.new({
 			max_ped = max_ped,
 			max_obj = max_obj,
 		})
+	end,
+	yield_frame = function()
+		if vise ~= nil and type(vise.wait) == "function" then
+			vise.wait(0)
+		elseif type(WAIT) == "function" then
+			WAIT(0)
+		end
 	end,
 })
 local bm = bookmark_mod.new(natives, math3d, cfg)
@@ -750,16 +756,6 @@ for i = 1, #PAD_ACTION_META do
 	cur_pad_len[act] = 0
 end
 
--- Pre-allocated zero-velocity anchor scratch copy (used only when rewind exits to newly entered timestop)
-local zero_vel_anchor = {
-	mover = nil, is_veh = false, model_u32 = 0,
-	px = 0.0, py = 0.0, pz = 0.0, qx = 0.0, qy = 0.0, qz = 0.0, qw = 1.0, heading = 0.0,
-	vx = 0.0, vy = 0.0, vz = 0.0, wx = 0.0, wy = 0.0, wz = 0.0,
-	clock_valid = false,
-	clock_h = 0, clock_m = 0, clock_s = 0, clock_day = 1, clock_mon = 0, clock_yr = 2026,
-	is_discont = false, used_lerp = false,
-}
-
 -- Pre-allocated HUD snapshot table (zero per-tick heap allocations)
 local hud_snap = {
 	state = "IDLE",
@@ -809,6 +805,8 @@ local last_avg_ms = 0.0
 local last_mem_kb = 0.0
 local last_tick_err_log_s = -10.0
 local last_tick_err_cleanup_s = -10.0
+local last_mem_reset_log_s = -10.0
+local last_oom_recover_s = -10.0
 
 local frame_us_ring = table.create(TELEM_RING_CAP, 0)
 local frame_us_sorted = table.create(TELEM_RING_CAP, 0)
@@ -947,13 +945,8 @@ local function emit_telemetry(now_s: number, force: boolean?)
 	local active_ents = 0
 	if st_name == "FROZEN" and ts:get_mode() == "world_only" then
 		active_ents = (ts_tel.wo_veh_count or 0) + (ts_tel.wo_ped_count or 0) + (ts_tel.wo_obj_count or 0) + (ts_tel.wo_pkp_count or 0)
-	elseif rb.world_slots ~= nil then
-		for i = 1, #rb.world_slots do
-			local ws = rb.world_slots[i]
-			if ws and ws.active then
-				active_ents += 1
-			end
-		end
+	else
+		active_ents = world_n
 	end
 
 	local flags = RWVI_TF_LUAU_ATTACHED
@@ -968,7 +961,6 @@ local function emit_telemetry(now_s: number, force: boolean?)
 	local mflags = 0
 	if ts:get_mode() == "world_only" then mflags += RWVI_MF_TS_WORLD_ONLY end
 	if sm_tel.backend == "focus" then mflags += RWVI_MF_SM_FOCUS_BACKEND end
-	if rw:get_mode() == "world" then mflags += RWVI_MF_RW_WORLD_MODE end
 	if rf then mflags += RWVI_MF_RESUME_FROZEN end
 	if rs then mflags += RWVI_MF_RESUME_SLOWMO end
 	if sm_tel.fallback_active then mflags += RWVI_MF_FALLBACK_ACTIVE end
@@ -1062,7 +1054,7 @@ end
 
 local function refresh_experimental_flags()
 	experimental_enabled = (type(cfg.experimental) == "string" and string.lower(cfg.experimental) == "done")
-	REWIND_ENABLED = experimental_enabled
+	REWIND_ENABLED = true
 end
 
 local function effective_ts_mode(): string
@@ -1086,9 +1078,7 @@ local function emit_menu_sync()
 	mp.slowmo_keep_on_action = (cfg.slowmo_keep_on_action ~= false)
 	mp.preserve_velocity = (cfg.preserve_velocity ~= false)
 	mp.rewind_speed_idx = cfg.rewind_speed_idx
-	mp.rewind_mode = cfg.rewind_mode
 	mp.rewind_anim_mode = cfg.rewind_anim_mode
-	mp.world_stream_enabled = (cfg.world_stream_enabled ~= false)
 	mp.time_stop_freeze_world = (cfg.time_stop_freeze_world ~= false)
 	mp.time_stop_mode = effective_ts_mode()
 	mp.bookmark_slot = cfg.bookmark_slot
@@ -1117,9 +1107,13 @@ local function sync_live_modules_from_cfg()
 	pcall(bm.set_slot, bm, cfg.bookmark_slot)
 	pcall(bm.set_mode, bm, if cfg.preserve_velocity ~= false then "kinetic" else "static")
 	refresh_experimental_flags()
+	if type(rb.set_horizon_s) == "function" then
+		pcall(rb.set_horizon_s, rb, cfg.rewind_horizon_s)
+	end
 	pcall(rw.set_speed_idx, rw, cfg.rewind_speed_idx)
-	pcall(rw.set_mode, rw, cfg.rewind_mode)
-	pcall(rw.set_anim_mode, rw, cfg.rewind_anim_mode)
+	if type(rw.set_anim_mode) == "function" then
+		pcall(rw.set_anim_mode, rw, cfg.rewind_anim_mode)
+	end
 	if type(ts.set_world_only_allowed) == "function" then
 		pcall(ts.set_world_only_allowed, ts, experimental_enabled)
 	end
@@ -1183,18 +1177,14 @@ local function apply_setting_from_ui(key: string, value: any, from_event: boolea
 		if idx > max_i then idx = max_i end
 		cfg.rewind_speed_idx = idx
 		pcall(rw.set_speed_idx, rw, idx)
-	elseif key == "rewind_mode" then
-		if value ~= "world" and value ~= "player" then
-			return false
-		end
-		cfg.rewind_mode = value
-		pcall(rw.set_mode, rw, value)
 	elseif key == "rewind_anim_mode" then
 		if value ~= "kinematic_vel" and value ~= "frozen" then
 			return false
 		end
 		cfg.rewind_anim_mode = value
-		pcall(rw.set_anim_mode, rw, value)
+		if type(rw.set_anim_mode) == "function" then
+			pcall(rw.set_anim_mode, rw, value)
+		end
 	elseif KEY_CFG_TO_META[key] ~= nil then
 		local meta = KEY_CFG_TO_META[key]
 		if type(value) ~= "number" or value ~= value or value == math.huge or value == -math.huge then
@@ -1280,9 +1270,12 @@ local function on_probe_complete(results: any)
 	local new_unit = (natives.cal.clock_unit == "us") and "us" or "ms"
 	if new_unit ~= clk.unit then
 		clk:set_unit(new_unit)
-		rb:set_ticks_per_sec(clk.ticks_per_sec)
-		rb:clear_all()
-		bump_segment(true)
+		if type(rw.reset_history) == "function" then
+			rw:reset_history("unit_change")
+		elseif type(rb.clear_all) == "function" then
+			rb:clear_all()
+		end
+		bump_segment(false)
 	end
 	if type(results) == "table" and type(results.focus_m_max) == "number" and results.focus_m_max > 0 then
 		sm:set_m_max(results.focus_m_max)
@@ -1378,10 +1371,68 @@ local function cancel_vm_capture(msg: string?)
 	end
 end
 
+local function is_oom_error(err: any): boolean
+	if type(err) ~= "string" then
+		local ok_s, s = pcall(tostring, err)
+		if not ok_s or type(s) ~= "string" then
+			return false
+		end
+		err = s
+	end
+	return string.find(string.lower(err), "memory", 1, true) ~= nil
+end
+
+local _cg_fn: any = if type(getfenv) == "function" then (getfenv(0) :: any).collectgarbage else nil
+
+local function try_gc_step(units: number)
+	if type(_cg_fn) == "function" then
+		pcall(_cg_fn, "step", units)
+	end
+end
+
+local function try_gc_collect()
+	if type(_cg_fn) == "function" then
+		pcall(_cg_fn, "collect")
+	end
+end
+
+local function get_heap_kb(): number?
+	if type(_cg_fn) == "function" then
+		local ok, kb = pcall(_cg_fn, "count")
+		if ok and type(kb) == "number" and kb == kb then
+			return kb
+		end
+	end
+	return nil
+end
+
+local function clear_rewind_history_safe(reason: string)
+	if rw ~= nil and type(rw.reset_history) == "function" then
+		pcall(rw.reset_history, rw, reason)
+	end
+	if rb ~= nil and type(rb.clear_all) == "function" then
+		pcall(rb.clear_all, rb)
+	end
+	pending_discont = false
+	pending_bm_jump = false
+	pending_frozen_bound = false
+end
+
+local function recover_from_oom(reason: string, now_s: number)
+	clear_rewind_history_safe(reason)
+	try_gc_collect()
+	if now_s < last_mem_reset_log_s or (now_s - last_mem_reset_log_s) >= MEM_RESET_LOG_INTERVAL_S then
+		last_mem_reset_log_s = now_s
+		local after_kb = get_heap_kb() or 0.0
+		log_msg(string.format("[RewindVI][WARN] Heap guard cleared rewind history (%s, now=%.0fKB)", reason, after_kb))
+	end
+end
+
 local function force_cleanup_all(reason: string?)
 	local is_panic = (reason == "panic")
-	clear_menu_control_block(reason == "tick_error" or is_panic or reason == "event_panic_error")
-	if is_panic or reason == "tick_error" or reason == "event_panic_error" then
+	local is_tick_err = (reason == "tick_error")
+	clear_menu_control_block(is_tick_err or is_panic or reason == "event_panic_error")
+	if is_panic or is_tick_err or reason == "event_panic_error" then
 		cancel_vm_capture(nil)
 	end
 	pcall(probe_ref.abort, probe_ref, reason or "cleanup")
@@ -1391,8 +1442,12 @@ local function force_cleanup_all(reason: string?)
 	pcall(sm.force_cleanup, sm)
 	unconditional_safety_net()
 	frozen_start_stamp = nil
-	pending_discont = true
-	bump_segment(true)
+	-- Reset history cleanly instead of leaving pending_discont=true to re-fire every frame!
+	clear_rewind_history_safe(if is_tick_err then "tick_error" else (reason or "cleanup"))
+	if is_tick_err then
+		try_gc_collect()
+	end
+	bump_segment(false)
 end
 
 local function refresh_player_handles()
@@ -1411,8 +1466,11 @@ end
 
 fsm = fsm_mod.new({
 	can_rewind = function(): boolean
+		if not REWIND_ENABLED then
+			return false
+		end
 		local self_n = rb:counts()
-		return self_n >= 2 and cur_mover ~= nil and natives.valid_entity(cur_mover)
+		return self_n >= 2 and cur_ped ~= nil and natives.valid_entity(cur_ped) and not natives.is_dead(cur_ped) and cur_mover ~= nil and natives.valid_entity(cur_mover)
 	end,
 
 	can_restore = function(): boolean
@@ -1439,7 +1497,7 @@ fsm = fsm_mod.new({
 	enter_frozen = function(from: string)
 		local ok, why = ts:enter(cur_ped, cur_mover, cur_is_veh)
 		if ok then
-			frozen_start_stamp = rb:self_newest_t() or clk.t_stamp
+			frozen_start_stamp = clk.t_stamp
 			if from ~= "TELEPORTING_ABORT" then
 				if ts:get_mode() == "world_only" then
 					toast("FROZEN (WORLD)", 1.8)
@@ -1462,11 +1520,11 @@ fsm = fsm_mod.new({
 		end
 		if restore_to_idle then
 			pending_frozen_bound = true
-			bump_segment(true)
+			bump_segment(false)
 			toast("RESUMED", 1.2)
 		elseif to == "SLOWMO" then
 			pending_frozen_bound = true
-			bump_segment(true)
+			bump_segment(false)
 		end
 		frozen_start_stamp = nil
 	end,
@@ -1482,7 +1540,7 @@ fsm = fsm_mod.new({
 		if ok then
 			slowmo_user_enabled = true
 			focus_exit_until_s = -1.0
-			if from ~= "TELEPORTING_ABORT" then
+			if from ~= "TELEPORTING_ABORT" and from ~= "REWINDING_ABORT" then
 				toast(string.format("SLOWMO (%s %.2fx)", sm.backend, sm:get_speed()), 1.6)
 			end
 		else
@@ -1505,60 +1563,51 @@ fsm = fsm_mod.new({
 
 	enter_rewind = function(_from: string)
 		if not REWIND_ENABLED then
-			toast("Rewind is in dev (experimental = done in INI)", 2.2)
-			fsm:reset_to_idle("rewind_in_development")
-			return
+			toast("Rewind disabled", 2.0)
+			return false
 		end
-		local ok = rw:enter(clk.t_stamp, segment_id, cur_mover, cur_is_veh)
+		local ok, err = rw:enter(segment_id, cur_ped, cur_mover, cur_is_veh)
 		if not ok then
-			toast("Rewind unavailable", 2.0)
-			fsm:reset_to_idle("enter_rewind_failed")
+			toast("Rewind unavailable" .. (err and (": " .. tostring(err)) or ""), 2.0)
+			return false
 		end
+		return true
 	end,
 
 	exit_rewind = function(target_mode: string)
 		local now_s = clock_mod.now_seconds()
 		local stay_frozen = (target_mode == "FROZEN")
 		local was_ts_active = ts:is_active()
-		local cursor_t = rw.t_cursor
-		local _, out_state = rw:exit(stay_frozen, ts, cfg.preserve_velocity)
+		local cur_stamp = clk.t_stamp
+
+		if stay_frozen and not was_ts_active then
+			local ok_ts, why_ts = ts:enter(cur_ped, cur_mover, cur_is_veh)
+			if not ok_ts then
+				pcall(rw.exit, rw, false, ts, cfg.preserve_velocity)
+				slowmo_user_enabled = false
+				toast("Freeze failed: " .. tostring(why_ts), 2.5)
+				fsm:reset_to_idle("rewind_to_frozen_failed")
+				return
+			end
+		end
+
+		local ok_rw, _out_state = rw:exit(stay_frozen, ts, cfg.preserve_velocity)
+		if not ok_rw then
+			slowmo_user_enabled = false
+			toast("Rewind exit error", 2.2)
+			fsm:reset_to_idle("rewind_exit_failed")
+			return
+		end
 
 		if stay_frozen then
-			if not was_ts_active then
-				local ok_ts, why_ts = ts:enter(cur_ped, cur_mover, cur_is_veh)
-				if not ok_ts then
-					slowmo_user_enabled = false
-					toast("Freeze failed: " .. tostring(why_ts), 2.5)
-					fsm:reset_to_idle("rewind_to_frozen_failed")
-					return
-				end
-				if cfg.preserve_velocity ~= false then
-					ts:update_anchor(out_state)
-				else
-					zero_vel_anchor.mover = out_state.mover
-					zero_vel_anchor.is_veh = out_state.is_veh
-					zero_vel_anchor.model_u32 = out_state.model_u32
-					zero_vel_anchor.px, zero_vel_anchor.py, zero_vel_anchor.pz = out_state.px, out_state.py, out_state.pz
-					zero_vel_anchor.qx, zero_vel_anchor.qy, zero_vel_anchor.qz, zero_vel_anchor.qw = out_state.qx, out_state.qy, out_state.qz, out_state.qw
-					zero_vel_anchor.heading = out_state.heading
-					zero_vel_anchor.vx, zero_vel_anchor.vy, zero_vel_anchor.vz = 0.0, 0.0, 0.0
-					zero_vel_anchor.wx, zero_vel_anchor.wy, zero_vel_anchor.wz = 0.0, 0.0, 0.0
-					zero_vel_anchor.clock_valid = out_state.clock_valid
-					zero_vel_anchor.clock_h, zero_vel_anchor.clock_m, zero_vel_anchor.clock_s = out_state.clock_h, out_state.clock_m, out_state.clock_s
-					zero_vel_anchor.clock_day, zero_vel_anchor.clock_mon, zero_vel_anchor.clock_yr = out_state.clock_day, out_state.clock_mon, out_state.clock_yr
-					zero_vel_anchor.is_discont, zero_vel_anchor.used_lerp = out_state.is_discont, out_state.used_lerp
-					ts:update_anchor(zero_vel_anchor)
-				end
-			end
-			frozen_start_stamp = cursor_t
-			resync_clock_to_stamp(cursor_t, now_s)
+			frozen_start_stamp = cur_stamp
+			resync_clock_to_stamp(cur_stamp, now_s)
 			pending_frozen_bound = true
-			bump_segment(true)
+			bump_segment(false)
 			toast("REWIND -> FROZEN", 1.6)
 		else
-			resync_clock_to_stamp(cursor_t, now_s)
-			pending_discont = true
-			bump_segment(true)
+			resync_clock_to_stamp(cur_stamp, now_s)
+			bump_segment(false)
 		end
 	end,
 
@@ -1577,7 +1626,7 @@ fsm = fsm_mod.new({
 				sm.pre_meter = sm.m_max
 			end
 			pending_bm_jump = true
-			bump_segment(true)
+			bump_segment(false)
 		end
 		return mode
 	end,
@@ -1587,7 +1636,7 @@ fsm = fsm_mod.new({
 			sm.pre_meter = sm.m_max
 		end
 		pending_bm_jump = true
-		bump_segment(true)
+		bump_segment(false)
 		if reason == "timeout" then
 			toast("BM timeout rollback", 2.8)
 		else
@@ -1671,6 +1720,15 @@ local function ensure_native_menu_loaded(): any
 		on_reset = function(): (boolean, any)
 			return true, reset_cfg_preserving_ui_mode()
 		end,
+		on_draw_error = function(err: any)
+			if is_oom_error(err) then
+				local t = clock_mod.now_seconds()
+				if t < last_oom_recover_s or (t - last_oom_recover_s) >= MEM_GUARD_COOLDOWN_S then
+					last_oom_recover_s = t
+					recover_from_oom("menu_draw_oom", t)
+				end
+			end
+		end,
 	})
 	return menu
 end
@@ -1688,8 +1746,8 @@ if vise ~= nil and type(vise.hot) == "table" and type(vise.hot.keep) == "functio
 			slowmo_backend = sm.backend,
 			time_stop_mode = ts:get_mode(),
 			rewind_speed_idx = rw:get_speed_idx(),
-			rewind_mode = rw:get_mode(),
-			rewind_anim_mode = rw:get_anim_mode(),
+			rewind_anim_mode = (type(rw.get_anim_mode) == "function" and rw:get_anim_mode()) or cfg.rewind_anim_mode,
+			experimental = cfg.experimental,
 			probe_done = probe_done_for_build,
 			probe_build = cfg.probe_build_id,
 		}
@@ -1854,17 +1912,17 @@ local function on_ini_loaded_payload(raw: any)
 		sync_live_modules_from_cfg()
 		mirror_storage_only(cfg)
 		log_msg(string.format(
-			"[RewindVI] Active config (INI) ui=%s exp=%s backend=%s spd=%.2fx ts=%s rw=%s anim=%s",
+			"[RewindVI] Active config (INI) ui=%s exp=%s backend=%s spd=%.2fx ts=%s hz=%.1fs anim=%s",
 			tostring(cfg.ui_mode),
 			tostring(cfg.experimental),
 			tostring(cfg.slowmo_backend),
 			tonumber(cfg.slowmo_speed) or 0.0,
 			tostring(effective_ts_mode()),
-			tostring(cfg.rewind_mode),
+			tonumber(cfg.rewind_horizon_s) or 15.0,
 			tostring(cfg.rewind_anim_mode)
 		))
 		if experimental_enabled then
-			log_msg("[RewindVI][WARN] EXPERIMENTAL features ENABLED (experimental = done): Rewind & world_only active")
+			log_msg("[RewindVI][WARN] EXPERIMENTAL features ENABLED (experimental = done): world_only Time Stop active")
 		elseif cfg.time_stop_mode == "world_only" then
 			log_msg("[RewindVI][WARN] world_only requested in INI but experimental != done; running Time Stop in 'all' mode")
 		end
@@ -1985,7 +2043,7 @@ if vise ~= nil and type(vise.events) == "table" and type(vise.events.on) == "fun
 				return
 			end
 			if REWIND_ENABLED and p.ok == true and type(rw.on_world_entities) == "function" then
-				rw:on_world_entities(p.veh, p.ped, p.obj, p.seq, cur_mover)
+				rw:on_world_entities(p.veh, p.ped, p.obj, p.seq, cur_ped)
 			end
 		end)
 		if not ok then
@@ -2270,6 +2328,21 @@ local function tick_body()
 
 	local t_prof0 = clock_mod.now_seconds()
 
+	-- Soft VM-heap guard against ViceLuau's ~16 MiB Luau heap limit.
+	local cur_heap_kb = get_heap_kb()
+	if cur_heap_kb ~= nil and cur_heap_kb > HEAP_STEP_KB then
+		try_gc_step(64)
+		if cur_heap_kb > HEAP_RESET_KB then
+			local after_step_kb = get_heap_kb()
+			if after_step_kb == nil or after_step_kb > HEAP_RESET_KB then
+				if now_s < last_oom_recover_s or (now_s - last_oom_recover_s) >= MEM_GUARD_COOLDOWN_S then
+					last_oom_recover_s = now_s
+					recover_from_oom("mem_pressure", now_s)
+				end
+			end
+		end
+	end
+
 	-- Fault-injection hook for T6 simulated tick error test (opt-in only!).
 	if pending_test_error or (cfg.self_test_error_trigger == true and not self_test_fired) then
 		pending_test_error = false
@@ -2291,8 +2364,12 @@ local function tick_body()
 	if epoch_reset then
 		clk:reset_epoch(now_s)
 		t_stamp = clk.t_stamp
-		rb:clear_all()
-		bump_segment(true)
+		if type(rw.reset_history) == "function" then
+			rw:reset_history("epoch_reset")
+		elseif type(rb.clear_all) == "function" then
+			rb:clear_all()
+		end
+		bump_segment(false)
 		if fsm:get_state() == "REWINDING" then
 			slowmo_user_enabled = false
 			fsm:dispatch("external", "epoch_reset")
@@ -2303,7 +2380,7 @@ local function tick_body()
 			frozen_start_stamp = nil
 		end
 	elseif discontinuity then
-		bump_segment(true)
+		bump_segment(false)
 	end
 
 	-- Always advance deferred Focus re-enable timers (Defect #6), even in IDLE or menu open.
@@ -2326,23 +2403,24 @@ local function tick_body()
 	end
 	if ped ~= last_ped then
 		if last_ped ~= nil then
-			bump_segment(true)
+			bump_segment(false)
 		end
 		last_ped = ped
 	end
 
 	if veh ~= last_veh then
 		if last_veh ~= nil or veh ~= nil then
-			bump_segment(true)
+			bump_segment(false)
 		end
 		last_veh = veh
 	end
 
-	-- Unexpected mover swap mid-REWINDING (non-switch): safely abort rewind; FSM external clears flags (#12).
-	if fsm:get_state() == "REWINDING" and rw.self_mover ~= nil and cur_mover ~= rw.self_mover and not switching then
+	-- Unexpected player ped swap/loss mid-REWINDING (non-switch): safely abort rewind.
+	-- Do NOT abort merely because cur_mover changed when entering/exiting a vehicle during rewind!
+	if fsm:get_state() == "REWINDING" and rw.self_ped ~= nil and (not ped_ok or dead or cur_ped ~= rw.self_ped) and not switching then
 		slowmo_user_enabled = false
-		fsm:dispatch("external", "mover_changed_rewind")
-		toast("Rewind aborted: mover changed", 2.0)
+		fsm:dispatch("external", "player_changed_rewind")
+		toast("Rewind aborted: player changed", 2.0)
 	end
 
 	if dead then
@@ -2598,7 +2676,7 @@ local function tick_body()
 						abort_probe_for_user_input()
 						fsm:dispatch("rewind_start")
 					else
-						toast("Rewind is in dev (experimental = done in INI)", 2.2)
+						toast("Rewind disabled", 2.0)
 					end
 				elseif (not rewind_held) and prev_rewind_held then
 					if REWIND_ENABLED and fsm:get_state() == "REWINDING" then
@@ -2661,7 +2739,24 @@ local function tick_body()
 			fsm:dispatch("external", why_sm or "sm_abort")
 		end
 	elseif st == "REWINDING" then
-		rw:tick(dt, rw:get_speed_mult(), clk.ticks_per_sec)
+		local ok_rw, err_rw = rw:tick(dt, rw:get_speed_mult())
+		if not ok_rw then
+			local err_str = tostring(err_rw or "tick_failed")
+			log_msg("[RewindVI][ERR] rw:tick failed: " .. err_str)
+			record_error("rw_tick: " .. err_str)
+			toast("Rewind stopped: " .. err_str, 2.2)
+			prev_rewind_held = false
+			if fsm:get_state() == "REWINDING" then
+				local ok_end = pcall(fsm.dispatch, fsm, "rewind_end")
+				if not ok_end or fsm:get_state() == "REWINDING" then
+					slowmo_user_enabled = false
+					local ok_ext = pcall(fsm.dispatch, fsm, "external", "rw_tick_failed")
+					if not ok_ext or fsm:get_state() == "REWINDING" then
+						fsm:reset_to_idle("rw_tick_failed")
+					end
+				end
+			end
+		end
 	elseif st == "TELEPORTING" then
 		local done, timed_out, ok_tp = bm:tick_restore(dt, cur_ped, cur_mover, cur_is_veh, now_s)
 		if done then
@@ -2675,7 +2770,12 @@ local function tick_body()
 		end
 	end
 
-	-- Record ring buffer snapshot ONLY in safe live states (never FROZEN/REWINDING/TELEPORTING/dead/switch/probe-ts!)
+	-- Advance post-exit velocity/engine/calm/deaf retries on every normal tick (IDLE/SLOWMO/FROZEN).
+	if (st == "IDLE" or st == "SLOWMO" or st == "FROZEN") and type(rw.post_exit_step) == "function" then
+		rw:post_exit_step(dt)
+	end
+
+	-- Record timeline snapshot ONLY in safe live states (never FROZEN/REWINDING/TELEPORTING/dead/switch/probe-ts!)
 	if REWIND_ENABLED
 		and fsm:is_recording_allowed()
 		and ped_ok
@@ -2685,9 +2785,15 @@ local function tick_body()
 		and not bm:is_streaming()
 		and cur_mover ~= nil
 	then
-		local wrote = rw:record_tick(t_stamp, dt, segment_id, cur_ped, cur_mover, cur_is_veh, pending_discont, pending_bm_jump, pending_frozen_bound)
-		if wrote then
+		local discont_arg = pending_discont
+		local bm_jump_arg = pending_bm_jump
+		local frozen_bound_arg = pending_frozen_bound
+		local wrote = rw:record_tick(dt, segment_id, cur_ped, cur_mover, cur_is_veh, discont_arg, bm_jump_arg, frozen_bound_arg)
+		-- Consume pending_discont even if wrote==false so a reset never loops every frame.
+		if discont_arg then
 			pending_discont = false
+		end
+		if wrote then
 			pending_bm_jump = false
 			pending_frozen_bound = false
 		end
@@ -2726,10 +2832,25 @@ local function tick_body()
 
 	-- Update HUD via reused snapshot table (rebuild cached strings <= 4 Hz or on change)
 	local rf, rs = fsm:get_flags()
+	local rw_stats = if type(rw.get_hud_stats) == "function" then rw:get_hud_stats() else nil
 	local self_n, world_n, sparse_n = rb:counts()
-	local self_old, self_new = rb:self_oldest_t(), rb:self_newest_t()
-	local w_old, w_new = rb:world_oldest_t(), rb:world_newest_t()
-	local tps = clk.ticks_per_sec
+	local self_sec = 0.0
+	local world_sec = 0.0
+	if type(rw_stats) == "table" then
+		if type(rw_stats.player_samples) == "number" then self_n = rw_stats.player_samples end
+		if type(rw_stats.world_tracks) == "number" then world_n = rw_stats.world_tracks end
+		if type(rw_stats.total_samples) == "number" then sparse_n = rw_stats.total_samples end
+		if type(rw_stats.buffer_span_s) == "number" then
+			self_sec = rw_stats.buffer_span_s
+			world_sec = rw_stats.buffer_span_s
+		end
+	elseif type(rb.buffer_span_s) == "function" then
+		local sp = rb:buffer_span_s(cur_ped)
+		if type(sp) == "number" then
+			self_sec = sp
+			world_sec = sp
+		end
+	end
 	local sm_tel = sm:get_telemetry()
 	local pr_stg, pr_tot, pr_lbl = probe_ref:progress()
 	local sm_status = ""
@@ -2764,9 +2885,9 @@ local function tick_body()
 	hud_snap.probe_total = pr_tot
 	hud_snap.probe_label = pr_lbl
 	hud_snap.self_count = self_n
-	hud_snap.self_sec = (self_old ~= nil and self_new ~= nil) and (math.max(0, clock_mod.u32_diff(self_new, self_old)) / tps) or 0.0
+	hud_snap.self_sec = self_sec
 	hud_snap.world_count = world_n
-	hud_snap.world_sec = (w_old ~= nil and w_new ~= nil) and (math.max(0, clock_mod.u32_diff(w_new, w_old)) / tps) or 0.0
+	hud_snap.world_sec = world_sec
 	hud_snap.sparse_count = sparse_n
 	hud_snap.rewind_enabled = REWIND_ENABLED
 	hud_snap.time_stop_mode = ts:get_mode()
@@ -2830,7 +2951,14 @@ if vise ~= nil and type(vise.on_tick) == "function" then
 			local ok, err = pcall(tick_body)
 			if not ok then
 				local err_t = clock_mod.now_seconds()
-				local se = short_err(err)
+				local oom_hit = is_oom_error(err)
+				if oom_hit then
+					-- Free rewind timeline BEFORE formatting traceback/telemetry strings so recovery succeeds!
+					clear_rewind_history_safe("oom")
+					try_gc_collect()
+					last_oom_recover_s = err_t
+				end
+				local se = if oom_hit then "not enough memory" else short_err(err)
 				record_error("tick: " .. se)
 				slowmo_user_enabled = false
 				if err_t < last_tick_err_cleanup_s or (err_t - last_tick_err_cleanup_s) >= TICK_ERR_CLEANUP_INTERVAL_S then

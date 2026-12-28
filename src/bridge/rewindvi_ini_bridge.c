@@ -2169,7 +2169,6 @@ typedef struct rvi_vm_item_def {
 } rvi_vm_item_def;
 
 static const char *const RVI_VM_OPTS_BACKEND[]    = { "timescale", "focus" };
-static const char *const RVI_VM_OPTS_RW_MODE[]    = { "world", "player" };
 static const char *const RVI_VM_OPTS_RW_ANIM[]    = { "kinematic_vel", "frozen" };
 static const char *const RVI_VM_OPTS_TS_MODE[]    = { "all", "world_only" };
 static const char *const RVI_VM_OPTS_VEH_POLICY[] = { "teleport_vehicle", "exit_vehicle" };
@@ -2227,10 +2226,8 @@ static const rvi_vm_item_def RVI_VM_ITEMS[] = {
     { "slowmo_backend",         "Slow-Mo Backend",          "timescale\nfocus",               VH_ITEM_CHOICE, RVI_VM_STR_CHOICE,  0, 0,   1, 1, RVI_VM_OPTS_BACKEND, 2 },
     { "slowmo_keep_on_action",  "Keep Slow-Mo On Action",   NULL,                             VH_ITEM_TOGGLE, RVI_VM_BOOL,        1, 0,   1, 1, NULL, 0 },
     { "preserve_velocity",      "Return Velocity",          "ZERO\nKEEP",                     VH_ITEM_CHOICE, RVI_VM_BOOL_CHOICE, 1, 0,   1, 1, NULL, 2 },
-    { "rewind_speed_idx",       "Rewind Speed [In Dev]",  "0.5x\n1.0x\n2.0x\n4.0x",         VH_ITEM_CHOICE, RVI_VM_IDX1_CHOICE, 1, 0,   3, 1, NULL, 4 },
-    { "rewind_mode",            "Rewind Mode [In Dev]",   "world\nplayer",                  VH_ITEM_CHOICE, RVI_VM_STR_CHOICE,  0, 0,   1, 1, RVI_VM_OPTS_RW_MODE, 2 },
-    { "rewind_anim_mode",       "Rewind Anim [In Dev]",   "kinematic_vel\nfrozen",          VH_ITEM_CHOICE, RVI_VM_STR_CHOICE,  0, 0,   1, 1, RVI_VM_OPTS_RW_ANIM, 2 },
-    { "world_stream_enabled",   "World Stream",             NULL,                             VH_ITEM_TOGGLE, RVI_VM_BOOL,        1, 0,   1, 1, NULL, 0 },
+    { "rewind_speed_idx",       "Rewind Speed",             "0.5x\n1.0x\n2.0x\n4.0x",         VH_ITEM_CHOICE, RVI_VM_IDX1_CHOICE, 1, 0,   3, 1, NULL, 4 },
+    { "rewind_anim_mode",       "Rewind Anim",              "kinematic_vel\nfrozen",          VH_ITEM_CHOICE, RVI_VM_STR_CHOICE,  0, 0,   1, 1, RVI_VM_OPTS_RW_ANIM, 2 },
     { "time_stop_freeze_world", "Freeze World On Stop",     NULL,                             VH_ITEM_TOGGLE, RVI_VM_BOOL,        1, 0,   1, 1, NULL, 0 },
     { "time_stop_mode",         "Time Stop (world=dev)",  "all\nworld_only",                VH_ITEM_CHOICE, RVI_VM_STR_CHOICE,  0, 0,   1, 1, RVI_VM_OPTS_TS_MODE, 2 },
     { "bookmark_slot",          "Bookmark Slot",            NULL,                             VH_ITEM_SLIDER, RVI_VM_INT,         0, 0,   9, 1, NULL, 0 },
@@ -2249,9 +2246,9 @@ static const rvi_vm_item_def RVI_VM_ITEMS[] = {
     { "key_slowmo",             "Key: Slow-Mo",             RVI_VM_KEY_OPTIONS,               VH_ITEM_CHOICE, RVI_VM_KEY_CHOICE, 76, 0, 104, 1, NULL, RVI_VM_KEY_OPT_COUNT },
     { "key_slowmo_down",        "Key: Slow-Mo Slower",      RVI_VM_KEY_OPTIONS,               VH_ITEM_CHOICE, RVI_VM_KEY_CHOICE, 61, 0, 104, 1, NULL, RVI_VM_KEY_OPT_COUNT },
     { "key_slowmo_up",          "Key: Slow-Mo Faster",      RVI_VM_KEY_OPTIONS,               VH_ITEM_CHOICE, RVI_VM_KEY_CHOICE, 63, 0, 104, 1, NULL, RVI_VM_KEY_OPT_COUNT },
-    { "key_rewind",             "Key: Rewind [In Dev]",   RVI_VM_KEY_OPTIONS,               VH_ITEM_CHOICE, RVI_VM_KEY_CHOICE, 20, 0, 104, 1, NULL, RVI_VM_KEY_OPT_COUNT },
-    { "key_speed_down",         "Key: Rewind - [In Dev]", RVI_VM_KEY_OPTIONS,               VH_ITEM_CHOICE, RVI_VM_KEY_CHOICE, 89, 0, 104, 1, NULL, RVI_VM_KEY_OPT_COUNT },
-    { "key_speed_up",           "Key: Rewind + [In Dev]", RVI_VM_KEY_OPTIONS,               VH_ITEM_CHOICE, RVI_VM_KEY_CHOICE, 90, 0, 104, 1, NULL, RVI_VM_KEY_OPT_COUNT },
+    { "key_rewind",             "Key: Rewind",              RVI_VM_KEY_OPTIONS,               VH_ITEM_CHOICE, RVI_VM_KEY_CHOICE, 20, 0, 104, 1, NULL, RVI_VM_KEY_OPT_COUNT },
+    { "key_speed_down",         "Key: Rewind -",            RVI_VM_KEY_OPTIONS,               VH_ITEM_CHOICE, RVI_VM_KEY_CHOICE, 89, 0, 104, 1, NULL, RVI_VM_KEY_OPT_COUNT },
+    { "key_speed_up",           "Key: Rewind +",            RVI_VM_KEY_OPTIONS,               VH_ITEM_CHOICE, RVI_VM_KEY_CHOICE, 90, 0, 104, 1, NULL, RVI_VM_KEY_OPT_COUNT },
     { "key_bm_save",            "Key: Bookmark Save",       RVI_VM_KEY_OPTIONS,               VH_ITEM_CHOICE, RVI_VM_KEY_CHOICE, 67, 0, 104, 1, NULL, RVI_VM_KEY_OPT_COUNT },
     { "key_bm_restore",         "Key: Bookmark Restore",    RVI_VM_KEY_OPTIONS,               VH_ITEM_CHOICE, RVI_VM_KEY_CHOICE, 68, 0, 104, 1, NULL, RVI_VM_KEY_OPT_COUNT },
     { "key_vel_toggle",         "Key: Velocity Toggle",     RVI_VM_KEY_OPTIONS,               VH_ITEM_CHOICE, RVI_VM_KEY_CHOICE,  0, 0, 104, 1, NULL, RVI_VM_KEY_OPT_COUNT },
@@ -2447,7 +2444,6 @@ static void rvi_vm_seed_from_ini(const char *ini_text, size_t ini_len, int out_v
         if (sec_len == 7u && memcmp(section, "general", 7u) == 0) {
             if (rvi_ascii_ieq_span(kptr, klen, "dev_hud_visible") ||
                 rvi_ascii_ieq_span(kptr, klen, "preserve_velocity") ||
-                rvi_ascii_ieq_span(kptr, klen, "world_stream_enabled") ||
                 rvi_ascii_ieq_span(kptr, klen, "time_stop_freeze_world")) {
                 if (klen < sizeof(cfg_key)) {
                     for (size_t i = 0u; i < klen; ++i) cfg_key[i] = (char)rvi_ascii_lower((unsigned char)kptr[i]);
@@ -2463,9 +2459,7 @@ static void rvi_vm_seed_from_ini(const char *ini_text, size_t ini_len, int out_v
             else if (rvi_ascii_ieq_span(kptr, klen, "keep_on_action")) { memcpy(cfg_key, "slowmo_keep_on_action", 22u); cklen = 21u; }
         } else if (sec_len == 6u && memcmp(section, "rewind", 6u) == 0) {
             if (rvi_ascii_ieq_span(kptr, klen, "speed_idx")) { memcpy(cfg_key, "rewind_speed_idx", 17u); cklen = 16u; }
-            else if (rvi_ascii_ieq_span(kptr, klen, "mode") || rvi_ascii_ieq_span(kptr, klen, "rewind_mode")) {
-                memcpy(cfg_key, "rewind_mode", 12u); cklen = 11u;
-            } else if (rvi_ascii_ieq_span(kptr, klen, "anim_mode") || rvi_ascii_ieq_span(kptr, klen, "rewind_anim_mode")) {
+            else if (rvi_ascii_ieq_span(kptr, klen, "anim_mode") || rvi_ascii_ieq_span(kptr, klen, "rewind_anim_mode")) {
                 memcpy(cfg_key, "rewind_anim_mode", 17u); cklen = 16u;
             }
         } else if (sec_len == 8u && memcmp(section, "bookmark", 8u) == 0) {

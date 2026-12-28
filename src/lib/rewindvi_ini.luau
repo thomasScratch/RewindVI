@@ -366,9 +366,8 @@ function M.serialize(cfg: any, keys_mod: any?, extras: any?): string
 		"experimental = " .. exp_val,
 		"dev_hud_visible = " .. fmt_bool(dev_hud, true),
 		"preserve_velocity = " .. fmt_bool(preserve_vel, true),
-		"world_stream_enabled = " .. fmt_bool(c.world_stream_enabled, true),
-		"world_max_entities = " .. fmt_int(c.world_max_entities, 16),
-		"world_scan_radius = " .. fmt_float_clean(c.world_scan_radius, 85.0),
+		"world_max_entities = " .. fmt_int(c.world_max_entities, 48),
+		"world_scan_radius = " .. fmt_float_clean(c.world_scan_radius, 120.0),
 		"time_stop_freeze_world = " .. fmt_bool(c.time_stop_freeze_world, true),
 		"probe_enabled = " .. fmt_bool(c.probe_enabled, true),
 		"probe_build_id = " .. fmt_int(c.probe_build_id, 1794606036),
@@ -390,15 +389,6 @@ function M.serialize(cfg: any, keys_mod: any?, extras: any?): string
 	lines[#lines + 1] = "restore_meter_on_exit = " .. fmt_bool(c.restore_meter_on_exit, true)
 	append_extra_keys(lines, extra_keys, "slowmo")
 
-	local rw_mode_raw = if type(c.rewind_mode) == "string" then string.lower(trim(c.rewind_mode)) else nil
-	local rw_mode: string
-	if rw_mode_raw == "player" or rw_mode_raw == "world" then
-		rw_mode = rw_mode_raw
-	elseif c.world_stream_enabled == false then
-		rw_mode = "player"
-	else
-		rw_mode = "world"
-	end
 	local rw_anim_raw = if type(c.rewind_anim_mode) == "string" then string.lower(trim(c.rewind_anim_mode)) else "kinematic_vel"
 	local rw_anim_mode = if rw_anim_raw == "frozen" then "frozen" else "kinematic_vel"
 
@@ -406,7 +396,7 @@ function M.serialize(cfg: any, keys_mod: any?, extras: any?): string
 	lines[#lines + 1] = "[Rewind]"
 	lines[#lines + 1] = "speeds = " .. fmt_speeds(c.rewind_speeds)
 	lines[#lines + 1] = "speed_idx = " .. fmt_int(c.rewind_speed_idx, 2)
-	lines[#lines + 1] = "mode = " .. rw_mode
+	lines[#lines + 1] = "horizon_s = " .. fmt_float_clean(c.rewind_horizon_s, 15.0)
 	lines[#lines + 1] = "anim_mode = " .. rw_anim_mode
 	append_extra_keys(lines, extra_keys, "rewind")
 
@@ -671,10 +661,13 @@ function M.apply_to_config(ini_text: any, base_cfg: any, keys_mod: any?): (any, 
 			has_preserve_vel = true
 			cfg.bookmark_mode = if cfg.preserve_velocity then "kinetic" else "static"
 		end
-		apply_bool(g, "world_stream_enabled", nil, cfg, "world_stream_enabled", "[General].world_stream_enabled", warnings, seen)
+		-- Silently ignore legacy world_stream_enabled (removed in unified rewind) with zero warnings/extras.
+		if g.world_stream_enabled ~= nil then
+			seen.world_stream_enabled = true
+		end
 		local wm = pick_raw(g, { "world_max_entities" }, seen)
 		if wm ~= nil then
-			local v = parse_num_clamped(wm, 0, 32, true, "[General].world_max_entities", warnings)
+			local v = parse_num_clamped(wm, 0, 64, true, "[General].world_max_entities", warnings)
 			if v ~= nil then cfg.world_max_entities = v end
 		end
 		local wr = pick_raw(g, { "world_scan_radius" }, seen)
@@ -771,14 +764,19 @@ function M.apply_to_config(ini_text: any, base_cfg: any, keys_mod: any?): (any, 
 		elseif type(cfg.rewind_speed_idx) == "number" and cfg.rewind_speed_idx > max_idx then
 			cfg.rewind_speed_idx = max_idx
 		end
-		local rm_raw = pick_raw(rw, { "mode", "rewind_mode" }, seen)
-		if rm_raw ~= nil then
-			local low = string.lower(trim(rm_raw))
-			if low == "world" or low == "player" then
-				cfg.rewind_mode = low
-			else
-				warnings[#warnings + 1] = string.format("[Rewind].mode: invalid value '%s'", rm_raw)
+		local hz_raw = pick_raw(rw, { "horizon_s", "rewind_horizon_s" }, seen)
+		if hz_raw ~= nil then
+			local v = parse_num_clamped(hz_raw, 2.0, 60.0, false, "[Rewind].horizon_s", warnings)
+			if v ~= nil then
+				cfg.rewind_horizon_s = v
 			end
+		end
+		-- Silently ignore legacy mode / rewind_mode (removed in unified rewind) with zero warnings/extras.
+		if rw.mode ~= nil then
+			seen.mode = true
+		end
+		if rw.rewind_mode ~= nil then
+			seen.rewind_mode = true
 		end
 		local ram_raw = pick_raw(rw, { "anim_mode", "rewind_anim_mode" }, seen)
 		if ram_raw ~= nil then

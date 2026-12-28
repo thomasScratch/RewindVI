@@ -96,7 +96,6 @@ M.H = {
 	GET_PLAYER_WANTED_LEVEL = "0xF6740262543ACD06", -- "h->i32" (verified-medium, player ped handle)
 	VI_RAISE_PLAYER_WANTED_LEVEL = "0x88C97E5E37D82C5F", -- "h,i32->" (inferred-medium, live: (ped, 0) clears stars)
 	IS_ENTITY_ON_FIRE = "0x31DA83C1E4283C8E", -- "h->b" (corroborated)
-	-- NOTE: FIRE::STOP_ENTITY_FIRE (0x3BF3E1677C6F8AE2) is aliased to SET_ENTITY_COLLISION (fall-through risk) and intentionally omitted!
 	STOP_FIRE_IN_RANGE = "0x42BDE8F724C70DB8", -- "v3,f32->" (corroborated, 3 cells)
 	GET_VEHICLE_PED_IS_USING = "0xE5D157829F6B52FE", -- "h,b->h"
 	GET_VEHICLE_PED_IS_ENTERING = "0x27C85A0306D96E51", -- "h,b->h"
@@ -180,6 +179,102 @@ M.H = {
 	DISABLE_ALL_CONTROL_ACTIONS = "0xEF835089D65467A5", -- "i32->" (VH unnamed, RVA 0x4BC9550; external name not in VH table)
 	DISABLE_CONTROL_ACTION = "0xF863094301664992", -- "i32,u32,b->" (VH verified-high, RVA 0x4BC94F0)
 	ENABLE_CONTROL_ACTION = "0xA29B3EAACAEDDFDA", -- "i32,u32,b->" (VH verified-high, RVA 0x4BC9A60)
+
+	-- Rewind natives (build 1794606036; hashes verified from modpapi/scripthook-vi NativeDB, CC BY 4.0)
+	-- Entity
+	_IS_ENTITY_FROZEN = "0xA848BFF0F7C2B682", -- "h->b" (guide; IS_ENTITY_FROZEN absent)
+	GET_ENTITY_TYPE = "0x5B994B1F68096953", -- "h->u32" (corroborated; Hash return: 1=ped, 2=veh, 3=obj)
+	SET_ENTITY_VISIBLE = "0x37B27ED0E86B4B03", -- "h,b->" (corroborated; 2 params on GTA VI)
+	SET_ENTITY_INVINCIBLE = "0x3BD903475A3C78C9", -- "h,b->" (verified-medium)
+	SET_ENTITY_COLLISION = "0xF6BAC47309907DF6", -- "h,b,b,b->" (corroborated; ent, toggle, keepPhysics, p3)
+	DETACH_ENTITY = "0x4071352C9B321629", -- "h,b,b->" (corroborated; ent, dynamic, collision)
+	ATTACH_ENTITY_TO_ENTITY = "0x54F86920946442C7", -- "h,h,i32,v3,v3,b,b,b,b,i32->" (corroborated; 14 cells)
+	SET_ENTITY_AS_MISSION_ENTITY = "0xF7D1A79123E63D77", -- "h,b,b->" (corroborated; ent, p1, p2)
+	DELETE_ENTITY = "0x42E65B68B32C7387", -- "sbuf->" (corroborated; Any = Entity* 16B handle buf)
+	IS_ENTITY_AN_OBJECT = "0x5C8A0210F5D85AB9", -- "h->b" (corroborated)
+	IS_ENTITY_ATTACHED = "0x40A63F48119529C5", -- "h->b" (corroborated)
+	GET_ENTITY_ATTACHED_TO = "0x75A99B7EA928EC77", -- "h->h" (corroborated)
+	IS_ENTITY_A_MISSION_ENTITY = "0xB24B442EEC7E6F09", -- "h->b" (corroborated)
+	SET_ENTITY_AS_NO_LONGER_NEEDED = "0xE9D4698BB68E2D07", -- "sbuf->" (corroborated; Any = Entity* 16B handle buf)
+	STOP_ENTITY_FIRE = "0x3BF3E1677C6F8AE2", -- "h,b,b->" (corroborated; distinct from SET_ENTITY_COLLISION 0xF6BAC47309907DF6; pass true,true)
+
+	-- Ped
+	RESURRECT_PED = "0x74639FCA8E43717C", -- "h->" (corroborated)
+	REVIVE_INJURED_PED = "0x773266317275327C", -- "h->" (corroborated)
+	CLEAR_PED_BLOOD_DAMAGE = "0x5A5BA7E8701DD98A", -- "h->" (corroborated)
+	CLEAR_PED_SECONDARY_TASK = "0x06DF28F8E8931309", -- "h->" (corroborated)
+	SET_PED_INTO_VEHICLE = "0x61E3F9C208A4F29D", -- "h,h,i32->" (corroborated; ped, veh, seat; -1=driver)
+	GET_PED_IN_VEHICLE_SEAT = "0x8F49AC9944BF22DD", -- "h,i32->h" (corroborated; veh, seat)
+	SET_BLOCKING_OF_NON_TEMPORARY_EVENTS = "0x9268240B607556B2", -- "h,b->" (corroborated)
+	SET_PED_CAN_RAGDOLL = "0xA95AB1D54ED7C88F", -- "h,b->" (corroborated)
+	IS_PED_DEAD_OR_DYING = "0x7736AFC7CCE82124", -- "h,b->b" (corroborated)
+	TASK_WANDER_STANDARD = "0xD8B095E444631F88", -- "h,f32,i32->" (corroborated)
+	TASK_VEHICLE_DRIVE_WANDER = "0x62CC82FFB7FEBD6A", -- "h,h,f32,u32,b->" (corroborated; GTA VI driving style 0x104083)
+	SET_PED_AS_NO_LONGER_NEEDED = "0xC9AB631CDA6A22BD", -- "sbuf->" (corroborated; Any = Entity* 16B handle buf)
+
+	-- Events, Density & Screen
+	SUPPRESS_SHOCKING_EVENTS_NEXT_FRAME = "0xB1B1B1967B66B052", -- "->" (corroborated)
+	REMOVE_ALL_SHOCKING_EVENTS = "0xD546F23B2B85E973", -- "b->" (corroborated)
+	REMOVE_DECALS_IN_RANGE = "0xFD6FD4BF7921A605", -- "v3,f32->" (corroborated)
+	SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME = "0x03D84ECC9F9C8B14", -- "f32->" (corroborated)
+	SET_PED_DENSITY_MULTIPLIER_THIS_FRAME = "0x20E10293D13ADD21", -- "f32->" (inferred-medium)
+	SET_RANDOM_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME = "0x6F1E15F3E06E2BBB", -- "f32->" (corroborated)
+	SET_PARKED_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME = "0xC729E2B501205689", -- "f32->" (corroborated)
+	IS_SCREEN_FADED_OUT = "0x20D007B80AB8D37F", -- "->b" (corroborated)
+
+	-- Vehicle
+	SET_VEHICLE_UNDRIVEABLE = "0x8EC5D56B9177B454", -- "h,b->" (corroborated; guard if missing driveable component)
+	SET_VEHICLE_WHEELS_CAN_BREAK = "0xFD8A04887C6EC83B", -- "h,b->" (corroborated)
+	GET_VEHICLE_NUM_OF_BROKEN_LOOSEN_PARTS = "0x44D7211106D733B8", -- "h->f32" (inferred-medium; 1.0=intact, drops when loosened; no setter)
+	SET_VEHICLE_SIREN = "0x1B9107B9A2DDFF65", -- "h,b->" (inferred-high; shares hash only with unnamed alias _0x1B9107B9A2DDFF65)
+	IS_VEHICLE_SIREN_ON = "0x2BD8340A7E0612F6", -- "h->b" (inferred-medium)
+	SET_VEHICLE_ALARM = "0xAF1B44ADE11A2AB3", -- "h,b->" (inferred-medium)
+	IS_VEHICLE_ALARM_ACTIVATED = "0xBADBA0A62170658B", -- "h->b" (inferred-medium)
+	SET_VEHICLE_DOORS_LOCKED = "0xF8A2AA2669087595", -- "h,i32->" (corroborated)
+	GET_VEHICLE_DOOR_LOCK_STATUS = "0xB0DB962C379802EB", -- "h->i32" (corroborated)
+	SET_VEHICLE_HANDBRAKE = "0x3B1668EF6E41AE51", -- "h,b->" (corroborated)
+	SET_VEHICLE_KEEP_ENGINE_ON_WHEN_ABANDONED = "0x17C5DC7CEAB64580", -- "h,b->" (corroborated)
+	SET_VEHICLE_AS_NO_LONGER_NEEDED = "0xBE729DC69D64058B", -- "sbuf->" (corroborated; Any = Entity* 16B handle buf)
+
+	-- Object
+	HAS_OBJECT_BEEN_BROKEN = "0xB633BC1D754048F3", -- "h,b->b" (corroborated)
+	FIX_OBJECT_FRAGMENT = "0xB83742EA063E97EC", -- "h->" (corroborated)
+	SET_ACTIVATE_OBJECT_PHYSICS_AS_SOON_AS_IT_IS_UNFROZEN = "0x106F150ABF9EC807", -- "h,b->" (corroborated)
+
+	-- Wanted / Law
+	GET_MAX_WANTED_LEVEL = "0x1D4867B52FB3052E", -- "->i32" (corroborated)
+	SET_MAX_WANTED_LEVEL = "0x11DC91E6D75B42D3", -- "i32->" (verified-high)
+	_SET_DISABLE_PLAYER_WANTED_LEVEL = "0xC6E004E4798B2EC7", -- "h,b->" (guide; player ped handle)
+	CANCEL_ALL_POLICE_REPORTS = "0x898F4E904B06F050", -- "->" (corroborated)
+	GET_WANTED_SCORE = "0xB7E09B7422A029FE", -- "h->i32" (corroborated)
+
+	-- Weapon / Loadout
+	GET_CURRENT_PED_WEAPON = "0x465FE2ABC5781BB4", -- "h,sbuf,i32,b->b" (corroborated; p1=Hash* 4B out-param)
+	SET_CURRENT_PED_WEAPON = "0xAB6883F352096D4D", -- "h,u32,b,i32,b,b,i32->" (corroborated; ped, weapon, equipNow, 0, false, false, 0)
+	HAS_PED_GOT_WEAPON = "0x770BD74372134FD0", -- "h,u32,i32,b->b" (corroborated)
+	_HIDE_PED_WEAPONS = "0x21C39C1303337791", -- "h,i32,b->" (guide; (ped, 2, true) for empty hands — WEAPON_UNARMED is a no-op)
+	GET_PED_AMMO_BY_TYPE = "0xAA86B93EC62DDFCE", -- "h,u32->i32" (corroborated)
+	SET_PED_AMMO_BY_TYPE = "0xEE189281A02E1E0F", -- "h,u32,i32,u32->" (corroborated; ped, ammoType, ammo, p3)
+	-- Omitted mistyped GUID natives (raw build-1794606036 sigs, unsafe if called with u32/Hash):
+	--   GET_PED_WEAPON_GUID_AT_ATTACH_POINT 0xA71ADD9A96D61DDE: raw "h,sbuf,i32,b->b" (p1 is 16B outGuid*, mistyped as int)
+	--   SET_AMMO_IN_CLIP                    0x29A34B68232D56CB: raw "h,sbuf,i32->b"   (p1 is 16B guid*, mistyped as Hash)
+	--   _GET_AMMO_IN_CLIP_BY_INVENTORY_UID  0x767F0AE99870FF7A: raw "h,sbuf,sbuf->b"  (p1=i32* outClip, p2=16B guid*; GET_AMMO_IN_CLIP absent)
+
+	-- Camera
+	CREATE_CAMERA = "0x15B993B9A8320786", -- "u32,b->i32" (corroborated)
+	DESTROY_CAM = "0x2802AEBAB1981F49", -- "i32,b->" (corroborated)
+	SET_CAM_ACTIVE = "0x9EC7FF3778D6A435", -- "i32,b->" (corroborated)
+	SET_CAM_COORD = "0x611B6219061182BE", -- "i32,v3,b->" (corroborated; extra trailing BOOL p2 on GTA VI)
+	SET_CAM_ROT = "0xF52878E69C20597E", -- "i32,v3,i32,b->" (corroborated; cam, rot, order=2, p3=false)
+	SET_CAM_FOV = "0x77262BD6D89991A6", -- "i32,f32->" (corroborated)
+	SET_CAM_NEAR_CLIP = "0x8D59EC9B56DBFD7D", -- "i32,f32->" (corroborated)
+	RENDER_SCRIPT_CAMS = "0x1B6BD1B0CCD7EE98", -- "b,b,i32,b,b,i32->" (corroborated; render, ease, easeTimeMs, p3, p4, p5)
+	IS_GAMEPLAY_CAM_RENDERING = "0xB7CB1BED799F158E", -- "->b" (corroborated)
+	GET_FINAL_RENDERED_CAM_COORD = "0x13D4BE90ACAD1FDA", -- "->v3" (corroborated)
+	GET_FINAL_RENDERED_CAM_ROT = "0x7A22D9359FD97A42", -- "i32->v3" (corroborated)
+	GET_FINAL_RENDERED_CAM_FOV = "0xE1AF7095FB508868", -- "->f32" (corroborated)
+	STOP_GAMEPLAY_CAM_SHAKING = "0x6F049A061F21BC2D", -- "b->" (corroborated)
+	IS_LOOK_INVERTED = "0xED7FFEF28849EDAC", -- "->b" (corroborated)
 }
 
 -- GTA VI PAD:: input group indices (RAGE standard: 0 = PLAYER_CONTROL, 2 = FRONTEND_CONTROL)
@@ -373,7 +468,6 @@ M.cal = {
 	rotvel_is_angular = true,
 	col_disable_arg = false, -- polarity for disabled arg in (ent, col, keepPhys)
 	vel_set_mode = "entity_vel", -- "entity_vel" | "forward_proj" | "none"
-	use_world_stream = true,
 	rewind_wheel_spin_ok = true,
 	eng_hp_is_int = nil, -- auto-detected boolean by rewindvi_rewind
 	petrol_hp_is_int = nil, -- auto-detected boolean by rewindvi_rewind
@@ -571,7 +665,6 @@ local function validate_cal_field(k: string, v: any): boolean
 		or k == "heading_is_deg"
 		or k == "rotvel_is_angular"
 		or k == "col_disable_arg"
-		or k == "use_world_stream"
 		or k == "rewind_wheel_spin_ok"
 		or k == "eng_hp_is_int"
 		or k == "petrol_hp_is_int"

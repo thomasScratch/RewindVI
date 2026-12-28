@@ -84,11 +84,11 @@ function Fsm:reset_to_idle(reason: string?)
 	end
 end
 
-local function check_can_rewind(cbs: any): boolean
+local function check_can_rewind(cbs: any, payload: any?): boolean
 	if cbs == nil or type(cbs.can_rewind) ~= "function" then
 		return false
 	end
-	return cbs.can_rewind() == true
+	return cbs.can_rewind(payload) == true
 end
 
 local function check_can_restore(cbs: any, payload: any?): boolean
@@ -136,12 +136,22 @@ function Fsm:dispatch(event: string, payload: any?): (boolean, string)
 			call_cb(cbs, "enter_slowmo", "IDLE", payload)
 			return (self.state ~= s), self.state
 		elseif event == "rewind_start" then
-			if not check_can_rewind(cbs) then
+			if not check_can_rewind(cbs, payload) then
 				return false, self.state
 			end
+			local prev_rf = self.resume_frozen
+			local prev_rs = self.resume_slowmo
 			self.state = "REWINDING"
-			self.transition_count += 1
-			call_cb(cbs, "enter_rewind", "IDLE", payload)
+			local res = call_cb(cbs, "enter_rewind", "IDLE", payload)
+			if res == false or res == "error" then
+				self.resume_frozen = prev_rf
+				self.resume_slowmo = prev_rs
+				self.state = "IDLE"
+				return (self.state ~= s), self.state
+			end
+			if self.state == "REWINDING" then
+				self.transition_count += 1
+			end
 			return (self.state ~= s), self.state
 		elseif event == "save_bm" then
 			call_cb(cbs, "save_bookmark", "IDLE", payload)
@@ -192,14 +202,24 @@ function Fsm:dispatch(event: string, payload: any?): (boolean, string)
 			call_cb(cbs, "enter_slowmo", "FROZEN", payload)
 			return (self.state ~= s), self.state
 		elseif event == "rewind_start" then
-			if not check_can_rewind(cbs) then
+			if not check_can_rewind(cbs, payload) then
 				return false, self.state
 			end
 			-- Strict stack preservation: preserve resume_slowmo!
+			local prev_rf = self.resume_frozen
+			local prev_rs = self.resume_slowmo
 			self.resume_frozen = true
 			self.state = "REWINDING"
-			self.transition_count += 1
-			call_cb(cbs, "enter_rewind", "FROZEN", payload)
+			local res = call_cb(cbs, "enter_rewind", "FROZEN", payload)
+			if res == false or res == "error" then
+				self.resume_frozen = prev_rf
+				self.resume_slowmo = prev_rs
+				self.state = "FROZEN"
+				return (self.state ~= s), self.state
+			end
+			if self.state == "REWINDING" then
+				self.transition_count += 1
+			end
 			return (self.state ~= s), self.state
 		elseif event == "save_bm" then
 			call_cb(cbs, "save_bookmark", "FROZEN", payload)
@@ -257,14 +277,25 @@ function Fsm:dispatch(event: string, payload: any?): (boolean, string)
 			call_cb(cbs, "exit_slowmo", "IDLE")
 			return (self.state ~= s), self.state
 		elseif event == "rewind_start" then
-			if not check_can_rewind(cbs) then
+			if not check_can_rewind(cbs, payload) then
 				return false, self.state
 			end
+			local prev_rf = self.resume_frozen
+			local prev_rs = self.resume_slowmo
 			self.resume_slowmo = true
 			self.state = "REWINDING"
-			self.transition_count += 1
 			call_cb(cbs, "suspend_slowmo", "REWINDING")
-			call_cb(cbs, "enter_rewind", "SLOWMO", payload)
+			local res = call_cb(cbs, "enter_rewind", "SLOWMO", payload)
+			if res == false or res == "error" then
+				self.resume_frozen = prev_rf
+				self.resume_slowmo = prev_rs
+				self.state = "SLOWMO"
+				call_cb(cbs, "enter_slowmo", "REWINDING_ABORT", payload)
+				return (self.state ~= s), self.state
+			end
+			if self.state == "REWINDING" then
+				self.transition_count += 1
+			end
 			return (self.state ~= s), self.state
 		elseif event == "save_bm" then
 			call_cb(cbs, "save_bookmark", "SLOWMO", payload)

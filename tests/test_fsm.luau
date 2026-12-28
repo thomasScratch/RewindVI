@@ -557,6 +557,72 @@ local function test_restore_rollback_instant_and_defect26()
 	end
 end
 
+local function test_enter_rewind_rollback()
+	for _, fail_ret in ipairs({ false, "error" }) do
+		-- IDLE: failed enter_rewind stays IDLE without bumping transition_count
+		local log_i = {}
+		local fsm_i = FsmMod.new({
+			can_rewind = function() return true end,
+			enter_rewind = function(from)
+				table.insert(log_i, "enter_rewind:" .. from)
+				return fail_ret
+			end,
+			force_cleanup = function(ev) table.insert(log_i, "cleanup:" .. tostring(ev)) end,
+		})
+		local ch, st = fsm_i:dispatch("rewind_start")
+		assert_eq(ch, false, "IDLE enter_rewind fail changed=false")
+		assert_eq(st, "IDLE", "IDLE enter_rewind fail stays IDLE")
+		assert_eq(fsm_i:get_transition_count(), 0, "IDLE enter_rewind fail no transition")
+		assert_eq(#log_i, 1, "IDLE enter_rewind fail did not call force_cleanup")
+
+		-- FROZEN (with resume_slowmo=true): failed enter_rewind stays FROZEN & preserves resume_slowmo!
+		local log_f = {}
+		local fsm_f = FsmMod.new({
+			can_rewind = function() return true end,
+			enter_rewind = function(from)
+				table.insert(log_f, "enter_rewind:" .. from)
+				return fail_ret
+			end,
+			exit_frozen = function() table.insert(log_f, "exit_frozen") end,
+			force_cleanup = function(ev) table.insert(log_f, "cleanup:" .. tostring(ev)) end,
+		})
+		fsm_f:dispatch("slowmo")
+		fsm_f:dispatch("freeze")
+		local tc_f = fsm_f:get_transition_count()
+		ch, st = fsm_f:dispatch("rewind_start")
+		assert_eq(ch, false, "FROZEN enter_rewind fail changed=false")
+		assert_eq(st, "FROZEN", "FROZEN enter_rewind fail stays FROZEN")
+		check_state(fsm_f, "FROZEN", false, true, "FROZEN enter_rewind fail preserves flags")
+		assert_eq(fsm_f:get_transition_count(), tc_f, "FROZEN enter_rewind fail no transition")
+		assert_eq(#log_f, 1, "FROZEN enter_rewind fail never tore down Time Stop")
+
+		-- SLOWMO: failed enter_rewind rolls back to SLOWMO and resumes slowmo via REWINDING_ABORT
+		local log_s = {}
+		local fsm_s = FsmMod.new({
+			can_rewind = function() return true end,
+			suspend_slowmo = function(to) table.insert(log_s, "suspend:" .. tostring(to)) end,
+			enter_rewind = function(from)
+				table.insert(log_s, "enter_rewind:" .. from)
+				return fail_ret
+			end,
+			enter_slowmo = function(from) table.insert(log_s, "enter_slowmo:" .. tostring(from)) end,
+			force_cleanup = function(ev) table.insert(log_s, "cleanup:" .. tostring(ev)) end,
+		})
+		fsm_s:dispatch("slowmo")
+		table.clear(log_s)
+		local tc_s = fsm_s:get_transition_count()
+		ch, st = fsm_s:dispatch("rewind_start")
+		assert_eq(ch, false, "SLOWMO enter_rewind fail changed=false")
+		assert_eq(st, "SLOWMO", "SLOWMO enter_rewind fail stays SLOWMO")
+		check_state(fsm_s, "SLOWMO", false, false, "SLOWMO enter_rewind fail preserves flags")
+		assert_eq(fsm_s:get_transition_count(), tc_s, "SLOWMO enter_rewind fail no transition")
+		assert_eq(log_s[1], "suspend:REWINDING", "SLOWMO enter_rewind suspend called")
+		assert_eq(log_s[2], "enter_rewind:SLOWMO", "SLOWMO enter_rewind attempted")
+		assert_eq(log_s[3], "enter_slowmo:REWINDING_ABORT", "SLOWMO enter_rewind resumed on abort")
+		assert_eq(#log_s, 3, "SLOWMO enter_rewind fail never called force_cleanup")
+	end
+end
+
 local function test_config_defaults_and_offline_storage()
 	local cfg = ConfigMod.reset_defaults()
 	assert_eq(cfg.key_freeze, 0x5A, "Z")
@@ -570,7 +636,7 @@ local function test_config_defaults_and_offline_storage()
 	assert_eq(cfg.key_shift, 0x10, "SHIFT")
 	assert_eq(cfg.slowmo_backend, "timescale", "default backend is timescale")
 	assert_eq(cfg.time_stop_mode, "all", "default time_stop_mode is all")
-	assert_eq(cfg.world_max_entities, 16, "max 16 world entities")
+	assert_eq(cfg.world_max_entities, 48, "max 48 world entities default")
 	assert_eq(cfg.probe_build_id, 1794606036, "build id")
 	assert_eq(cfg.self_test_error_trigger, false, "error trigger off by default")
 
@@ -612,7 +678,7 @@ local function test_config_defaults_and_offline_storage()
 	assert_eq(bad.time_stop_mode, "all", "invalid time_stop_mode fallback to all")
 	local wo_cfg = ConfigMod.sanitize({ time_stop_mode = "world_only" })
 	assert_eq(wo_cfg.time_stop_mode, "world_only", "time_stop_mode=world_only accepted")
-	assert_eq(bad.world_max_entities, 32, "world_max_entities clamped to 32")
+	assert_eq(bad.world_max_entities, 64, "world_max_entities clamped to 64")
 	assert_eq(bad.rewind_speed_idx, 4, "rewind_speed_idx clamped to len")
 	assert_eq(bad.bookmark_mode, "kinetic", "invalid bookmark_mode fallback matches preserve_velocity=true")
 	assert_eq(bad.bookmark_timeout_s, 1.0, "timeout clamped min 1.0")
@@ -627,6 +693,7 @@ test_slowmo_and_rewind_toggles()
 test_teleport_ignores_and_timeout()
 test_panic_and_external_from_every_state()
 test_restore_rollback_instant_and_defect26()
+test_enter_rewind_rollback()
 test_config_defaults_and_offline_storage()
 
 print(string.format("test_fsm PASS (%d assertions passed, %d failed)", passed, failed))

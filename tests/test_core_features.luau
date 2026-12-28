@@ -54,6 +54,12 @@ do
 
 	local d = Config.reset_defaults()
 	assert_eq(d.ui_mode, "vicemenu", "default ui_mode is vicemenu")
+	assert_eq(d.experimental, "off", "default experimental is off (gates world_only Time Stop only)")
+	assert_eq(d.rewind_mode, nil, "rewind_mode removed")
+	assert_eq(d.world_stream_enabled, nil, "world_stream_enabled removed")
+	assert_near(d.rewind_horizon_s, 15.0, 1e-6, "default rewind_horizon_s is 15.0")
+	assert_eq(d.world_max_entities, 48, "default world_max_entities is 48")
+	assert_near(d.world_scan_radius, 120.0, 1e-6, "default world_scan_radius is 120.0")
 	assert_eq(Config.sanitize({ ui_mode = "NATIVE" }).ui_mode, "native", "sanitize accepts NATIVE")
 	assert_eq(Config.sanitize({ ui_mode = "vice" }).ui_mode, "vicemenu", "sanitize normalizes vice -> vicemenu")
 	assert_eq(Config.sanitize({ ui_mode = "invalid" }).ui_mode, "vicemenu", "sanitize rejects invalid ui_mode")
@@ -61,6 +67,16 @@ do
 	local ini_txt, err = Config.export_ini(d, Keys)
 	assert_eq(err, nil, "export_ini succeeds")
 	assert_true(string.find(ini_txt :: string, "[General]\nui_mode = vicemenu\n", 1, true) ~= nil, "ui_mode serialized under [General]")
+	assert_true(string.find(ini_txt :: string, "horizon_s = 15.0", 1, true) ~= nil, "horizon_s serialized under [Rewind]")
+	assert_eq(string.find(ini_txt :: string, "world_stream_enabled", 1, true), nil, "world_stream_enabled absent from INI")
+	assert_eq(string.find(ini_txt :: string, "[Rewind]\nspeeds = 0.5, 1.0, 2.0, 4.0\nspeed_idx = 2\nhorizon_s = 15.0\n", 1, true) ~= nil, true, "unified [Rewind] section has no mode key")
+
+	-- Legacy INI keys load cleanly without error/warning and are not re-serialized
+	local leg_cfg, leg_w = Config.apply_ini_text("[General]\nworld_stream_enabled = false\n[Rewind]\nmode = player\n", d, Keys)
+	assert_eq(#(leg_w :: { string }), 0, "legacy rewind keys load with 0 warnings")
+	assert_eq(leg_cfg.rewind_mode, nil, "legacy mode dropped")
+	assert_eq(leg_cfg.world_stream_enabled, nil, "legacy world_stream_enabled dropped")
+	Config.clear_ini_extras()
 
 	local applied_native, w_n = Config.apply_ini_text("[General]\nui_mode = native\n", d, Keys)
 	assert_eq(applied_native.ui_mode, "native", "apply_ini_text parses ui_mode=native")
@@ -73,6 +89,8 @@ do
 	local m = Menu.new({ cfg = d, keys = Keys, config = Config, auto_attach = false })
 	for i = 1, #m.rows do
 		assert_true(m.rows[i].key ~= "ui_mode", "native menu has no ui_mode row")
+		assert_true(m.rows[i].key ~= "rewind_mode", "native menu has no rewind_mode row")
+		assert_true(m.rows[i].key ~= "world_stream_enabled", "native menu has no world_stream_enabled row")
 	end
 
 	cfg_env.require = orig_req

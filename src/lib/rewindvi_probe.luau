@@ -113,7 +113,6 @@ local function make_default_results(build_id: number)
 		rotvel_is_angular = natives.cal.rotvel_is_angular,
 		col_disable_arg = natives.cal.col_disable_arg,
 		vel_set_mode = natives.cal.vel_set_mode,
-		use_world_stream = natives.cal.use_world_stream,
 		probe_done = false,
 		probe_build = build_id,
 		-- Extra diagnostics (JSON-safe)
@@ -266,7 +265,6 @@ function M:get_cache()
 		rotvel_is_angular = r.rotvel_is_angular,
 		col_disable_arg = r.col_disable_arg,
 		vel_set_mode = r.vel_set_mode,
-		use_world_stream = r.use_world_stream,
 		probe_done = r.probe_done,
 		probe_build = r.probe_build,
 	}
