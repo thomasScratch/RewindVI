@@ -261,7 +261,7 @@ std::vector<GroundMark> g_marks;
 Burn g_burns[kMaxBurns]{};
 bool g_burnsKnown = false;
 
-// ---- Safe pod reading helpers ----
+// ---- Safe pod reading helpers & prologue cache ----
 template <typename T>
 inline T loadPod(const void* ptr) noexcept {
     T val{};
@@ -274,7 +274,62 @@ inline void storePod(void* ptr, const T& val) noexcept {
     std::memcpy(ptr, &val, sizeof(T));
 }
 
+inline bool useDirectRead() noexcept {
+    return mem::testOps().read == nullptr;
+}
+
+// Per-image tri-state prologue cache (0=unchecked, 1=ok, 2=bad).
+// Bypassed entirely when offline testOps are active so tests mutating fake images never observe stale flags.
+struct PrologueCache {
+    uintptr_t img = 0;
+    size_t sz = 0;
+    uint8_t entityOf = 0;
+    uint8_t handleAndPlace = 0;
+    uint8_t fragRefFns = 0;
+    uint8_t fragFixFns = 0;
+    uint8_t handlePoolRef = 0;
+    uint8_t projectilePoolRef = 0;
+    uint8_t bulletRef = 0;
+    uint8_t maskRead = 0;
+    uint8_t trainOf = 0;
+    uint8_t wheelComp = 0;
+    uint8_t engineOf = 0;
+    uint8_t driveableOf = 0;
+    uint8_t lightsFns = 0;
+};
+
+PrologueCache g_pcache{};
+
+void resetPrologueCache() noexcept {
+    g_pcache = PrologueCache{};
+}
+
+inline bool cacheAvailable() noexcept {
+    const auto& ops = mem::testOps();
+    return ops.fakeBase == 0 && ops.read == nullptr;
+}
+
+template <typename CheckFn>
+inline bool cachedCheck(uint8_t& slot, uintptr_t img, size_t sz, CheckFn&& check) noexcept {
+    if (!cacheAvailable()) {
+        return check();
+    }
+    if (g_pcache.img != img || g_pcache.sz != sz) {
+        g_pcache = PrologueCache{};
+        g_pcache.img = img;
+        g_pcache.sz = sz;
+    }
+    if (slot == 0) {
+        slot = check() ? 1u : 2u;
+    }
+    return slot == 1u;
+}
+
 inline uintptr_t supportedGame(size_t* outSize = nullptr) noexcept {
+    if (cacheAvailable() && g_pcache.img != 0 && g_pcache.sz != 0) {
+        if (outSize != nullptr) *outSize = g_pcache.sz;
+        return g_pcache.img;
+    }
     if (!mem::isBuildSupported()) {
         if (outSize != nullptr) *outSize = 0;
         return 0;
@@ -282,44 +337,135 @@ inline uintptr_t supportedGame(size_t* outSize = nullptr) noexcept {
     const uintptr_t img = mem::base();
     const size_t sz = mem::imageSize();
     if (outSize != nullptr) *outSize = sz;
-    return (img != 0 && sz != 0) ? img : 0;
+    if (img == 0 || sz == 0) return 0;
+    if (cacheAvailable() && (g_pcache.img != img || g_pcache.sz != sz)) {
+        g_pcache = PrologueCache{};
+        g_pcache.img = img;
+        g_pcache.sz = sz;
+    }
+    return img;
 }
 
 inline bool hasEntityOf(uintptr_t img, size_t sz) noexcept {
-    return img != 0 && sz > kEntityOf + sizeof(kSigEntityOf) &&
-           mem::checkPrologue(kEntityOf, kSigEntityOf, sizeof(kSigEntityOf));
+    if (img == 0 || sz <= kEntityOf + sizeof(kSigEntityOf)) return false;
+    return cachedCheck(g_pcache.entityOf, img, sz, []() noexcept {
+        return mem::checkPrologue(kEntityOf, kSigEntityOf, sizeof(kSigEntityOf));
+    });
 }
 
 inline bool hasHandleAndPlace(uintptr_t img, size_t sz) noexcept {
-    return img != 0 && sz > kHandleOf + sizeof(kSigHandleOf) && sz > kPlaceOf + 8 &&
-           mem::checkPrologue(kHandleOf, kSigHandleOf, sizeof(kSigHandleOf));
+    if (img == 0 || sz <= kHandleOf + sizeof(kSigHandleOf) || sz <= kPlaceOf + 8) return false;
+    return cachedCheck(g_pcache.handleAndPlace, img, sz, []() noexcept {
+        return mem::checkPrologue(kHandleOf, kSigHandleOf, sizeof(kSigHandleOf));
+    });
 }
 
-inline bool hasFragRefFns(uintptr_t img) noexcept {
-    return img != 0 &&
-           mem::checkPrologue(kObjPhysComp, kSigObjPhysComp, sizeof(kSigObjPhysComp)) &&
-           mem::checkPrologue(kResolveRef, kSigResolveRef, sizeof(kSigResolveRef));
+inline bool hasFragRefFns(uintptr_t img, size_t sz) noexcept {
+    if (img == 0) return false;
+    return cachedCheck(g_pcache.fragRefFns, img, sz, []() noexcept {
+        return mem::checkPrologue(kObjPhysComp, kSigObjPhysComp, sizeof(kSigObjPhysComp)) &&
+               mem::checkPrologue(kResolveRef, kSigResolveRef, sizeof(kSigResolveRef));
+    });
 }
 
-inline bool hasFragFixFns(uintptr_t img) noexcept {
-    return img != 0 &&
-           mem::checkPrologue(kFixFrag, kSigFixFrag, sizeof(kSigFixFrag)) &&
-           mem::checkPrologue(kFragSkeleton, kSigFragSkeleton, sizeof(kSigFragSkeleton)) &&
-           mem::checkPrologue(kResetSkeleton, kSigResetSkeleton, sizeof(kSigResetSkeleton));
+inline bool hasFragFixFns(uintptr_t img, size_t sz) noexcept {
+    if (img == 0) return false;
+    return cachedCheck(g_pcache.fragFixFns, img, sz, []() noexcept {
+        return mem::checkPrologue(kFixFrag, kSigFixFrag, sizeof(kSigFixFrag)) &&
+               mem::checkPrologue(kFragSkeleton, kSigFragSkeleton, sizeof(kSigFragSkeleton)) &&
+               mem::checkPrologue(kResetSkeleton, kSigResetSkeleton, sizeof(kSigResetSkeleton));
+    });
+}
+
+inline bool hasHandlePoolRef(uintptr_t img, size_t sz) noexcept {
+    if (img == 0 || sz <= kHandlePool + sizeof(uintptr_t) ||
+        sz <= kHandlePoolRef + sizeof(kSigHandlePoolRef)) {
+        return false;
+    }
+    return cachedCheck(g_pcache.handlePoolRef, img, sz, []() noexcept {
+        return mem::checkPrologue(kHandlePoolRef, kSigHandlePoolRef, sizeof(kSigHandlePoolRef));
+    });
+}
+
+inline bool hasProjectilePoolRef(uintptr_t img, size_t sz) noexcept {
+    if (img == 0 || sz <= kProjectilePool + 8 || sz <= kProjectilePoolRef + sizeof(kSigProjectileRef)) {
+        return false;
+    }
+    return cachedCheck(g_pcache.projectilePoolRef, img, sz, []() noexcept {
+        return mem::checkPrologue(kProjectilePoolRef, kSigProjectileRef, sizeof(kSigProjectileRef));
+    });
+}
+
+inline bool hasBulletRef(uintptr_t img, size_t sz) noexcept {
+    if (img == 0 || sz <= kBulletCount + 8 || sz <= kBulletRef + sizeof(kSigBulletRef)) {
+        return false;
+    }
+    return cachedCheck(g_pcache.bulletRef, img, sz, []() noexcept {
+        return mem::checkPrologue(kBulletRef, kSigBulletRef, sizeof(kSigBulletRef));
+    });
+}
+
+inline bool hasMaskRead(uintptr_t img, size_t sz) noexcept {
+    if (img == 0 || sz <= kMaskRead + sizeof(kSigMaskRead)) return false;
+    return cachedCheck(g_pcache.maskRead, img, sz, []() noexcept {
+        return mem::checkPrologue(kMaskRead, kSigMaskRead, sizeof(kSigMaskRead));
+    });
+}
+
+inline bool hasTrainOf(uintptr_t img, size_t sz) noexcept {
+    if (img == 0 || sz <= kTrainOf + sizeof(kSigTrainOf)) return false;
+    return cachedCheck(g_pcache.trainOf, img, sz, []() noexcept {
+        return mem::checkPrologue(kTrainOf, kSigTrainOf, sizeof(kSigTrainOf));
+    });
+}
+
+inline bool hasWheelComp(uintptr_t img, size_t sz) noexcept {
+    if (img == 0) return false;
+    return cachedCheck(g_pcache.wheelComp, img, sz, []() noexcept {
+        return mem::checkPrologue(kWheelComp, kSigWheelComp, sizeof(kSigWheelComp));
+    });
+}
+
+inline bool hasEngineOf(uintptr_t img, size_t sz) noexcept {
+    if (img == 0) return false;
+    return cachedCheck(g_pcache.engineOf, img, sz, []() noexcept {
+        return mem::checkPrologue(kEngineOf, kSigEngineOf, sizeof(kSigEngineOf));
+    });
+}
+
+inline bool hasDriveableOf(uintptr_t img, size_t sz) noexcept {
+    if (img == 0) return false;
+    return cachedCheck(g_pcache.driveableOf, img, sz, []() noexcept {
+        return mem::checkPrologue(kDriveableOf, kSigDriveableOf, sizeof(kSigDriveableOf));
+    });
 }
 
 constexpr uint32_t kMaxPoolCapacity = 262144u;
 
-inline bool readPoolAt(uintptr_t img, uintptr_t rva, GamePool* out) noexcept {
+inline bool readPoolAt(uintptr_t img, size_t sz, uintptr_t rva, GamePool* out) noexcept {
     if (img == 0 || out == nullptr) return false;
-    const size_t sz = mem::imageSize();
     if (rva >= sz || sz - rva < sizeof(uintptr_t)) return false;
 
     uintptr_t poolPtr = 0;
-    if (!mem::readPtr(img + rva, poolPtr) || !vh::isValidGamePtr(poolPtr)) return false;
     GamePool p{};
-    if (!mem::readBytes(reinterpret_cast<const void*>(poolPtr), &p, sizeof(p))) return false;
-    if (p.items == nullptr || p.slots == nullptr) return false;
+    if (useDirectRead()) {
+        bool got = false;
+        const bool ok = mem::guardedCall([img, rva, &poolPtr, &p, &got]() noexcept {
+            std::memcpy(&poolPtr, reinterpret_cast<const void*>(img + rva), sizeof(poolPtr));
+            if (!vh::isValidGamePtr(poolPtr)) return;
+            std::memcpy(&p, reinterpret_cast<const void*>(poolPtr), sizeof(p));
+            got = true;
+        });
+        if (!ok || !got) return false;
+    } else {
+        if (!mem::readPtr(img + rva, poolPtr) || !vh::isValidGamePtr(poolPtr)) return false;
+        if (!mem::readBytes(reinterpret_cast<const void*>(poolPtr), &p, sizeof(p))) return false;
+    }
+
+    if (!vh::isValidGamePtr(reinterpret_cast<uintptr_t>(p.items)) ||
+        !vh::isValidGamePtr(reinterpret_cast<uintptr_t>(p.slots))) {
+        return false;
+    }
     if (p.stride < 0x10u || p.stride > 0x4000u) return false;
     if (p.capacity == 0 || p.capacity > 65536u) return false;
     if (p.mask == 0 || p.used > p.capacity) return false;
@@ -336,22 +482,18 @@ inline bool readSlotsBulk(const GamePool& pool, std::vector<uint32_t>& outBuf) n
                           static_cast<size_t>(pool.capacity) * sizeof(uint32_t));
 }
 
-inline bool readPool(uintptr_t img, int kind, GamePool* out) noexcept {
+inline bool readPool(uintptr_t img, size_t sz, int kind, GamePool* out) noexcept {
     const uintptr_t rva = (kind == vh::kWorldPeds)       ? kPedPool
                         : (kind == vh::kWorldVehicles)   ? kVehiclePool
                                                          : kObjectPool;
-    return readPoolAt(img, rva, out);
+    return readPoolAt(img, sz, rva, out);
 }
 
 inline bool readHandlePool(uintptr_t img, size_t sz, GamePool* out) noexcept {
-    if (img == 0 || sz <= kHandlePool + sizeof(uintptr_t) ||
-        sz <= kHandlePoolRef + sizeof(kSigHandlePoolRef)) {
+    if (!hasHandlePoolRef(img, sz)) {
         return false;
     }
-    if (!mem::checkPrologue(kHandlePoolRef, kSigHandlePoolRef, sizeof(kSigHandlePoolRef))) {
-        return false;
-    }
-    return readPoolAt(img, kHandlePool, out);
+    return readPoolAt(img, sz, kHandlePool, out);
 }
 
 int makeAllowance(uintptr_t img, size_t sz) noexcept {
@@ -823,26 +965,44 @@ void eachBurn(Fn&& fn) {
     if (img == 0 || sz <= kBurnRoom + sizeof(uint32_t)) return;
 
     uint32_t room = 0;
-    if (!mem::readVal<uint32_t>(img + kBurnRoom, room) || room != kMaxBurns) return;
-
     uintptr_t burnsAddr = 0;
     uintptr_t usedAddr = 0;
     uintptr_t madeAddr = 0;
-    if (!mem::readPtr(img + kBurns, burnsAddr) || !vh::isValidGamePtr(burnsAddr) ||
-        !mem::readPtr(img + kBurnUsed, usedAddr) || !vh::isValidGamePtr(usedAddr) ||
-        !mem::readPtr(img + kBurnMade, madeAddr) || !vh::isValidGamePtr(madeAddr)) {
-        return;
+    if (useDirectRead()) {
+        bool valid = false;
+        const bool ok = mem::guardedCall([img, &room, &burnsAddr, &usedAddr, &madeAddr, &valid]() noexcept {
+            std::memcpy(&room, reinterpret_cast<const void*>(img + kBurnRoom), sizeof(room));
+            if (room != kMaxBurns) return;
+            std::memcpy(&burnsAddr, reinterpret_cast<const void*>(img + kBurns), sizeof(burnsAddr));
+            std::memcpy(&usedAddr, reinterpret_cast<const void*>(img + kBurnUsed), sizeof(usedAddr));
+            std::memcpy(&madeAddr, reinterpret_cast<const void*>(img + kBurnMade), sizeof(madeAddr));
+            valid = vh::isValidGamePtr(burnsAddr) && vh::isValidGamePtr(usedAddr) && vh::isValidGamePtr(madeAddr);
+        });
+        if (!ok || !valid) return;
+    } else {
+        if (!mem::readVal<uint32_t>(img + kBurnRoom, room) || room != kMaxBurns) return;
+        if (!mem::readPtr(img + kBurns, burnsAddr) || !vh::isValidGamePtr(burnsAddr) ||
+            !mem::readPtr(img + kBurnUsed, usedAddr) || !vh::isValidGamePtr(usedAddr) ||
+            !mem::readPtr(img + kBurnMade, madeAddr) || !vh::isValidGamePtr(madeAddr)) {
+            return;
+        }
     }
 
     mem::guardedCall([burnsAddr, usedAddr, madeAddr, &fn]() noexcept {
         uint8_t* burns = reinterpret_cast<uint8_t*>(burnsAddr);
         const uint32_t* used = reinterpret_cast<const uint32_t*>(usedAddr);
         const uint16_t* made = reinterpret_cast<const uint16_t*>(madeAddr);
-        for (uint32_t i = 0; i < kMaxBurns; ++i) {
-            if (((used[i / 32u] >> (i % 32u)) & 1u) == 0u) continue;
-            uint8_t* burn = burns + static_cast<size_t>(i) * kBurnStride;
-            if ((burn[kBurnFlags] & kBurnOfMap) != 0u) continue;
-            fn(burn, g_burns[i], made[i]);
+        for (uint32_t w = 0; w < kMaxBurns / 32u; ++w) {
+            uint32_t bits = used[w];
+            if (bits == 0u) continue;
+            const uint32_t baseIdx = w * 32u;
+            for (uint32_t b = 0; b < 32u && bits != 0u; ++b, bits >>= 1u) {
+                if ((bits & 1u) == 0u) continue;
+                const uint32_t i = baseIdx + b;
+                uint8_t* burn = burns + static_cast<size_t>(i) * kBurnStride;
+                if ((burn[kBurnFlags] & kBurnOfMap) != 0u) continue;
+                fn(burn, g_burns[i], made[i]);
+            }
         }
     });
 }
@@ -896,6 +1056,7 @@ void uninstall() {
     g_standInHook.remove();
     g_pieceHook.remove();
     g_gameBase.store(0, std::memory_order_release);
+    resetPrologueCache();
 
     {
         mem::CritGuard lock(g_bulletLock);
@@ -915,12 +1076,13 @@ int around(int kind, const Vector3& here, float radius, Near* out, int cap) {
     size_t sz = 0;
     const uintptr_t img = supportedGame(&sz);
     GamePool pool{};
-    if (img == 0 || !hasHandleAndPlace(img, sz) || !readPool(img, kind, &pool)) {
+    if (img == 0 || !hasHandleAndPlace(img, sz) || !readPool(img, sz, kind, &pool)) {
         return aroundFallback(kind, here, radius, out, cap);
     }
 
     static std::vector<uint32_t> slotBuf;
-    if (!readSlotsBulk(pool, slotBuf)) {
+    const bool direct = useDirectRead();
+    if (!direct && !readSlotsBulk(pool, slotBuf)) {
         return aroundFallback(kind, here, radius, out, cap);
     }
 
@@ -937,7 +1099,7 @@ int around(int kind, const Vector3& here, float radius, Near* out, int cap) {
         pending.resize(pool.capacity);
     }
 
-    const uint32_t* slots = slotBuf.data();
+    const uint32_t* slots = direct ? pool.slots : slotBuf.data();
     Pending* pendingData = (allowance > 0) ? pending.data() : nullptr;
     const uint32_t pendingCap = (allowance > 0) ? static_cast<uint32_t>(pending.size()) : 0u;
     int found = 0;
@@ -995,12 +1157,13 @@ int movedObjects(const Vector3& here, float radius, double clock, Moved* out, in
     size_t sz = 0;
     const uintptr_t img = supportedGame(&sz);
     GamePool pool{};
-    if (img == 0 || !hasHandleAndPlace(img, sz) || !readPool(img, vh::kWorldObjects, &pool)) {
+    if (img == 0 || !hasHandleAndPlace(img, sz) || !readPool(img, sz, vh::kWorldObjects, &pool)) {
         return 0;
     }
 
     static std::vector<uint32_t> slotBuf;
-    if (!readSlotsBulk(pool, slotBuf)) {
+    const bool direct = useDirectRead();
+    if (!direct && !readSlotsBulk(pool, slotBuf)) {
         return 0;
     }
 
@@ -1017,13 +1180,13 @@ int movedObjects(const Vector3& here, float radius, double clock, Moved* out, in
     const int parentsCap = std::max(cap, 64);
     parentsToEmit.resize(static_cast<size_t>(parentsCap));
 
-    const bool canResolve = hasFragRefFns(img);
-    const bool canFix = hasFragFixFns(img);
+    const bool canResolve = hasFragRefFns(img, sz);
+    const bool canFix = hasFragFixFns(img, sz);
     const int allowance = makeAllowance(img, sz);
     const float radiusSq = radius * radius;
     const float parentRadiusSq = (radius * 1.5f) * (radius * 1.5f);
 
-    const uint32_t* slots = slotBuf.data();
+    const uint32_t* slots = direct ? pool.slots : slotBuf.data();
     ObjectTrack* lastObjs = g_lastObjects.data();
     uint8_t** parentsBuf = parentsToEmit.data();
     int found = 0;
@@ -1062,7 +1225,9 @@ int movedObjects(const Vector3& here, float radius, double clock, Moved* out, in
                 cur.x = at[0];
                 cur.y = at[1];
                 cur.z = at[2];
-                std::memcpy(cur.mat, mat, sizeof(mat));
+                if (isAround) {
+                    std::memcpy(cur.mat, mat, sizeof(mat));
+                }
                 cur.born = (before.slot == flags) ? before.born : (followed ? clock : -1.0);
                 lastObjs[i] = cur;
 
@@ -1220,7 +1385,7 @@ int objectBrokenCount(const Entity& e) {
     size_t sz = 0;
     const uintptr_t img = supportedGame(&sz);
     if (!hasEntityOf(img, sz)) return -1;
-    const bool canFix = hasFragFixFns(img);
+    const bool canFix = hasFragFixFns(img, sz);
     int result = 0;
     mem::guardedCall([img, &e, canFix, &result]() noexcept {
         uint8_t* item = reinterpret_cast<EntityOfFn>(img + kEntityOf)(&e);
@@ -1248,8 +1413,7 @@ int16_t objectGroups(const Entity& e) {
 void showBroken(const Entity& e) {
     size_t sz = 0;
     const uintptr_t img = supportedGame(&sz);
-    if (!hasEntityOf(img, sz) || sz <= kMaskRead + sizeof(kSigMaskRead) ||
-        !mem::checkPrologue(kMaskRead, kSigMaskRead, sizeof(kSigMaskRead))) {
+    if (!hasEntityOf(img, sz) || !hasMaskRead(img, sz)) {
         return;
     }
     mem::guardedCall([img, &e]() noexcept {
@@ -1276,7 +1440,7 @@ void showBroken(const Entity& e) {
 void resetObjectSkeleton(const Entity& e) {
     size_t sz = 0;
     const uintptr_t img = supportedGame(&sz);
-    if (!hasEntityOf(img, sz) || !hasFragFixFns(img)) return;
+    if (!hasEntityOf(img, sz) || !hasFragFixFns(img, sz)) return;
     mem::guardedCall([img, &e]() noexcept {
         uint8_t* item = reinterpret_cast<EntityOfFn>(img + kEntityOf)(&e);
         if (item != nullptr && item[kEntType] == 4) {
@@ -1290,7 +1454,7 @@ bool fragmentOwner(const Entity& e, Entity* outOwner, uint32_t* outRef) {
     if (outRef != nullptr) *outRef = kNoRef;
     size_t sz = 0;
     const uintptr_t img = supportedGame(&sz);
-    if (!hasEntityOf(img, sz) || !hasFragRefFns(img)) return false;
+    if (!hasEntityOf(img, sz) || !hasFragRefFns(img, sz)) return false;
 
     uint8_t* item = nullptr;
     mem::guardedCall([img, &e, &item]() noexcept {
@@ -1337,7 +1501,7 @@ bool fixEntityByRef(uint32_t packedRef) {
     if ((packedRef & kNoRef) == kNoRef) return false;
     size_t sz = 0;
     const uintptr_t img = supportedGame(&sz);
-    if (!hasEntityOf(img, sz) || !hasFragRefFns(img) || !hasFragFixFns(img)) return false;
+    if (!hasEntityOf(img, sz) || !hasFragRefFns(img, sz) || !hasFragFixFns(img, sz)) return false;
     bool fixed = false;
     const bool ok = mem::guardedCall([img, packedRef, &fixed]() noexcept {
         uint8_t* ent = reinterpret_cast<ResolveRefFn>(img + kResolveRef)(packedRef);
@@ -1354,21 +1518,20 @@ int projectiles(const Vector3& here, float radius, Entity* out, int cap) {
     if (out == nullptr || cap <= 0) return 0;
     size_t sz = 0;
     const uintptr_t img = supportedGame(&sz);
-    if (img == 0 || sz <= kProjectilePool + 8 || sz <= kProjectilePoolRef + sizeof(kSigProjectileRef) ||
-        !hasHandleAndPlace(img, sz) ||
-        !mem::checkPrologue(kProjectilePoolRef, kSigProjectileRef, sizeof(kSigProjectileRef))) {
+    if (!hasHandleAndPlace(img, sz) || !hasProjectilePoolRef(img, sz)) {
         return 0;
     }
 
     GamePool pool{};
-    if (!readPoolAt(img, kProjectilePool, &pool)) return 0;
+    if (!readPoolAt(img, sz, kProjectilePool, &pool)) return 0;
 
     static std::vector<uint32_t> slotBuf;
-    if (!readSlotsBulk(pool, slotBuf)) return 0;
+    const bool direct = useDirectRead();
+    if (!direct && !readSlotsBulk(pool, slotBuf)) return 0;
 
     const float radiusSq = radius * radius;
     const int allowance = makeAllowance(img, sz);
-    const uint32_t* slots = slotBuf.data();
+    const uint32_t* slots = direct ? pool.slots : slotBuf.data();
     int found = 0;
     int madeDelta = 0;
     uint32_t nextIdx = 0;
@@ -1426,20 +1589,28 @@ int bullets(const Vector3& here, float radius, BulletSeg* out, int cap) {
 
     size_t sz = 0;
     const uintptr_t img = supportedGame(&sz);
-    if (img == 0 || found >= cap || sz <= kBulletCount + 8 ||
-        sz <= kBulletRef + sizeof(kSigBulletRef) ||
-        !mem::checkPrologue(kBulletRef, kSigBulletRef, sizeof(kSigBulletRef))) {
+    if (found >= cap || !hasBulletRef(img, sz)) {
         return found;
     }
 
     int count = 0;
-    if (!mem::readVal<int>(img + kBulletCount, count) || count <= 0) return found;
-    if (count > 256) count = 256;
-
     uint8_t* list[256]{};
-    if (!mem::readBytes(reinterpret_cast<const void*>(img + kBulletList), list,
-                        static_cast<size_t>(count) * sizeof(uint8_t*))) {
-        return found;
+    if (useDirectRead()) {
+        const bool ok = mem::guardedCall([img, &count, &list]() noexcept {
+            std::memcpy(&count, reinterpret_cast<const void*>(img + kBulletCount), sizeof(count));
+            if (count <= 0) return;
+            if (count > 256) count = 256;
+            std::memcpy(list, reinterpret_cast<const void*>(img + kBulletList),
+                        static_cast<size_t>(count) * sizeof(uint8_t*));
+        });
+        if (!ok || count <= 0) return found;
+    } else {
+        if (!mem::readVal<int>(img + kBulletCount, count) || count <= 0) return found;
+        if (count > 256) count = 256;
+        if (!mem::readBytes(reinterpret_cast<const void*>(img + kBulletList), list,
+                            static_cast<size_t>(count) * sizeof(uint8_t*))) {
+            return found;
+        }
     }
 
     int bi = 0;
@@ -1465,8 +1636,7 @@ int bullets(const Vector3& here, float radius, BulletSeg* out, int cap) {
 float* railSpeed(const Entity& e) {
     size_t sz = 0;
     const uintptr_t img = supportedGame(&sz);
-    if (!hasEntityOf(img, sz) || sz <= kTrainOf + sizeof(kSigTrainOf) ||
-        !mem::checkPrologue(kTrainOf, kSigTrainOf, sizeof(kSigTrainOf))) {
+    if (!hasEntityOf(img, sz) || !hasTrainOf(img, sz)) {
         return nullptr;
     }
     float* result = nullptr;
@@ -1490,7 +1660,7 @@ void swapStandInsAtOnce(bool on) {
 bool engineOn(const Entity& e) {
     size_t sz = 0;
     const uintptr_t img = supportedGame(&sz);
-    if (!hasEntityOf(img, sz) || !mem::checkPrologue(kEngineOf, kSigEngineOf, sizeof(kSigEngineOf))) {
+    if (!hasEntityOf(img, sz) || !hasEngineOf(img, sz)) {
         return false;
     }
     bool on = false;
@@ -1506,7 +1676,7 @@ bool engineOn(const Entity& e) {
 float fuel(const Entity& e) {
     size_t sz = 0;
     const uintptr_t img = supportedGame(&sz);
-    if (!hasEntityOf(img, sz) || !mem::checkPrologue(kEngineOf, kSigEngineOf, sizeof(kSigEngineOf))) {
+    if (!hasEntityOf(img, sz) || !hasEngineOf(img, sz)) {
         return -1.0f;
     }
     float result = -1.0f;
@@ -1517,9 +1687,7 @@ float fuel(const Entity& e) {
 uint32_t mendEngine(const Entity& e, float targetFuel) {
     size_t sz = 0;
     const uintptr_t img = supportedGame(&sz);
-    if (!hasEntityOf(img, sz) ||
-        !mem::checkPrologue(kEngineOf, kSigEngineOf, sizeof(kSigEngineOf)) ||
-        !mem::checkPrologue(kDriveableOf, kSigDriveableOf, sizeof(kSigDriveableOf))) {
+    if (!hasEntityOf(img, sz) || !hasEngineOf(img, sz) || !hasDriveableOf(img, sz)) {
         return 0;
     }
     uint32_t lifted = 0;
@@ -1575,7 +1743,7 @@ uint32_t mendEngine(const Entity& e, float targetFuel) {
 bool hasDriveable(const Entity& e) {
     size_t sz = 0;
     const uintptr_t img = supportedGame(&sz);
-    if (!hasEntityOf(img, sz) || !mem::checkPrologue(kDriveableOf, kSigDriveableOf, sizeof(kSigDriveableOf))) {
+    if (!hasEntityOf(img, sz) || !hasDriveableOf(img, sz)) {
         return false;
     }
     bool has = false;
@@ -1589,10 +1757,12 @@ bool hasDriveable(const Entity& e) {
 }
 
 static bool hasLightsFns(uintptr_t img, size_t sz) noexcept {
-    return hasEntityOf(img, sz) &&
-           mem::checkPrologue(kLightsOf, kSigLightsOf, sizeof(kSigLightsOf)) &&
-           mem::checkPrologue(kLightGroup, kSigLightGroup, sizeof(kSigLightGroup)) &&
-           mem::checkPrologue(kSetLights, kSigSetLights, sizeof(kSigSetLights));
+    if (!hasEntityOf(img, sz)) return false;
+    return cachedCheck(g_pcache.lightsFns, img, sz, []() noexcept {
+        return mem::checkPrologue(kLightsOf, kSigLightsOf, sizeof(kSigLightsOf)) &&
+               mem::checkPrologue(kLightGroup, kSigLightGroup, sizeof(kSigLightGroup)) &&
+               mem::checkPrologue(kSetLights, kSigSetLights, sizeof(kSigSetLights));
+    });
 }
 
 bool lightsOn(const Entity& e) {
@@ -1669,7 +1839,7 @@ int readWheels(const Entity& e, WheelState* out, int cap) {
     if (out == nullptr || cap <= 0) return 0;
     size_t sz = 0;
     const uintptr_t img = supportedGame(&sz);
-    if (!hasEntityOf(img, sz) || !mem::checkPrologue(kWheelComp, kSigWheelComp, sizeof(kSigWheelComp))) {
+    if (!hasEntityOf(img, sz) || !hasWheelComp(img, sz)) {
         return 0;
     }
     int count = 0;
@@ -1697,7 +1867,7 @@ void writeWheels(const Entity& e, const WheelState* in, int count, bool writeSpe
     if (in == nullptr || count <= 0) return;
     size_t sz = 0;
     const uintptr_t img = supportedGame(&sz);
-    if (!hasEntityOf(img, sz) || !mem::checkPrologue(kWheelComp, kSigWheelComp, sizeof(kSigWheelComp))) {
+    if (!hasEntityOf(img, sz) || !hasWheelComp(img, sz)) {
         return;
     }
     mem::guardedCall([img, &e, in, count, writeSpeed]() noexcept {

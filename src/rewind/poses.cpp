@@ -310,28 +310,6 @@ int copyBonesRaw(const Entity& e, Bone* outObj, Bone* outLoc, uint16_t* rowToBon
     return result;
 }
 
-std::shared_ptr<const std::vector<uint16_t>> cachedBoneIds(uint32_t layout, const uint16_t* rowToBone, int count) {
-    mem::CritGuard lock(g_cacheLock);
-    const uint64_t key = (static_cast<uint64_t>(layout) << 16) | static_cast<uint16_t>(count);
-    const auto it = g_boneIdCache.find(key);
-    if (it != g_boneIdCache.end()) return it->second;
-    if (g_boneIdCache.size() >= 512u) g_boneIdCache.clear();
-    auto ids = std::make_shared<std::vector<uint16_t>>(rowToBone, rowToBone + count);
-    g_boneIdCache.emplace(key, ids);
-    return ids;
-}
-
-std::shared_ptr<const std::vector<PartRef>> cachedParts(uint32_t partsHash, const PartRef* parts, int count) {
-    mem::CritGuard lock(g_cacheLock);
-    const uint64_t key = (static_cast<uint64_t>(partsHash) << 8) | static_cast<uint8_t>(count);
-    const auto it = g_partCache.find(key);
-    if (it != g_partCache.end()) return it->second;
-    if (g_partCache.size() >= 512u) g_partCache.clear();
-    auto vec = std::make_shared<std::vector<PartRef>>(parts, parts + count);
-    g_partCache.emplace(key, vec);
-    return vec;
-}
-
 inline Quat quatOfRow(const float* row) noexcept {
     return Quat{row[0], row[1], row[2], row[3]};
 }
@@ -1045,8 +1023,30 @@ std::shared_ptr<const Pose> read(const Entity& e) {
     if (count <= 0) return nullptr;
     pose->bones.assign(objBones, objBones + count);
     pose->locals.assign(locBones, locBones + count);
-    pose->boneIds = cachedBoneIds(pose->layout, rowToBone, count);
-    pose->parts = cachedParts(pose->partsHash, parts, partCount);
+    {
+        mem::CritGuard lock(g_cacheLock);
+        const uint64_t boneKey = (static_cast<uint64_t>(pose->layout) << 16) | static_cast<uint16_t>(count);
+        const auto bit = g_boneIdCache.find(boneKey);
+        if (bit != g_boneIdCache.end()) {
+            pose->boneIds = bit->second;
+        } else {
+            if (g_boneIdCache.size() >= 512u) g_boneIdCache.clear();
+            auto ids = std::make_shared<std::vector<uint16_t>>(rowToBone, rowToBone + count);
+            g_boneIdCache.emplace(boneKey, ids);
+            pose->boneIds = std::move(ids);
+        }
+
+        const uint64_t partKey = (static_cast<uint64_t>(pose->partsHash) << 8) | static_cast<uint8_t>(partCount);
+        const auto pit = g_partCache.find(partKey);
+        if (pit != g_partCache.end()) {
+            pose->parts = pit->second;
+        } else {
+            if (g_partCache.size() >= 512u) g_partCache.clear();
+            auto vec = std::make_shared<std::vector<PartRef>>(parts, parts + partCount);
+            g_partCache.emplace(partKey, vec);
+            pose->parts = std::move(vec);
+        }
+    }
     return pose;
 }
 
@@ -1055,9 +1055,12 @@ void hold(const Entity& e, std::shared_ptr<const Pose> pose, float weight) {
     bool ped = false;
     uint8_t* skel = skeletonGuarded(e, &ped);
     if (skel != nullptr) {
-        auto shadow = std::make_shared<ShadowSkel>();
-        shadow->srcSkeleton = skel;
-        shadow->srcPose = pose.get();
+        std::shared_ptr<ShadowSkel> shadow;
+        if (ped && weight >= 1.0f) {
+            shadow = std::make_shared<ShadowSkel>();
+            shadow->srcSkeleton = skel;
+            shadow->srcPose = pose.get();
+        }
         g_next[skel] = Held{std::move(pose), weight, ped, std::move(shadow)};
     }
 }

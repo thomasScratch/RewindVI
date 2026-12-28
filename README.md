@@ -259,7 +259,7 @@ Manual uninstall: delete the RewindVI files listed above and restore any backed-
 | Game layer | VODKA 0.8.1 (`vodka-launcher.exe`) |
 | ViceHook | 0.28.1 (release `ee5d52a`) — `ViceHook.dll` + `ViceLuau.asi` in `%LOCALAPPDATA%\VODKA\mods` |
 | Shell / tools | Windows PowerShell 5.1.28000.3614, `curl.exe` 8.22.0 (built into Windows), Git 2.55.0, Python 3.14.7, MinGW-w64 `gcc` (C11) |
-| Mod build | RewindVI (`fix/rewind` branch, unified Rewind enabled by default), Luau 0.751 (`tools\fetch_luau.ps1` installs `luau.exe`, `luau-compile.exe`, `luau-analyze.exe` into `tools\bin\`; the binaries are not committed), `RewindVI_INI.asi` (`142,585 B`, `KERNEL32.dll` + CRT only), optional `RewindVI_Rewind.asi` (`src\rewind\`, MinGW-w64 `g++ 16.2.0` C++17 static build) |
+| Mod build | RewindVI (`v1.1.5` prep, unified Rewind enabled by default), Luau 0.751 (`tools\fetch_luau.ps1` installs `luau.exe`, `luau-compile.exe`, `luau-analyze.exe` into `tools\bin\`; the binaries are not committed), `RewindVI_INI.asi` (`142,585 B`, `KERNEL32.dll` + CRT only), `RewindVI_Rewind.asi` (`src\rewind\`, MinGW-w64 `g++ 16.2.0` C++17 static build, `KERNEL32.dll` + CRT only) |
 | Offline checks | `tools\check_luau.ps1` (16 `.luau` files, UTF-8 no BOM, `< 256 KiB`, compile + analyze), 10 Luau unit test suites (`test_clock`, `test_config_hud_menu`, `test_core_features`, `test_fsm`, `test_keys_ini`, `test_math3d`, `test_natives`, `test_rewind_bm_ts`, `test_ringbuf`, `test_slowmo`), C bridge test `build\test_ini_bridge.exe` (`430 passed, 0 failed`), and 7 offline C++17 rewind suites + optional Tenet-VI differential parity oracle via `tools\test_rewind_parity.ps1` |
 | CI workflow | GitHub Actions `.github/workflows/release.yml`: fetches Luau 0.751 via `tools\fetch_luau.ps1`, builds `RewindVI_INI.asi`, runs C + Luau tests, packages ZIP + `SHA256SUMS.txt`, runs smoke test on `windows-latest` (`pwsh`), publishes with `gh` on `ubuntu-latest` |
 
@@ -273,8 +273,8 @@ Verified in game by the maintainer on **GTA VI `1.0.2.1` (build `1794606036`)**,
 - **Settings UI (`ui_mode = vicemenu | native`) and input blocking** — only the configured UI loads (`\` / `0xDC` default in both modes); gameplay controls are blocked every frame while open except camera look and walking, and closing the menu restores normal controls.
 - **`Alt` clean tap-release** — Slow-Mo toggles on a plain tap and ignores `Alt+Tab` / `Alt+Enter`.
 - **Time Stop (`all` / `world_only`), Slow-Mo (Jason & Lucia), Bookmarks, and Panic** — verified in game on the versions listed above; `Delete` returns the world to normal from every state.
-- **Rewind — native C++17 `RewindVI_Rewind.asi` (`src\rewind\`)** — built for offline unit tests and optional Tenet-VI differential parity testing via `tools\test_rewind_parity.ps1`; **pending live in-game verification** on GTA VI `1.0.2.1`.
-- **Rewind — packed-buffer Luau fallback** — offline-tested (fixed the earlier `~16 MiB` ViceLuau table-per-sample OOM seen live before the buffer rewrite); **pending full post-fix re-verification in game**.
+- **Rewind — native C++17 `RewindVI_Rewind.asi` (`src\rewind\`)** — verified live in game by the maintainer on GTA VI `1.0.2.1` (build `1794606036`): reversed 48 kHz audio, traffic/peds/objects, explosions/particles/projectiles/bullets, police, clothes, poses, and crashed traffic respawn all work smoothly. Measured from `ViceHook.log` after perf fixes: `record()` dropped from `111–168 ms` to `3.6–4.2 ms` avg (`4.9–7.1 ms` max), `moments` from `50–69 ms` to `0.0 ms` avg (`0.3 ms` max), `lookOnceMore()` from `211–317 ms` to `4.4–8.3 ms`, `apply()` avg `4.3–5.5 ms` (`12.9–21.0 ms` worst), Luau `avg=0.08–0.12 ms` (`mem=2.5–3.7 MB`), `reborn=17/17`, `25/25`, `7/7`, `lost=0`, `inTheWay=0`, `stillDead=0`, `stillWrecked=0`.
+- **Rewind — packed-buffer Luau fallback** — offline-tested (fixed the earlier `~16 MiB` ViceLuau table-per-sample OOM seen live before the buffer rewrite); used automatically when `RewindVI_Rewind.asi` is absent or on an unsupported game build.
 
 **Known issue (gamepad):** opening the Settings menu with `LB` + `RS` may also pull out the in-game phone on some layouts. Close it with `B` / `Back`; opening the menu with the keyboard (`\`) does not trigger it.
 
@@ -289,7 +289,7 @@ Thanks to **Wilnox23** and [**Tenet-VI**](https://github.com/Wilnox23/Tenet-VI) 
 - `WAIT(0)` thaw-before-velocity handoff, post-exit velocity retry, engine stall recovery, `STOP_ENTITY_FIRE(true, true)`, and `SET_VEHICLE_WHEELS_CAN_BREAK(false)` fixes
 - Revive coords-before-resurrect ordering, event suppression / calm wanted-level clearing, loadout clamping, `_HIDE_PED_WEAPONS` unarmed workaround, camera seat-boundary handoff, and GTA VI driving style `0x104083`
 
-RewindVI **did not copy Tenet-VI's GPL-3.0 source code or D3D12 visual FX** — all logic under `src/` was written clean-room for RewindVI (MinGW-w64 C++17 / Luau for ViceHook `0.28.1+`).
+RewindVI **did not copy Tenet-VI's source code 1-to-1 or its D3D12 visual FX** — only the underlying algorithms, invariants, and GTA VI-specific design lessons were borrowed and independently re-implemented clean-room for RewindVI (MinGW-w64 C++17 / Luau for ViceHook `0.28.1+`).
 
 **License compatibility note:** RewindVI is **MIT**-licensed, whereas Tenet-VI is **GPL-3.0**. Although RewindVI independently re-implemented the algorithms and mechanics without copying Tenet-VI's source files, anyone redistributing binaries or assessing derivative compatibility with GPL-3.0-licensed reference designs should review licensing requirements independently.
 

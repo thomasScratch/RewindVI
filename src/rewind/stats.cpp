@@ -213,6 +213,42 @@ int readScoreTables(uintptr_t gameBase, ScoreSlot* out, int cap) noexcept {
     if (gameBase == 0 || mem::imageSize() < kProgressionGlobalRva + sizeof(uintptr_t)) {
         return 0;
     }
+
+    if (mem::testOps().read == nullptr) {
+        int count = 0;
+        mem::guardedCall([gameBase, out, cap, &count]() noexcept {
+            uintptr_t mgr = 0;
+            std::memcpy(&mgr, reinterpret_cast<const void*>(gameBase + kProgressionGlobalRva), sizeof(mgr));
+            if (!vh::isValidGamePtr(mgr)) return;
+            uintptr_t sub = 0;
+            std::memcpy(&sub, reinterpret_cast<const void*>(mgr + 0x140u), sizeof(sub));
+            if (!vh::isValidGamePtr(sub)) return;
+
+            for (size_t off : kScoreTableOffsets) {
+                if (count >= cap) break;
+                uint32_t groups = 0;
+                uintptr_t baseAddr = 0;
+                std::memcpy(&groups, reinterpret_cast<const void*>(sub + off), sizeof(groups));
+                std::memcpy(&baseAddr, reinterpret_cast<const void*>(sub + off + 8u), sizeof(baseAddr));
+                if (!vh::isValidGamePtr(baseAddr) || groups == 0u || groups > kMaxGroups) {
+                    continue;
+                }
+                for (uint32_t g = 0; g < groups && count < cap; ++g) {
+                    const uintptr_t grpAddr = baseAddr + static_cast<size_t>(g) * kGroupStride;
+                    const uint8_t* grp = reinterpret_cast<const uint8_t*>(grpAddr);
+                    for (int i = 0; i < 16 && count < cap; ++i) {
+                        if (grp[i] == 0x80) continue;
+                        const size_t valOff = 0x10u + static_cast<size_t>(i) * 8u + 4u;
+                        int32_t val = 0;
+                        std::memcpy(&val, grp + valOff, sizeof(val));
+                        out[count++] = ScoreSlot{grpAddr + valOff, val};
+                    }
+                }
+            }
+        });
+        return count;
+    }
+
     uintptr_t mgr = 0;
     if (!mem::readPtr(gameBase + kProgressionGlobalRva, mgr) || !vh::isValidGamePtr(mgr)) {
         return 0;
@@ -254,6 +290,17 @@ int readScoreTables(uintptr_t gameBase, ScoreSlot* out, int cap) noexcept {
 
 bool restoreScoreSlot(const ScoreSlot& slot) noexcept {
     if (!vh::isValidGamePtr(slot.addr)) return false;
+    if (mem::testOps().read == nullptr && mem::testOps().write == nullptr) {
+        bool wrote = false;
+        const bool ok = mem::guardedCall([&slot, &wrote]() noexcept {
+            int32_t cur = 0;
+            std::memcpy(&cur, reinterpret_cast<const void*>(slot.addr), sizeof(cur));
+            if (cur == slot.val) return;
+            std::memcpy(reinterpret_cast<void*>(slot.addr), &slot.val, sizeof(slot.val));
+            wrote = true;
+        });
+        return ok && wrote;
+    }
     int32_t cur = 0;
     if (!mem::readVal<int32_t>(slot.addr, cur) || cur == slot.val) return false;
     return mem::writeVal<int32_t>(slot.addr, slot.val);

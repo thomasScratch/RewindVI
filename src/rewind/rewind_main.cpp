@@ -596,7 +596,11 @@ bool g_supported = false;
 
 double g_objLooked = -1.0;
 double g_recLooked = -1.0;
+size_t g_closeTurn = 0;
 size_t g_farTurn = 0;
+int g_notComeLogged = 0;
+int g_repairLogged = 0;
+int g_strangersLogged = 0;
 unsigned g_applyFrame = 0;
 double g_undoEffectsAt = 0.0;
 double g_goPoliceAt = 0.0;
@@ -875,13 +879,14 @@ void mendObject(Entity e) {
     ENTITY::SET_ENTITY_COLLISION(e, TRUE, FALSE, FALSE);
 }
 
-State readEntityState(Entity e, int kind, float dSq, bool asKnown = false) {
+State readEntityState(Entity e, int kind, float dSq, bool asKnown = false,
+                      const Vector3* knownPos = nullptr) {
     const bool isVehicle = (kind == vh::kWorldVehicles);
     const State* before = g_timeline.last(e);
     State s;
     s.t = g_clock;
     s.isVehicle = isVehicle;
-    s.pos = ENTITY::GET_ENTITY_COORDS(e, TRUE);
+    s.pos = knownPos != nullptr ? *knownPos : ENTITY::GET_ENTITY_COORDS(e, TRUE);
     s.rot = ENTITY::GET_ENTITY_ROTATION(e, 2);
     s.dead = ENTITY::IS_ENTITY_DEAD(e) != FALSE;
 
@@ -931,8 +936,9 @@ State readEntityState(Entity e, int kind, float dSq, bool asKnown = false) {
             s.tyres = before->tyres;
             s.doors = before->doors;
             s.windows = before->windows;
+            const bool refreshSwitches = asKnown && (g_clock - before->t >= kDamageSeconds);
             for (int i = 0; i < kSwitches; ++i) {
-                s.switches[i] = asKnown ? kSwitchDefs[i].read(e) : before->switches[i];
+                s.switches[i] = refreshSwitches ? kSwitchDefs[i].read(e) : before->switches[i];
             }
         } else {
             readDamage(e, s);
@@ -1205,6 +1211,7 @@ void clearAllHistory() {
     g_looks.clear();
     g_objLooked = -1.0;
     g_recLooked = -1.0;
+    g_closeTurn = 0;
     g_farTurn = 0;
     if (g_smoke) particles::clear();
     if (g_audio) audio::clear();
@@ -1215,11 +1222,30 @@ void clearAllHistory() {
 }
 
 void record() {
+    struct StageStat {
+        const char* name;
+        double sum = 0.0;
+        double max = 0.0;
+        int count = 0;
+    };
+    static StageStat stageStats[14] = {
+        {"state"},   {"fx"},      {"loadout"}, {"stats"}, {"proj"},
+        {"bullets"}, {"around"},  {"moments"}, {"objects"},
+        {"pass0"},   {"pass1"},   {"pass2"},   {"looks"}, {"total"},
+    };
+    static double lastSummary = -1.0;
     static double lastSlowLog[14] = {
         -10.0, -10.0, -10.0, -10.0, -10.0, -10.0, -10.0,
         -10.0, -10.0, -10.0, -10.0, -10.0, -10.0, -10.0,
     };
+    auto addStage = [&](int idx, double ms, double now, double thresh = kSlowStageMs) noexcept {
+        stageStats[idx].sum += ms;
+        if (ms > stageStats[idx].max) stageStats[idx].max = ms;
+        ++stageStats[idx].count;
+        logSlowStage(stageStats[idx].name, ms, lastSlowLog[idx], now, thresh);
+    };
     const double start = nowSeconds();
+    if (lastSummary < 0.0) lastSummary = start;
     const State me = readEntityState(g_player, vh::kWorldPeds, 0.0f);
     const State* before = g_timeline.last(g_player);
     if (before != nullptr && distance(before->pos, me.pos) > 100.0f) {
@@ -1231,7 +1257,7 @@ void record() {
         g_timeline.add(me.vehicle, readEntityState(me.vehicle, vh::kWorldVehicles, 0.0f));
     }
     const double tState = nowSeconds();
-    logSlowStage("state", (tState - start) * 1000.0, lastSlowLog[0], tState);
+    addStage(0, (tState - start) * 1000.0, tState);
 
     while (!g_shots.empty() &&
            (g_shots.back().t >= g_clock || g_shots.front().t < g_clock - g_cfg.horizonS - 0.5)) {
@@ -1248,23 +1274,23 @@ void record() {
                        [&](const Seen& e) { return e.to < g_clock - g_cfg.horizonS - 0.5; }),
         g_effects.end());
     const double tFx = nowSeconds();
-    logSlowStage("fx", (tFx - tState) * 1000.0, lastSlowLog[1], tFx);
+    addStage(1, (tFx - tState) * 1000.0, tFx);
 
     recordLoadout();
     const double tLoadout = nowSeconds();
-    logSlowStage("loadout", (tLoadout - tFx) * 1000.0, lastSlowLog[2], tLoadout);
+    addStage(2, (tLoadout - tFx) * 1000.0, tLoadout);
 
     if (g_stats) stats::recordWorld(g_clock);
     const double tStats = nowSeconds();
-    logSlowStage("stats", (tStats - tLoadout) * 1000.0, lastSlowLog[3], tStats);
+    addStage(3, (tStats - tLoadout) * 1000.0, tStats);
 
     recordProjectiles(me.pos);
     const double tProj = nowSeconds();
-    logSlowStage("proj", (tProj - tStats) * 1000.0, lastSlowLog[4], tProj);
+    addStage(4, (tProj - tStats) * 1000.0, tProj);
 
     recordBullets(me.pos);
     const double tBullets = nowSeconds();
-    logSlowStage("bullets", (tBullets - tProj) * 1000.0, lastSlowLog[5], tBullets);
+    addStage(5, (tBullets - tProj) * 1000.0, tBullets);
 
     if (g_recLooked > g_clock || g_clock - g_recLooked >= kListSeconds || g_around.empty()) {
         g_recLooked = g_clock;
@@ -1279,7 +1305,7 @@ void record() {
         }
     }
     const double tAround = nowSeconds();
-    logSlowStage("around", (tAround - tBullets) * 1000.0, lastSlowLog[6], tAround);
+    addStage(6, (tAround - tBullets) * 1000.0, tAround);
 
     if (g_moments.empty() || g_clock - g_moments.back().t >= kPoliceSeconds) {
         g_moments.push_back({g_clock,
@@ -1293,11 +1319,11 @@ void record() {
         }
     }
     const double tMoments = nowSeconds();
-    logSlowStage("moments", (tMoments - tAround) * 1000.0, lastSlowLog[7], tMoments);
+    addStage(7, (tMoments - tAround) * 1000.0, tMoments);
 
     lookForObjects(me.pos);
     const double tObjects = nowSeconds();
-    logSlowStage("objects", (tObjects - tMoments) * 1000.0, lastSlowLog[8], tObjects);
+    addStage(8, (tObjects - tMoments) * 1000.0, tObjects);
 
     // Pass 0: tracked objects (dedicated 1 ms budget).
     const double objStart = nowSeconds();
@@ -1314,15 +1340,17 @@ void record() {
         g_timeline.add(a.e, readEntityState(a.e, a.kind, a.distSq));
     }
     const double tPass0 = nowSeconds();
-    logSlowStage("pass0", (tPass0 - tObjects) * 1000.0, lastSlowLog[9], tPass0);
+    addStage(9, (tPass0 - tObjects) * 1000.0, tPass0);
 
-    // Pass 1: close entities (<= 45 m) at 20 Hz (dedicated 1 ms budget).
+    // Pass 1: close entities (<= 45 m) at 20 Hz, round-robin so g_around[0] never starves nearby cars when dt >= 50 ms.
     const double closeStart = nowSeconds();
     const float closeSq = kCloseRadius * kCloseRadius;
     size_t closeEnd = 0;
-    for (; closeEnd < g_around.size() && g_around[closeEnd].distSq <= closeSq; ++closeEnd) {
-        if ((nowSeconds() - closeStart) * 1000.0 >= kBudgetMs) break;
-        const Around& a = g_around[closeEnd];
+    while (closeEnd < g_around.size() && g_around[closeEnd].distSq <= closeSq) {
+        ++closeEnd;
+    }
+    for (size_t i = 0; i < closeEnd && (nowSeconds() - closeStart) * 1000.0 < kBudgetMs; ++i) {
+        const Around& a = g_around[g_closeTurn++ % closeEnd];
         if (a.kind == vh::kWorldObjects) continue;
         const State* last = g_timeline.last(a.e);
         if ((last != nullptr && g_clock - last->t < kSampleClose) || !ENTITY::DOES_ENTITY_EXIST(a.e)) {
@@ -1331,7 +1359,7 @@ void record() {
         g_timeline.add(a.e, readEntityState(a.e, a.kind, a.distSq));
     }
     const double tPass1 = nowSeconds();
-    logSlowStage("pass1", (tPass1 - tPass0) * 1000.0, lastSlowLog[10], tPass1);
+    addStage(10, (tPass1 - tPass0) * 1000.0, tPass1);
 
     // Pass 2: round-robin medium & distant entities (at least 1 ms budget).
     const size_t rest = g_around.size() > closeEnd ? g_around.size() - closeEnd : 0;
@@ -1347,17 +1375,43 @@ void record() {
         g_timeline.add(a.e, readEntityState(a.e, a.kind, a.distSq));
     }
     const double tPass2 = nowSeconds();
-    logSlowStage("pass2", (tPass2 - tPass1) * 1000.0, lastSlowLog[11], tPass2);
+    addStage(11, (tPass2 - tPass1) * 1000.0, tPass2);
 
     rememberLooks();
     const double tEnd = nowSeconds();
     const double looksMs = (tEnd - tPass2) * 1000.0;
+    stageStats[12].sum += looksMs;
+    if (looksMs > stageStats[12].max) stageStats[12].max = looksMs;
+    ++stageStats[12].count;
     if (looksMs > kSlowStageMs && tEnd - lastSlowLog[12] >= kSlowLogCooldownS) {
         lastSlowLog[12] = tEnd;
         mem::logf("Rewind: slow rememberLooks=%.1fms", looksMs);
     }
     const double ms = (tEnd - start) * 1000.0;
-    logSlowStage("total", ms, lastSlowLog[13], tEnd, kSlowRecordMs);
+    addStage(13, ms, tEnd, kSlowRecordMs);
+    if (tEnd - lastSummary >= 10.0) {
+        auto avg = [](const StageStat& st) noexcept -> double {
+            return st.count > 0 ? st.sum / static_cast<double>(st.count) : 0.0;
+        };
+        mem::logf(
+            "Rewind: rec10s n=%d state=%.1f/%.1f fx=%.1f/%.1f loadout=%.1f/%.1f stats=%.1f/%.1f "
+            "proj=%.1f/%.1f bullets=%.1f/%.1f around=%.1f/%.1f moments=%.1f/%.1f objects=%.1f/%.1f "
+            "pass0=%.1f/%.1f pass1=%.1f/%.1f pass2=%.1f/%.1f looks=%.1f/%.1f total=%.1f/%.1f ms",
+            stageStats[13].count,
+            avg(stageStats[0]), stageStats[0].max, avg(stageStats[1]), stageStats[1].max,
+            avg(stageStats[2]), stageStats[2].max, avg(stageStats[3]), stageStats[3].max,
+            avg(stageStats[4]), stageStats[4].max, avg(stageStats[5]), stageStats[5].max,
+            avg(stageStats[6]), stageStats[6].max, avg(stageStats[7]), stageStats[7].max,
+            avg(stageStats[8]), stageStats[8].max, avg(stageStats[9]), stageStats[9].max,
+            avg(stageStats[10]), stageStats[10].max, avg(stageStats[11]), stageStats[11].max,
+            avg(stageStats[12]), stageStats[12].max, avg(stageStats[13]), stageStats[13].max);
+        for (StageStat& st : stageStats) {
+            st.sum = 0.0;
+            st.max = 0.0;
+            st.count = 0;
+        }
+        lastSummary = tEnd;
+    }
     g_sampleMs = g_sampleMs * 0.95 + ms * 0.05;
     g_worstMs = std::max(g_worstMs, ms);
 }
@@ -1451,8 +1505,18 @@ void applyVehicle(Entity e, const State& s, Live& live, const Timeline::Track& t
         VEHICLE::SET_VEHICLE_ENGINE_HEALTH(e, s.engine);
         VEHICLE::SET_VEHICLE_BODY_HEALTH(e, s.body);
         VEHICLE::SET_VEHICLE_PETROL_TANK_HEALTH(e, s.tank);
-        if (repair.whole) {
-            mem::logf("Rewind: vehicle repaired, body %.2f -> %.2f", current.body, s.body);
+        if (repair.whole && g_repairLogged < 24) {
+            ++g_repairLogged;
+            mem::logf(
+                "Rewind: vehicle repaired, body %.2f->%.2f eng %.2f->%.2f tank %.2f->%.2f "
+                "dead %d->%d broken %u->%u loose %.2f->%.2f tyres %x->%x doors %x->%x win %x->%x",
+                current.body, s.body, current.engine, s.engine, current.tank, s.tank,
+                current.dead ? 1 : 0, s.dead ? 1 : 0,
+                static_cast<unsigned>(current.brokenParts), static_cast<unsigned>(s.brokenParts),
+                current.loosenParts, s.loosenParts,
+                static_cast<unsigned>(current.tyres), static_cast<unsigned>(s.tyres),
+                static_cast<unsigned>(current.doors), static_cast<unsigned>(s.doors),
+                static_cast<unsigned>(current.windows), static_cast<unsigned>(s.windows));
         }
         live.damage.dead = s.dead;
         live.damage.body = std::max(live.damage.body, s.body);
@@ -1936,6 +2000,13 @@ void removeStrangers(const Vector3& here) {
             ENTITY::IS_ENTITY_A_MISSION_ENTITY(e) || seated(g_player, e)) {
             continue;
         }
+        if (g_strangersLogged < 6) {
+            ++g_strangersLogged;
+            mem::logf("Rewind: stranger removed veh=%llx d=%.1f cur=%.2f began=%.2f",
+                      static_cast<unsigned long long>(e.b),
+                      std::sqrt(std::max(0.0f, found[i].distSq)),
+                      g_cursor, g_began);
+        }
         withRiders(e, removeEntity);
         ++g_strangers;
     }
@@ -2036,26 +2107,53 @@ void findDebris() {
     }
 }
 
-int lookOnceMore() {
+struct LookStats {
     int looked = 0;
+    int ped = 0;
+    int veh = 0;
+    int obj = 0;
+    int farFast = 0;
+    int full = 0;
+    int skip = 0;
+};
+
+LookStats lookOnceMore() {
+    LookStats st;
     const Vector3 here = ENTITY::GET_ENTITY_COORDS(g_player, TRUE);
     for (const auto& [e, track] : g_timeline.tracks()) {
-        if (track.empty()) continue;
+        if (track.empty()) {
+            ++st.skip;
+            continue;
+        }
         const State& last = track.back();
         if (last.isProjectile || last.t >= g_clock ||
             (!last.isVehicle && g_clock - last.t > kGone) ||
             g_hung.count(e) > 0 || !ENTITY::DOES_ENTITY_EXIST(e)) {
+            ++st.skip;
             continue;
         }
         const Vector3 at = ENTITY::GET_ENTITY_COORDS(e, TRUE);
-        if (last.isObject && distance(last.pos, at) < 0.01f) continue;
+        if (last.isObject && distance(last.pos, at) < 0.01f) {
+            ++st.skip;
+            continue;
+        }
         const float d2 = distSq3(at, here);
         const int kind = last.isVehicle ? vh::kWorldVehicles
                          : (last.isObject ? vh::kWorldObjects : vh::kWorldPeds);
-        g_timeline.add(e, readEntityState(e, kind, d2, d2 > kCloseRadius * kCloseRadius));
-        ++looked;
+        const bool asKnown = d2 > kCloseRadius * kCloseRadius;
+        if (asKnown && kind != vh::kWorldObjects && !last.down && !last.since &&
+            g_clock - last.t <= kGone && d2 > kPoseRadius * kPoseRadius) {
+            ++st.farFast;
+        } else {
+            ++st.full;
+        }
+        if (last.isVehicle) ++st.veh;
+        else if (last.isObject) ++st.obj;
+        else ++st.ped;
+        g_timeline.add(e, readEntityState(e, kind, d2, asKnown, &at));
+        ++st.looked;
     }
-    return looked;
+    return st;
 }
 
 void clearGhosts() {
@@ -2068,6 +2166,8 @@ void clearGhosts() {
     g_ghostRound.fetch_add(1u, std::memory_order_acq_rel);
     g_strangers = 0;
     g_notCome = 0;
+    g_notComeLogged = 0;
+    g_strangersLogged = 0;
 }
 
 void keepFalls(const std::vector<std::pair<Active*, State>>& there, double cursor) {
@@ -2274,7 +2374,7 @@ void letGo() {
 
 void startRewind() {
     const double began = nowSeconds();
-    const int looked = lookOnceMore();
+    const LookStats ls = lookOnceMore();
     const double seen = nowSeconds();
 
     g_whole.clear();
@@ -2282,6 +2382,7 @@ void startRewind() {
     g_active.clear();
     g_staticMended = 0;
     g_staticUnseen = 0;
+    g_repairLogged = 0;
     for (BrokenRef& br : g_brokenRefs) br.fixed = false;
     clearGhosts();
     stopFalls();
@@ -2390,13 +2491,22 @@ void startRewind() {
         }
     }
 
-    mem::logf("Rewind: start %.1f s, %llu live (%d ped, %d veh, %d obj, %d posed, %d veh gone, %llu reborn, %llu ghosts, look %d in %.1f ms, total %.1f ms)",
+    int late = 0;
+    for (const Around& a : g_around) {
+        if (a.kind == vh::kWorldObjects) continue;
+        const State* last = g_timeline.last(a.e);
+        if ((last == nullptr || g_clock - last->t > kGone) && ENTITY::DOES_ENTITY_EXIST(a.e)) {
+            ++late;
+        }
+    }
+    mem::logf("Rewind: start %.1f s, %llu live (%d ped, %d veh, %d obj, %d posed, %d veh gone, %llu reborn, %llu ghosts, late %d, look %d [ped=%d veh=%d obj=%d far=%d full=%d skip=%d] in %.1f ms, total %.1f ms)",
               g_clock - oldestTime(),
               static_cast<unsigned long long>(g_active.size()),
               peds, vehicles, objects, posed, vehiclesGone,
               static_cast<unsigned long long>(g_reborn.size()),
               static_cast<unsigned long long>(g_ghosts.size()),
-              looked, (seen - began) * 1000.0, (nowSeconds() - began) * 1000.0);
+              late, ls.looked, ls.ped, ls.veh, ls.obj, ls.farFast, ls.full, ls.skip,
+              (seen - began) * 1000.0, (nowSeconds() - began) * 1000.0);
     emitState(true);
 }
 
@@ -2432,6 +2542,16 @@ void apply(double cursor, bool all = false) {
                     a.live.hidden = true;
                 }
             } else if (!a.live.hidden && notCome(a, cursor)) {
+                if (g_notComeLogged < 12) {
+                    ++g_notComeLogged;
+                    const State& first = a.track->front();
+                    const State& last = a.track->back();
+                    mem::logf("Rewind: notCome removed veh=%llx first=%.2f last=%.2f cur=%.2f began=%.2f n=%llu body=%.2f->%.2f",
+                              static_cast<unsigned long long>(a.e.b),
+                              first.t, last.t, cursor, g_began,
+                              static_cast<unsigned long long>(a.track->size()),
+                              first.body, last.body);
+                }
                 withRiders(a.e, removeEntity);
                 a.live.gone = true;
                 ++g_notCome;
@@ -2548,8 +2668,21 @@ void finishRewind(double cursor) {
     there.reserve(g_active.size());
     const Vector3 here = ENTITY::GET_ENTITY_COORDS(g_player, TRUE);
     std::vector<Reborn> kept;
+    int lost = 0;
+    const size_t wanted = g_reborn.size();
+    const size_t madeCars = static_cast<size_t>(std::count_if(
+        g_reborn.begin(), g_reborn.end(), [](const Reborn& r) { return r.car.valid(); }));
+    const size_t madeDrivers = static_cast<size_t>(std::count_if(
+        g_reborn.begin(), g_reborn.end(), [](const Reborn& r) { return r.driver.valid(); }));
+    const size_t driven = static_cast<size_t>(std::count_if(
+        g_reborn.begin(), g_reborn.end(), [](const Reborn& r) { return r.car.valid() && r.wantsDriver; }));
 
     for (Active& a : g_active) {
+        if (a.live.isVehicle && !a.live.reborn && !ENTITY::DOES_ENTITY_EXIST(a.e)) {
+            if (const auto s = Timeline::at(*a.track, cursor)) {
+                if (distance(s->pos, here) < kRoadRadius) ++lost;
+            }
+        }
         if (a.live.gone || a.live.mounted) continue;
         if (unborn(a, cursor)) {
             removeProj.push_back(a.e);
@@ -2574,6 +2707,7 @@ void finishRewind(double cursor) {
     }
 
     // Remove reborn cars overlapping any existing vehicle at cursor.
+    int inTheWay = 0;
     for (auto it = kept.begin(); it != kept.end();) {
         const auto mine = std::find_if(there.begin(), there.end(),
                                        [&](const auto& t) { return t.first->e == it->car; });
@@ -2590,7 +2724,16 @@ void finishRewind(double cursor) {
         removeReborn(*it);
         there.erase(mine);
         it = kept.erase(it);
+        ++inTheWay;
     }
+    int hpUsed = 0;
+    int hpCap = 0;
+    world::handlePool(&hpUsed, &hpCap);
+    mem::logf("Rewind: cars notCome=%d strangers=%d inTheWay=%d lost=%d reborn=%llu/%llu drivers=%llu/%llu stay=%llu handles=%d/%d",
+              g_notCome, g_strangers, inTheWay, lost,
+              static_cast<unsigned long long>(madeCars), static_cast<unsigned long long>(wanted),
+              static_cast<unsigned long long>(madeDrivers), static_cast<unsigned long long>(driven),
+              static_cast<unsigned long long>(kept.size()), hpUsed, hpCap);
 
     for (const auto& [a, s] : there) {
         if (s.isObject && ENTITY::DOES_ENTITY_EXIST(a->e)) {
@@ -2624,7 +2767,10 @@ void finishRewind(double cursor) {
     int doors = 0;
     int switched = 0;
     int revived = 0;
+    int stillDead = 0;
     int fixed = 0;
+    int stillWrecked = 0;
+    int unseated = 0;
     int mended = 0;
     int sent = 0;
     g_easing.clear();
@@ -2661,7 +2807,10 @@ void finishRewind(double cursor) {
                 ++switched;
             }
             if (live.lit) world::setLights(e, s.switches[kLightsSwitch] != 0, false);
-            if (live.repaired && (!dead || s.dead)) ++fixed;
+            if (live.repaired) {
+                if (dead && !s.dead) ++stillWrecked;
+                else ++fixed;
+            }
         } else if (!s.dead && !dead) {
             if (ENTITY::GET_ENTITY_HEALTH(e) < s.health) heal(e, s.health);
             const int curPara = e == g_player ? PED::GET_PED_PARACHUTE_STATE(e) : -1;
@@ -2685,10 +2834,14 @@ void finishRewind(double cursor) {
                 if (live.revived) ++revived;
                 if (resumePedTask(*a, s, cursor)) ++sent;
             }
+        } else if (!s.dead) {
+            ++stillDead;
         }
 
-        if (!s.vehicle.valid() && !live.gameFrozen && !s.rails && !s.flying &&
-            g_falls.last(e) == nullptr && !(s.isObject && isStill(s))) {
+        if (s.vehicle.valid()) {
+            if (!seated(e, s.vehicle)) ++unseated;
+        } else if (!live.gameFrozen && !s.rails && !s.flying &&
+                   g_falls.last(e) == nullptr && !(s.isObject && isStill(s))) {
             ENTITY::SET_ENTITY_VELOCITY(e, s.vel);
             if (s.isObject || s.isVehicle) {
                 ENTITY::SET_ENTITY_ANGULAR_VELOCITY(e, Timeline::spinAt(*a->track, cursor));
@@ -2761,10 +2914,11 @@ void finishRewind(double cursor) {
     }
 
     const int statsUndone = g_stats ? stats::rewindTo(cursor) : 0;
-    mem::logf("Rewind: end %.1f s back, revived %d, fixed %d, mended %d, tasks %d (%d held), doors %d, switches %d, stats %d, explosions %d, proj %d, marks %d, burns %d, strangers %d, kept %llu, forgot %d, forgave %d, apply %.2f ms (worst %.2f)",
-              g_clock - cursor, revived, fixed, mended + g_staticMended, sent, tasks::held(),
+    mem::logf("Rewind: end %.1f s back, revived %d (stillDead %d), fixed %d (stillWrecked %d), unseated %d, mended %d, tasks %d (%d held), doors %d, switches %d, stats %d, explosions %d, proj %d, marks %d, burns %d, kept %llu, forgot %d, forgave %d, apply %.2f ms (worst %.2f)",
+              g_clock - cursor, revived, stillDead, fixed, stillWrecked, unseated,
+              mended + g_staticMended, sent, tasks::held(),
               doors, switched, statsUndone, g_undone, g_projUndone, g_marksUndone, g_burnsUndone,
-              g_strangers, static_cast<unsigned long long>(g_kept.size()), g_forgot, g_forgave,
+              static_cast<unsigned long long>(g_kept.size()), g_forgot, g_forgave,
               g_applyMs, g_worstApplyMs);
     g_forgot = 0;
     g_forgave = 0;

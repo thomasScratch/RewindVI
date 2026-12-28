@@ -268,6 +268,17 @@ inline int effectsInUse() noexcept {
     return static_cast<int>(count);
 }
 
+size_t effectSliceBytes(uint8_t* effect) noexcept {
+    size_t total = 0;
+    for (const Slice& s : kEffectSlices) total += s.size;
+    void* rule = fieldAt<void*>(effect, 0);
+    if (rule == nullptr) return total;
+    const int numClouds = std::min<int>(fieldAt<uint16_t>(rule, kRuleCloudCountOff), kMaxEffectClouds);
+    size_t cloudBytes = 0;
+    for (const Slice& s : kCloudSlices) cloudBytes += s.size;
+    return total + static_cast<size_t>(std::max(0, numClouds)) * cloudBytes;
+}
+
 template <typename Fn>
 void visitEffectSlices(uint8_t* effect, Fn&& fn) {
     for (const Slice& s : kEffectSlices) {
@@ -496,6 +507,7 @@ void onEffect(uint8_t* effect, float dt, void* a, void* b) {
                 if (!shouldKill && (track.frames.empty() || now - track.frames.back().t >= kSampleIntervalSec)) {
                     EffectFrame frame{};
                     frame.t = now;
+                    frame.state.reserve(effectSliceBytes(effect));
                     visitEffectSlices(effect, [&](uint8_t* src, size_t len) {
                         if (src != nullptr) {
                             frame.state.insert(frame.state.end(), src, src + len);

@@ -5,6 +5,7 @@
 #include "clothes.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 
@@ -92,7 +93,26 @@ using LoadFn = void* (*)(uint8_t*, const uint8_t*, uint32_t, const float*, const
 uintptr_t g_game = 0;
 std::shared_ptr<const Look> g_cachedLook;
 double g_recheckAt = 0.0;
+double g_lastWardrobeAt = -10.0;
+bool g_wardrobeSlow = false;
+double g_lastSlowLogAt = -10.0;
+uint32_t g_lastClosets = 0u;
+uint32_t g_lastScanned = 0u;
 SwapState g_swap{};
+
+constexpr double kSlowWardrobeMs = 10.0;
+constexpr double kSlowWardrobeCooldownSec = 2.0;
+constexpr double kSlowLogCooldownSec = 2.0;
+
+inline bool directRead() noexcept {
+    return mem::testOps().read == nullptr;
+}
+
+double steadySeconds() noexcept {
+    return std::chrono::duration<double>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
 
 uintptr_t lookupPed(Ped ped) noexcept {
     if (g_game == 0) return 0;
@@ -104,7 +124,62 @@ uintptr_t lookupPed(Ped ped) noexcept {
     return vh::isValidGamePtr(ptr) ? ptr : 0;
 }
 
+int readPiecesDirect(uintptr_t pedPtr, Piece* out) noexcept {
+    int written = 0;
+    const uintptr_t game = g_game;
+    const bool ok = mem::guardedCall([game, pedPtr, out, &written]() noexcept {
+        uint32_t entId = 0;
+        std::memcpy(&entId, reinterpret_cast<const void*>(pedPtr + 0x9Cu), sizeof(entId));
+        const LookOfFn fnLook = reinterpret_cast<LookOfFn>(game + kLookOf);
+        const uintptr_t lookPtr = fnLook(entId);
+        if (!vh::isValidGamePtr(lookPtr)) return;
+
+        uint32_t count = 0;
+        std::memcpy(&count, reinterpret_cast<const void*>(lookPtr + 0x160u), sizeof(count));
+        if (count > kMaxPieces) return;
+
+        for (uint32_t i = 0; i < count; ++i) {
+            uintptr_t groupPtr = 0;
+            std::memcpy(&groupPtr,
+                        reinterpret_cast<const void*>(lookPtr + 0x168u + static_cast<size_t>(i / 3u) * sizeof(uintptr_t)),
+                        sizeof(groupPtr));
+            if (!vh::isValidGamePtr(groupPtr)) return;
+
+            const uintptr_t entryAddr = groupPtr + static_cast<size_t>(i % 3u) * 0x28u;
+            uintptr_t metaPtr = 0;
+            uintptr_t recPtr = 0;
+            std::memcpy(&metaPtr, reinterpret_cast<const void*>(entryAddr), sizeof(metaPtr));
+            std::memcpy(&recPtr, reinterpret_cast<const void*>(entryAddr + 8u), sizeof(recPtr));
+            if (!vh::isValidGamePtr(metaPtr)) return;
+
+            Piece p{};
+            std::memcpy(&p.item, reinterpret_cast<const void*>(metaPtr + 0x50u), sizeof(p.item));
+            std::memcpy(&p.category, reinterpret_cast<const void*>(metaPtr + 0x54u), sizeof(p.category));
+
+            if (vh::isValidGamePtr(recPtr) && p.item != 0u) {
+                uint8_t cand[12]{};
+                for (size_t off = 0; off <= 0x20u; off += 4u) {
+                    std::memcpy(cand, reinterpret_cast<const void*>(recPtr + off), sizeof(cand));
+                    uint32_t recItem = 0;
+                    std::memcpy(&recItem, cand, sizeof(recItem));
+                    if (recItem == p.item && cand[11] == 0xFF) {
+                        std::memcpy(p.key.data(), cand, sizeof(cand));
+                        break;
+                    }
+                }
+            }
+            out[i] = p;
+        }
+        written = static_cast<int>(count);
+    });
+    return ok ? written : 0;
+}
+
 int readPiecesSafe(uintptr_t pedPtr, Piece* out) noexcept {
+    if (directRead()) {
+        return readPiecesDirect(pedPtr, out);
+    }
+
     uint32_t entId = 0;
     if (!mem::readVal<uint32_t>(pedPtr + 0x9Cu, entId)) return 0;
 
@@ -168,9 +243,19 @@ AssetKey resolveKey(Ped player, const Piece& p) noexcept {
     const uintptr_t pedPtr = lookupPed(player);
     uint32_t bodyHash = 0;
     if (pedPtr != 0) {
-        uintptr_t modelInfo = 0;
-        if (mem::readPtr(pedPtr + 0x20u, modelInfo) && vh::isValidGamePtr(modelInfo)) {
-            mem::readVal<uint32_t>(modelInfo + 0x264u, bodyHash);
+        if (directRead()) {
+            mem::guardedCall([pedPtr, &bodyHash]() noexcept {
+                uintptr_t modelInfo = 0;
+                std::memcpy(&modelInfo, reinterpret_cast<const void*>(pedPtr + 0x20u), sizeof(modelInfo));
+                if (vh::isValidGamePtr(modelInfo)) {
+                    std::memcpy(&bodyHash, reinterpret_cast<const void*>(modelInfo + 0x264u), sizeof(bodyHash));
+                }
+            });
+        } else {
+            uintptr_t modelInfo = 0;
+            if (mem::readPtr(pedPtr + 0x20u, modelInfo) && vh::isValidGamePtr(modelInfo)) {
+                mem::readVal<uint32_t>(modelInfo + 0x264u, bodyHash);
+            }
         }
     }
     const uint32_t bodyFlag = (bodyHash != 0u && bodyHash != kDefaultBodyHash) ? 1u : 0u;
@@ -313,7 +398,22 @@ std::vector<Piece> pieces(Ped player) {
     return out;
 }
 
+bool samePieceSet(const std::vector<Piece>& a, const std::vector<Piece>& b) {
+    if (a.size() != b.size()) return false;
+    if (a == b) return true;
+    auto less = [](const Piece& x, const Piece& y) noexcept {
+        return x.category != y.category ? x.category < y.category : x.item < y.item;
+    };
+    std::vector<Piece> sa = a;
+    std::vector<Piece> sb = b;
+    std::sort(sa.begin(), sa.end(), less);
+    std::sort(sb.begin(), sb.end(), less);
+    return sa == sb;
+}
+
 std::vector<Owned> wardrobe(Ped player) {
+    g_lastClosets = 0u;
+    g_lastScanned = 0u;
     std::vector<Owned> out;
     const int bag = inventoryBag(player);
     if (bag == -1) return out;
@@ -346,13 +446,20 @@ std::vector<Owned> wardrobe(Ped player) {
         const uint32_t closetLimit = std::min<uint32_t>(character.childCount(), 256u);
         for (uint32_t j = 0; j < closetLimit; ++j) {
             if (!readChild(bag, character, j, closet) || closet.item() != kWardrobeHash) continue;
+            ++g_lastClosets;
             bool belongsToPlayer = false;
             const uint32_t itemLimit = std::min<uint32_t>(closet.childCount(), 8192u);
+            out.reserve(std::min<uint32_t>(itemLimit, 256u));
             for (uint32_t k = 0; k < itemLimit; ++k) {
+                ++g_lastScanned;
                 if (!readChild(bag, closet, k, entry)) continue;
                 const uint32_t itemId = entry.item();
                 if (itemId == kManHash || itemId == kWomanHash) {
-                    belongsToPlayer = belongsToPlayer || (itemId == expectedBody);
+                    if (itemId == expectedBody) {
+                        belongsToPlayer = true;
+                    } else if (!belongsToPlayer) {
+                        break;  // Wrong character's closet; skip remaining items.
+                    }
                     continue;  // body marker is never toggled off
                 }
                 Owned o{};
@@ -370,21 +477,57 @@ std::vector<Owned> wardrobe(Ped player) {
 }
 
 std::shared_ptr<const Look> read(Ped player, double t) {
+    const double t0 = steadySeconds();
     std::vector<Piece> now = pieces(player);
+    const double t1 = steadySeconds();
+    const double piecesMs = (t1 - t0) * 1000.0;
     if (now.empty()) return g_cachedLook;
 
-    const bool changed = !g_cachedLook || now != g_cachedLook->pieces;
+    const bool changed = !g_cachedLook || !samePieceSet(now, g_cachedLook->pieces);
     if (!changed && (g_recheckAt == 0.0 || t < g_recheckAt)) {
+        if (piecesMs >= kSlowWardrobeMs && t1 - g_lastSlowLogAt >= kSlowLogCooldownSec) {
+            g_lastSlowLogAt = t1;
+            mem::logf("Rewind: slow clothes::read pieces=%.1fms (n=%llu) wardrobe=0.0ms (cached)",
+                      piecesMs, static_cast<unsigned long long>(now.size()));
+        }
         return g_cachedLook;
     }
 
-    g_recheckAt = changed ? (t + kSettleSec) : 0.0;
+    const bool first = !g_cachedLook;
+    const bool cooldownOk = first || !g_wardrobeSlow ||
+                            t < g_lastWardrobeAt || (t - g_lastWardrobeAt) >= kSlowWardrobeCooldownSec;
+    if (!cooldownOk) {
+        auto look = std::make_shared<Look>();
+        look->pieces = std::move(now);
+        look->worn = g_cachedLook->worn;
+        g_recheckAt = g_lastWardrobeAt + kSlowWardrobeCooldownSec;
+        g_cachedLook = std::move(look);
+        return g_cachedLook;
+    }
+
     auto look = std::make_shared<Look>();
     look->pieces = std::move(now);
-    for (const Owned& o : wardrobe(player)) {
+    const double w0 = steadySeconds();
+    const std::vector<Owned> owned = wardrobe(player);
+    const double w1 = steadySeconds();
+    const double wardrobeMs = (w1 - w0) * 1000.0;
+    for (const Owned& o : owned) {
         if (o.worn) {
             look->worn.push_back(o.id);
         }
+    }
+    g_lastWardrobeAt = t;
+    g_wardrobeSlow = (wardrobeMs >= kSlowWardrobeMs);
+    g_recheckAt = changed ? (t + kSettleSec) : 0.0;
+
+    if (piecesMs + wardrobeMs >= kSlowWardrobeMs && w1 - g_lastSlowLogAt >= kSlowLogCooldownSec) {
+        g_lastSlowLogAt = w1;
+        mem::logf("Rewind: slow clothes::read pieces=%.1fms (n=%llu) wardrobe=%.1fms (closets=%u scanned=%u owned=%llu worn=%llu reason=%s)",
+                  piecesMs, static_cast<unsigned long long>(look->pieces.size()), wardrobeMs,
+                  g_lastClosets, g_lastScanned,
+                  static_cast<unsigned long long>(owned.size()),
+                  static_cast<unsigned long long>(look->worn.size()),
+                  first ? "first" : (changed ? "change" : "recheck"));
     }
     g_cachedLook = std::move(look);
     return g_cachedLook;
@@ -394,6 +537,10 @@ void forget() noexcept {
     g_swap = SwapState{};
     g_cachedLook.reset();
     g_recheckAt = 0.0;
+    g_lastWardrobeAt = -10.0;
+    g_wardrobeSlow = false;
+    g_lastClosets = 0u;
+    g_lastScanned = 0u;
 }
 
 bool done() noexcept {

@@ -86,25 +86,65 @@ inline T loadPod(const void* ptr) noexcept {
     return val;
 }
 
+// Per-image tri-state prologue cache (0=unchecked, 1=ok, 2=bad).
+// Bypassed when offline testOps are active so tests mutating fake images never observe stale flags.
+struct PrologueCache {
+    uintptr_t img = 0;
+    size_t sz = 0;
+    uint8_t taskFns = 0;
+    uint8_t vehIntelFns = 0;
+};
+
+PrologueCache g_pcache{};
+
+inline bool cacheAvailable() noexcept {
+    const auto& ops = mem::testOps();
+    return ops.fakeBase == 0 && ops.read == nullptr;
+}
+
 uintptr_t taskGame() noexcept {
+    if (cacheAvailable() && g_pcache.img != 0 && g_pcache.sz != 0 && g_pcache.taskFns != 0) {
+        return (g_pcache.taskFns == 1u) ? g_pcache.img : 0u;
+    }
     if (!mem::isBuildSupported()) return 0;
     const uintptr_t img = mem::base();
-    if (img == 0) return 0;
-    if (!mem::checkPrologue(kEntityOf, kSigEntityOf, sizeof(kSigEntityOf)) ||
-        !mem::checkPrologue(kTaskComp, kSigTaskComp, sizeof(kSigTaskComp)) ||
-        !mem::checkPrologue(kGiveTask, kSigGiveTask, sizeof(kSigGiveTask))) {
-        return 0;
+    const size_t sz = mem::imageSize();
+    if (img == 0 || sz == 0) return 0;
+
+    const bool ok = mem::checkPrologue(kEntityOf, kSigEntityOf, sizeof(kSigEntityOf)) &&
+                    mem::checkPrologue(kTaskComp, kSigTaskComp, sizeof(kSigTaskComp)) &&
+                    mem::checkPrologue(kGiveTask, kSigGiveTask, sizeof(kSigGiveTask));
+    if (cacheAvailable()) {
+        if (g_pcache.img != img || g_pcache.sz != sz) {
+            g_pcache = PrologueCache{};
+            g_pcache.img = img;
+            g_pcache.sz = sz;
+        }
+        g_pcache.taskFns = ok ? 1u : 2u;
     }
-    return img;
+    return ok ? img : 0u;
 }
 
 bool vehIntelReady(uintptr_t img) noexcept {
-    return img != 0 &&
-           mem::checkPrologue(kVehIntelComp, kSigVehIntelComp, sizeof(kSigVehIntelComp)) &&
-           mem::checkPrologue(kSetVehTask, kSigSetVehTask, sizeof(kSigSetVehTask)) &&
-           mem::checkPrologue(kClearVehT0, kSigClearVehT0, sizeof(kSigClearVehT0)) &&
-           mem::checkPrologue(kClearVehT3, kSigClearVehT3, sizeof(kSigClearVehT3)) &&
-           mem::checkPrologue(kResetVehCtrl, kSigResetVehCtrl, sizeof(kSigResetVehCtrl));
+    if (img == 0) return false;
+    if (cacheAvailable() && g_pcache.img == img && g_pcache.sz != 0 && g_pcache.vehIntelFns != 0) {
+        return g_pcache.vehIntelFns == 1u;
+    }
+    const bool ok = mem::checkPrologue(kVehIntelComp, kSigVehIntelComp, sizeof(kSigVehIntelComp)) &&
+                    mem::checkPrologue(kSetVehTask, kSigSetVehTask, sizeof(kSigSetVehTask)) &&
+                    mem::checkPrologue(kClearVehT0, kSigClearVehT0, sizeof(kSigClearVehT0)) &&
+                    mem::checkPrologue(kClearVehT3, kSigClearVehT3, sizeof(kSigClearVehT3)) &&
+                    mem::checkPrologue(kResetVehCtrl, kSigResetVehCtrl, sizeof(kSigResetVehCtrl));
+    if (cacheAvailable()) {
+        const size_t sz = mem::imageSize();
+        if (g_pcache.img != img || g_pcache.sz != sz) {
+            g_pcache = PrologueCache{};
+            g_pcache.img = img;
+            g_pcache.sz = sz;
+        }
+        g_pcache.vehIntelFns = ok ? 1u : 2u;
+    }
+    return ok;
 }
 
 uint32_t hashSubtasksUnsafe(const uint8_t* task, int depth) noexcept {
@@ -387,6 +427,9 @@ bool restoreVehicle(const Entity& e, const VehicleDoing& then, bool forceFresh) 
 }
 
 int held() noexcept { return g_held.load(std::memory_order_relaxed); }
-void abandon() noexcept { g_abandoned.store(true, std::memory_order_release); }
+void abandon() noexcept {
+    g_abandoned.store(true, std::memory_order_release);
+    g_pcache = PrologueCache{};
+}
 
 }  // namespace rw::tasks
