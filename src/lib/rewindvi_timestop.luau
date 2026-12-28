@@ -141,6 +141,7 @@ function M.new(deps: any)
 	-- Bridge capability advertised via rewindvi:menu_lock_ready.
 	local wf_bridge_ok = deps.world_freeze_capable == true
 	local wf_bridge_ver = if is_finite(deps.world_freeze_ver) then math.floor(deps.world_freeze_ver) else 0
+	local world_only_allowed = if deps.world_only_allowed ~= nil then deps.world_only_allowed == true else true
 	local wf_sent_active = false
 	local wf_hb_accum_s = 0.0
 	local wf_seq = 0
@@ -572,21 +573,60 @@ function M.new(deps: any)
 		natives.pause_clock(true, false)
 		natives.freeze(target, true)
 
-		-- Optional tracked World vehicles when s_stop > 0.
+		-- Optional tracked World entities when s_stop > 0.
 		unfreeze_world_list()
-		if cfg.time_stop_freeze_world and self.s_stop_used > 0.0 and ringbuf and ringbuf.world_slots then
+		if cfg.time_stop_freeze_world and self.s_stop_used > 0.0 and ringbuf then
 			local wcount = 0
 			local max_w = math.min(MAX_WORLD_FROZEN, cfg.world_max_entities or MAX_WORLD_FROZEN)
-			for i = 1, max_w do
-				local ws = ringbuf.world_slots[i]
-				if ws and ws.active and ws.handle ~= nil and ws.handle ~= target and natives.valid_entity(ws.handle) then
-					local ok_wm, wm = natives.get_model(ws.handle)
-					if ok_wm and wm == ws.model_u32 then
-						natives.freeze(ws.handle, true)
+			if type(ringbuf.track_keys) == "function" then
+				local keys = ringbuf:track_keys()
+				local has_meta_fn = type(ringbuf.get_owner_meta) == "function"
+				local has_track_fn = type(ringbuf.get_track) == "function"
+				for i = 1, #keys do
+					if wcount >= max_w then
+						break
+					end
+					local k = keys[i]
+					local meta = if has_meta_fn then ringbuf:get_owner_meta(k) else nil
+					local tr = if has_track_fn then ringbuf:get_track(k) else nil
+					local h = if type(meta) == "table" and meta.handle ~= nil then meta.handle else k
+					local kind = if type(meta) == "table" and meta.kind ~= nil then meta.kind elseif tr ~= nil then tr.kind else nil
+					local model_u32 = 0
+					if type(meta) == "table" and is_finite(meta.model) then
+						model_u32 = math.floor(meta.model)
+					elseif type(meta) == "table" and is_finite(meta.model_u32) then
+						model_u32 = math.floor(meta.model_u32)
+					elseif tr ~= nil and is_finite(tr.model) then
+						model_u32 = math.floor(tr.model)
+					end
+					if kind ~= "player"
+						and model_u32 ~= 0
+						and h ~= nil
+						and h ~= target
+						and h ~= ped
+						and h ~= exit_trans_ped
+						and natives.valid_entity(h)
+						and model_matches_closed(h, model_u32)
+					then
+						natives.freeze(h, true)
 						wcount += 1
 						local dst = world_frozen_list[wcount]
-						dst.h = ws.handle
-						dst.model_u32 = ws.model_u32
+						dst.h = h
+						dst.model_u32 = model_u32
+					end
+				end
+			elseif ringbuf.world_slots then
+				for i = 1, max_w do
+					local ws = ringbuf.world_slots[i]
+					if ws and ws.active and ws.handle ~= nil and ws.handle ~= target and natives.valid_entity(ws.handle) then
+						local ok_wm, wm = natives.get_model(ws.handle)
+						if ok_wm and wm == ws.model_u32 then
+							natives.freeze(ws.handle, true)
+							wcount += 1
+							local dst = world_frozen_list[wcount]
+							dst.h = ws.handle
+							dst.model_u32 = ws.model_u32
+						end
 					end
 				end
 			end
@@ -689,10 +729,22 @@ function M.new(deps: any)
 		return self.mode
 	end
 
+	function self:set_world_only_allowed(allowed: boolean)
+		world_only_allowed = (allowed == true)
+		if not world_only_allowed and self.mode == "world_only" and not self.active then
+			self.mode = "all"
+		end
+	end
+
 	-- Switches between "all" and "world_only". Safe to call while idle OR while already FROZEN.
 	-- If bridge lacks world_freeze_ver>=1 while FROZEN(all), refuses switch without unfreezing!
 	function self:set_mode(new_mode: any, ped: any?, veh: any?, mover: any?, is_veh: any?): boolean
 		local mode = normalize_mode(new_mode)
+		if mode == "world_only" and not world_only_allowed then
+			self.wo_error = "world_only_in_development"
+			log_fn(LOG_TAG .. "world_only blocked (set [General] experimental = done in RewindVI.ini)")
+			return false
+		end
 		if mode == "world_only" and self.active and self.mode == "all" and not has_wf_bridge() then
 			self.wo_error = "world_freeze_bridge_required"
 			log_fn(LOG_TAG .. "cannot switch to world_only: RewindVI_INI.asi lacks world_freeze_ver>=1")

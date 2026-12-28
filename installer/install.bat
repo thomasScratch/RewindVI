@@ -11,10 +11,10 @@ rem  (https://github.com/0x000NULL/vicehook) when they are missing; if
 rem  older files are already there it asks before replacing them, and
 rem  matching files are left alone.
 rem
-rem  Installs scripts\RewindVI.luau, scripts\lib\rewindvi_*.luau, and
-rem  RewindVI_INI.asi (when present in payload), and sets ui_mode in
-rem  scripts\RewindVI.ini while preserving all other settings, ViceHook
-rem  files, and other mods.
+rem  Installs scripts\RewindVI.luau, scripts\lib\rewindvi_*.luau,
+rem  RewindVI_INI.asi, and RewindVI_Rewind.asi (when present in payload),
+rem  and sets ui_mode in scripts\RewindVI.ini while preserving all other
+rem  settings, ViceHook files, and other mods.
 rem
 rem  Double-click or run in cmd : pick a launcher / mods folder and UI mode.
 rem  install.bat <path>          same, path given on the command line
@@ -162,6 +162,7 @@ echo   2. Copy these files into your mods folder ^(^<mods^>^):
 echo        RewindVI\RewindVI.luau        -^> ^<mods^>\scripts\RewindVI.luau
 echo        RewindVI\lib\rewindvi_*.luau  -^> ^<mods^>\scripts\lib\
 echo        RewindVI\RewindVI_INI.asi     -^> ^<mods^>\RewindVI_INI.asi
+echo        RewindVI\RewindVI_Rewind.asi  -^> ^<mods^>\RewindVI_Rewind.asi (optional, build 1794606036)
 echo   3. Install ViceHook runtime files into ^<mods^>\ from:
 echo        https://github.com/0x000NULL/vicehook/releases/latest
 echo        - ViceHook.dll                -^> ^<mods^>\ViceHook.dll

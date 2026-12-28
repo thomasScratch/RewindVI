@@ -256,9 +256,9 @@ function M:update(snap: any, t_now: number?)
 	end
 	self.line_state = "Dev HUD | " .. l1
 
-	-- L2: buffer counts & spans (or in-development marker when Rewind is disabled)
+	-- L2: buffer counts & spans (or off marker when Rewind is explicitly disabled)
 	if not rw_on then
-		self.line_buf = "RW: IN DEV"
+		self.line_buf = "RW: OFF"
 	else
 		local sc = if type(snap.self_count) == "number" then snap.self_count else 0
 		local ss = if type(snap.self_sec) == "number" then snap.self_sec else 0.0

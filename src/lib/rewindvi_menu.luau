@@ -23,6 +23,7 @@ local REPEAT_RATE_S = 0.09
 local CAPTURE_TIMEOUT_S = 5.0
 local RESET_CONFIRM_S = 3.0
 local ERR_LOG_INTERVAL_S = 5.0
+local RENDER_REFRESH_S = 0.25
 local CLOSE_GRACE_MIN_S = 0.15
 local CLOSE_GRACE_MAX_S = 0.50
 
@@ -119,12 +120,10 @@ local function build_rows(): { any }
 		{ kind = "enum", key = "slowmo_backend", label = "Slow-Mo Backend", options = { "timescale", "focus" } },
 		{ kind = "bool", key = "slowmo_keep_on_action", label = "Keep Slow-Mo On Action", on_txt = "ON", off_txt = "OFF" },
 		{ kind = "bool_vel", key = "preserve_velocity", label = "Return Velocity", on_txt = "KEEP", off_txt = "ZERO" },
-		{ kind = "rw_speed", key = "rewind_speed_idx", label = "Rewind Speed [In Dev]" },
-		{ kind = "enum", key = "rewind_mode", label = "Rewind Mode [In Dev]", options = { "world", "player" } },
-		{ kind = "enum", key = "rewind_anim_mode", label = "Rewind Anim Mode [In Dev]", options = { "kinematic_vel", "frozen" } },
-		{ kind = "bool", key = "world_stream_enabled", label = "World Stream", on_txt = "ON", off_txt = "OFF" },
+		{ kind = "rw_speed", key = "rewind_speed_idx", label = "Rewind Speed" },
+		{ kind = "enum", key = "rewind_anim_mode", label = "Rewind Anim Mode", options = { "kinematic_vel", "frozen" } },
 		{ kind = "bool", key = "time_stop_freeze_world", label = "Freeze World On Stop", on_txt = "ON", off_txt = "OFF" },
-		{ kind = "enum", key = "time_stop_mode", label = "Time Stop Mode", options = { "all", "world_only" } },
+		{ kind = "enum", key = "time_stop_mode", label = "Time Stop (world=dev)", options = { "all", "world_only" } },
 		{ kind = "int", key = "bookmark_slot", label = "Bookmark Slot", min = 0, max = 9 },
 		{ kind = "enum", key = "bookmark_in_veh_policy", label = "Bookmark Veh Policy", options = { "teleport_vehicle", "exit_vehicle" } },
 
@@ -145,9 +144,9 @@ local function build_rows(): { any }
 		{ kind = "kb", action = "slowmo", field = "key_slowmo", label = "KB Slow-Mo" },
 		{ kind = "kb", action = "slowmo_down", field = "key_slowmo_down", label = "KB Slow-Mo -" },
 		{ kind = "kb", action = "slowmo_up", field = "key_slowmo_up", label = "KB Slow-Mo +" },
-		{ kind = "kb", action = "rewind", field = "key_rewind", label = "KB Rewind [In Dev]" },
-		{ kind = "kb", action = "rewind_down", field = "key_speed_down", label = "KB Rewind - [In Dev]" },
-		{ kind = "kb", action = "rewind_up", field = "key_speed_up", label = "KB Rewind + [In Dev]" },
+		{ kind = "kb", action = "rewind", field = "key_rewind", label = "KB Rewind" },
+		{ kind = "kb", action = "rewind_down", field = "key_speed_down", label = "KB Rewind -" },
+		{ kind = "kb", action = "rewind_up", field = "key_speed_up", label = "KB Rewind +" },
 		{ kind = "kb", action = "bm_save", field = "key_bm_save", label = "KB BM Save" },
 		{ kind = "kb", action = "bm_restore", field = "key_bm_restore", label = "KB BM Restore" },
 		{ kind = "kb", action = "vel_toggle", field = "key_vel_toggle", label = "KB Vel Toggle" },
@@ -162,9 +161,9 @@ local function build_rows(): { any }
 		{ kind = "pad", action = "slowmo", field = "pad_slowmo", label = "Pad Slow-Mo" },
 		{ kind = "pad", action = "slowmo_down", field = "pad_slowmo_down", label = "Pad Slow-Mo -" },
 		{ kind = "pad", action = "slowmo_up", field = "pad_slowmo_up", label = "Pad Slow-Mo +" },
-		{ kind = "pad", action = "rewind", field = "pad_rewind", label = "Pad Rewind [In Dev]" },
-		{ kind = "pad", action = "rewind_down", field = "pad_speed_down", label = "Pad Rewind - [In Dev]" },
-		{ kind = "pad", action = "rewind_up", field = "pad_speed_up", label = "Pad Rewind + [In Dev]" },
+		{ kind = "pad", action = "rewind", field = "pad_rewind", label = "Pad Rewind" },
+		{ kind = "pad", action = "rewind_down", field = "pad_speed_down", label = "Pad Rewind -" },
+		{ kind = "pad", action = "rewind_up", field = "pad_speed_up", label = "Pad Rewind +" },
 		{ kind = "pad", action = "bm_save", field = "pad_bm_save", label = "Pad BM Save" },
 		{ kind = "pad", action = "bm_restore", field = "pad_bm_restore", label = "Pad BM Restore" },
 		{ kind = "pad", action = "vel_toggle", field = "pad_vel_toggle", label = "Pad Vel Toggle" },
@@ -278,6 +277,7 @@ function M.new(opts: any?)
 		on_save = o.on_save,
 		on_reload = o.on_reload,
 		on_reset = o.on_reset,
+		on_draw_error = o.on_draw_error,
 		storage_label = o.storage_label,
 		rows = build_rows(),
 		cursor = 1,
@@ -294,6 +294,20 @@ function M.new(opts: any?)
 		_kb_conflicts = {} :: { [string]: { string } },
 		_pad_conflicts = {} :: { [string]: { string } },
 		_pad_overlaps = {} :: { [string]: { string } },
+		_render_dirty = true,
+		_render_last_s = -10.0,
+		_r_prev_scroll = -1,
+		_r_prev_cursor = -1,
+		_r_prev_status = "",
+		_r_title = "RewindVI Settings",
+		_r_hint = "Up/Dn Move  Lt/Rt Adj  Enter Set  Del Clear  Esc Close",
+		_r_store = "",
+		_r_count = 0,
+		_r_is_hdr = table.create(VISIBLE_ROWS, false),
+		_r_sel = table.create(VISIBLE_ROWS, false),
+		_r_label = table.create(VISIBLE_ROWS, ""),
+		_r_val = table.create(VISIBLE_ROWS, ""),
+		_r_warn = table.create(VISIBLE_ROWS, false),
 		_prev = {
 			up = false,
 			down = false,
@@ -902,11 +916,16 @@ function M:attach(): boolean
 			return
 		end
 		local ok, err = pcall(self.draw, self)
-		if not ok and vise ~= nil and type(vise.log) == "function" then
-			local t = now_s()
-			if t < self._last_err_log_s or (t - self._last_err_log_s) >= ERR_LOG_INTERVAL_S then
-				self._last_err_log_s = t
-				pcall(vise.log, "[RewindVI][Menu] draw error: " .. tostring(err))
+		if not ok then
+			if type(self.on_draw_error) == "function" then
+				pcall(self.on_draw_error, err)
+			end
+			if vise ~= nil and type(vise.log) == "function" then
+				local t = now_s()
+				if t < self._last_err_log_s or (t - self._last_err_log_s) >= ERR_LOG_INTERVAL_S then
+					self._last_err_log_s = t
+					pcall(vise.log, "[RewindVI][Menu] draw error: " .. tostring(err))
+				end
 			end
 		end
 	end)
@@ -924,6 +943,51 @@ end
 function M:set_status(msg: string, warn: boolean?)
 	self.status_msg = trunc_ascii(tostring(msg or ""), 54)
 	self.status_warn = warn == true
+	self._render_dirty = true
+end
+
+function M:_rebuild_render_cache(t_now: number)
+	local total_rows = #self.rows
+	local has_above = self.scroll_top > 1
+	local has_below = (self.scroll_top + VISIBLE_ROWS - 1) < total_rows
+	if has_above and has_below then
+		self._r_title = "RewindVI Settings [^v]"
+	elseif has_above then
+		self._r_title = "RewindVI Settings [^]"
+	elseif has_below then
+		self._r_title = "RewindVI Settings [v]"
+	else
+		self._r_title = "RewindVI Settings"
+	end
+	self._r_store = trunc_ascii("Store: " .. self:_get_storage_label(), 54)
+
+	local last_idx = math.min(total_rows, self.scroll_top + VISIBLE_ROWS - 1)
+	local slot = 0
+	for i = self.scroll_top, last_idx do
+		slot += 1
+		local row = self.rows[i]
+		if row.kind == "header" then
+			self._r_is_hdr[slot] = true
+			self._r_sel[slot] = false
+			self._r_label[slot] = row.label
+			self._r_val[slot] = ""
+			self._r_warn[slot] = false
+		else
+			local selected = (i == self.cursor)
+			local val_txt, val_warn = self:_format_row_value(row)
+			self._r_is_hdr[slot] = false
+			self._r_sel[slot] = selected
+			self._r_label[slot] = (if selected then "> " else "  ") .. row.label
+			self._r_val[slot] = trunc_ascii(val_txt, 24)
+			self._r_warn[slot] = val_warn
+		end
+	end
+	self._r_count = slot
+	self._r_prev_scroll = self.scroll_top
+	self._r_prev_cursor = self.cursor
+	self._r_prev_status = self.status_msg
+	self._render_dirty = false
+	self._render_last_s = t_now
 end
 
 function M:open()
@@ -949,6 +1013,7 @@ function M:open()
 	self._prev.x = true
 	self:_refresh_conflicts()
 	self:_ensure_visible()
+	self._render_dirty = true
 end
 
 function M:close()
@@ -1130,8 +1195,10 @@ function M:tick(t_now: number?, input_api: any?)
 
 	if fire_up then
 		self:_move_cursor(-1)
+		self._render_dirty = true
 	elseif fire_dn then
 		self:_move_cursor(1)
+		self._render_dirty = true
 	end
 
 	local row = self.rows[self.cursor]
@@ -1141,13 +1208,17 @@ function M:tick(t_now: number?, input_api: any?)
 
 	if fire_lt then
 		self:_adjust_row(row, -1)
+		self._render_dirty = true
 	elseif fire_rt then
 		self:_adjust_row(row, 1)
+		self._render_dirty = true
 	elseif en_edge then
 		self:_activate_row(row, t)
+		self._render_dirty = true
 	elseif dl_edge or x_edge then
 		if row.kind == "kb" or row.kind == "pad" then
 			self:_clear_bind(row)
+			self._render_dirty = true
 		end
 	end
 end
@@ -1164,7 +1235,21 @@ function M:draw()
 		return
 	end
 
-	local total_rows = #self.rows
+	-- Format all visible rows into reused cache BEFORE drawing background box,
+	-- so an error (e.g. OOM) never leaves an empty orphan black rectangle on screen
+	-- and steady-state frames do zero string/table allocations.
+	local t_now = now_s()
+	if self._render_dirty
+		or self.capture ~= nil
+		or self.scroll_top ~= self._r_prev_scroll
+		or self.cursor ~= self._r_prev_cursor
+		or self.status_msg ~= self._r_prev_status
+		or t_now < self._render_last_s
+		or (t_now - self._render_last_s) >= RENDER_REFRESH_S
+	then
+		self:_rebuild_render_cache(t_now)
+	end
+
 	local list_h = VISIBLE_ROWS * ROW_H
 	local box_h = PAD_Y + TITLE_H + HINT_H + 5 + list_h + 9 + FOOTER_STORAGE_H + FOOTER_STATUS_H + PAD_Y
 
@@ -1177,45 +1262,32 @@ function M:draw()
 	local tx = BOX_X + PAD_X
 	local cy = BOX_Y + PAD_Y
 
-	-- Header with simple ASCII overflow markers (^ / v)
-	local has_above = self.scroll_top > 1
-	local has_below = (self.scroll_top + VISIBLE_ROWS - 1) < total_rows
-	local scroll_tag = ""
-	if has_above and has_below then
-		scroll_tag = " [^v]"
-	elseif has_above then
-		scroll_tag = " [^]"
-	elseif has_below then
-		scroll_tag = " [v]"
-	end
-	ui.draw_text(tx, cy, "RewindVI Settings" .. scroll_tag, 1.0, 1.0, 1.0, 1.0)
+	-- Header with cached ASCII overflow markers (^ / v)
+	ui.draw_text(tx, cy, self._r_title, 1.0, 1.0, 1.0, 1.0)
 	cy += TITLE_H
-	ui.draw_text(tx, cy, "Up/Dn Move  Lt/Rt Adj  Enter Set  Del Clear  Esc Close", 0.72, 0.72, 0.72, 0.92)
+	ui.draw_text(tx, cy, self._r_hint, 0.72, 0.72, 0.72, 0.92)
 	cy += HINT_H
 
 	-- Thin plain gray divider
 	ui.draw_rect(BOX_X + 1, cy + 2, BOX_W - 2, 1, 0.5, 0.5, 0.5, 0.60)
 	cy += 5
 
-	-- Scroll window (14 rows x 20 px)
-	local last_idx = math.min(total_rows, self.scroll_top + VISIBLE_ROWS - 1)
-	for i = self.scroll_top, last_idx do
-		local row = self.rows[i]
-		if row.kind == "header" then
-			ui.draw_text(tx, cy + 2, row.label, 0.70, 0.70, 0.70, 0.95)
+	-- Scroll window (14 rows x 20 px) from pre-formatted cache
+	for slot = 1, self._r_count do
+		if self._r_is_hdr[slot] then
+			ui.draw_text(tx, cy + 2, self._r_label[slot], 0.70, 0.70, 0.70, 0.95)
 		else
-			local selected = (i == self.cursor)
+			local selected = self._r_sel[slot]
 			if selected then
 				ui.draw_rect(BOX_X + 2, cy, BOX_W - 4, ROW_H, 1.0, 1.0, 1.0, 0.16)
 			end
-			local prefix = if selected then "> " else "  "
-			local val_txt, val_warn = self:_format_row_value(row)
-			local lr, lg, lb = if selected then 1.0 else 0.88, if selected then 1.0 else 0.88, if selected then 1.0 else 0.88
-			ui.draw_text(tx, cy + 2, prefix .. row.label, lr, lg, lb, 1.0)
+			local lr = if selected then 1.0 else 0.88
+			ui.draw_text(tx, cy + 2, self._r_label[slot], lr, lr, lr, 1.0)
+			local val_warn = self._r_warn[slot]
 			local vr = if val_warn then 1.0 elseif selected then 1.0 else 0.84
 			local vg = if val_warn then 0.85 elseif selected then 1.0 else 0.84
 			local vb = if val_warn then 0.45 elseif selected then 1.0 else 0.84
-			ui.draw_text(BOX_X + 240, cy + 2, trunc_ascii(val_txt, 24), vr, vg, vb, 1.0)
+			ui.draw_text(BOX_X + 240, cy + 2, self._r_val[slot], vr, vg, vb, 1.0)
 		end
 		cy += ROW_H
 	end
@@ -1226,7 +1298,7 @@ function M:draw()
 	cy += 5
 
 	-- Honest storage footer + status/conflict line
-	ui.draw_text(tx, cy, trunc_ascii("Store: " .. self:_get_storage_label(), 54), 0.66, 0.66, 0.66, 0.90)
+	ui.draw_text(tx, cy, self._r_store, 0.66, 0.66, 0.66, 0.90)
 	cy += FOOTER_STORAGE_H
 	if self.status_msg ~= "" then
 		local sr = if self.status_warn then 1.0 else 0.85

@@ -485,6 +485,7 @@ function Resolve-ModsFolder([string]$Given) {
         (Test-Path -LiteralPath (Join-Path $full 'ViceLuau.asi')) -or
         (Test-Path -LiteralPath (Join-Path $full 'ViceHook.log')) -or
         (Test-Path -LiteralPath (Join-Path $full 'RewindVI_INI.asi')) -or
+        (Test-Path -LiteralPath (Join-Path $full 'RewindVI_Rewind.asi')) -or
         (Test-Path -LiteralPath (Join-Path $full 'RewindVI.version')) -or
         (Test-Path -LiteralPath (Join-Path $full 'scripts') -PathType Container)) {
       return $full
@@ -532,7 +533,8 @@ function Resolve-ModsFolder([string]$Given) {
     if (-not $fallback) { $fallback = $r }
     if ((Test-Path -LiteralPath (Join-Path $r 'scripts\RewindVI.luau')) -or
         (Test-Path -LiteralPath (Join-Path $r 'RewindVI.version')) -or
-        (Test-Path -LiteralPath (Join-Path $r 'RewindVI_INI.asi'))) {
+        (Test-Path -LiteralPath (Join-Path $r 'RewindVI_INI.asi')) -or
+        (Test-Path -LiteralPath (Join-Path $r 'RewindVI_Rewind.asi'))) {
       return $r
     }
   }
@@ -544,6 +546,7 @@ function Test-Installed([string]$Mods) {
   if (Test-Path -LiteralPath (Join-Path $Mods 'scripts\RewindVI.luau') -PathType Leaf) { return $true }
   if (Test-Path -LiteralPath (Join-Path $Mods 'RewindVI.version') -PathType Leaf) { return $true }
   if (Test-Path -LiteralPath (Join-Path $Mods 'RewindVI_INI.asi') -PathType Leaf) { return $true }
+  if (Test-Path -LiteralPath (Join-Path $Mods 'RewindVI_Rewind.asi') -PathType Leaf) { return $true }
   return $false
 }
 

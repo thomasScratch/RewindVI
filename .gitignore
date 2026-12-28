@@ -48,7 +48,8 @@ loc.py
 *.log
 ViceHook-crash.txt
 
-# ---- Local secrets & unpublished release notes ----
+# ---- Local secrets, publisher tool & unpublished release notes ----
 .env
 .env.*
 RELEASE_NOTES.md
+tools/Publish_github/

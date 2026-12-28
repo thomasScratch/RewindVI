@@ -97,7 +97,7 @@ local DEFAULTS = {
 	-- Rewind presets & modes
 	rewind_speeds = { 0.5, 1.0, 2.0, 4.0 },
 	rewind_speed_idx = 2, -- 1.0x
-	rewind_mode = "world", -- "world" (player + surrounding world) | "player" (player + vehicle only)
+	rewind_horizon_s = 15.0, -- 2.0..60.0 s unified per-entity timeline horizon
 	rewind_anim_mode = "kinematic_vel", -- "kinematic_vel" | "frozen"
 
 	-- Slow-Mo (user prompt overrides AGENTS.md: "timescale" default for persistent variable speed)
@@ -109,10 +109,9 @@ local DEFAULTS = {
 	restore_meter_on_exit = true,
 	focus_apply_timescale = false,
 
-	-- World stream (Format C-v2 supports up to 32 entities)
-	world_stream_enabled = true,
-	world_max_entities = 16,
-	world_scan_radius = 85.0,
+	-- World tracking (unified rewind, up to 64 entities per kind)
+	world_max_entities = 48,
+	world_scan_radius = 120.0,
 
 	-- Time Stop
 	time_stop_mode = "all", -- "all" (freeze player+veh+world) | "world_only" (free player, freeze surrounding world)
@@ -120,6 +119,8 @@ local DEFAULTS = {
 
 	-- UI mode (config-only switch; never toggled inside menu)
 	ui_mode = "vicemenu", -- "vicemenu" | "native"
+	-- Experimental opt-in (config-only: set to "done" to enable in-development world_only Time Stop)
+	experimental = "off", -- "off" | "done"
 
 	-- Bookmarks & return velocity (canonical preserve_velocity synced with bookmark_mode)
 	preserve_velocity = true, -- matches user's live "kinetic" in timeVI.json
@@ -364,14 +365,7 @@ local function sanitize_config(raw: any, keys_mod: any?): any
 	-- Rewind presets & modes
 	cfg.rewind_speeds = sanitize_speeds(raw.rewind_speeds, DEFAULTS.rewind_speeds)
 	cfg.rewind_speed_idx = clamp_int(raw.rewind_speed_idx, 1, #cfg.rewind_speeds, DEFAULTS.rewind_speed_idx)
-	if type(raw.rewind_mode) == "string" then
-		local rm = string.lower(trim(raw.rewind_mode))
-		if rm == "world" or rm == "player" then
-			cfg.rewind_mode = rm
-		end
-	elseif type(raw.world_stream_enabled) == "boolean" then
-		cfg.rewind_mode = if raw.world_stream_enabled then "world" else "player"
-	end
+	cfg.rewind_horizon_s = clamp_num(raw.rewind_horizon_s, 2.0, 60.0, DEFAULTS.rewind_horizon_s)
 	if type(raw.rewind_anim_mode) == "string" then
 		local ram = string.lower(trim(raw.rewind_anim_mode))
 		if ram == "kinematic_vel" or ram == "frozen" then
@@ -401,11 +395,8 @@ local function sanitize_config(raw: any, keys_mod: any?): any
 		cfg.focus_apply_timescale = raw.focus_apply_timescale
 	end
 
-	-- World stream (Format C-v2 max = 32)
-	if type(raw.world_stream_enabled) == "boolean" then
-		cfg.world_stream_enabled = raw.world_stream_enabled
-	end
-	cfg.world_max_entities = clamp_int(raw.world_max_entities, 0, 32, DEFAULTS.world_max_entities)
+	-- World tracking (max = 64 per kind)
+	cfg.world_max_entities = clamp_int(raw.world_max_entities, 0, 64, DEFAULTS.world_max_entities)
 	cfg.world_scan_radius = clamp_num(raw.world_scan_radius, 5.0, 500.0, DEFAULTS.world_scan_radius)
 
 	-- Time Stop
@@ -425,6 +416,13 @@ local function sanitize_config(raw: any, keys_mod: any?): any
 		if low_ui == "vicemenu" or low_ui == "native" then
 			cfg.ui_mode = low_ui
 		end
+	end
+
+	-- Experimental opt-in (config-only: only explicit "done" enables world_only Time Stop)
+	if type(raw.experimental) == "string" and string.lower(trim(raw.experimental)) == "done" then
+		cfg.experimental = "done"
+	else
+		cfg.experimental = "off"
 	end
 
 	-- Bookmarks & legacy bookmark_mode <-> preserve_velocity migration

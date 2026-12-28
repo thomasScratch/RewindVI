@@ -12,7 +12,7 @@ rem    RewindVI.version
 rem    matching %LOCALAPPDATA%\RewindVI\path.txt
 rem
 rem  Asks separately whether to delete .asi/.dll dependencies:
-rem    - RewindVI_INI.asi (RewindVI-specific INI/world bridge)
+rem    - RewindVI_INI.asi, RewindVI_Rewind.asi (RewindVI-specific ASIs)
 rem    - ViceHook.dll, ViceLuau.asi, ViceMenu.asi (SHARED runtime)
 rem
 rem  Detects other .asi/.dll/.luau/.lua mods (e.g. Kerosene.asi,
@@ -145,13 +145,14 @@ echo   Uninstall.bat -KeepDeps        keep all .asi/.dll dependencies
 echo   Uninstall.bat -DryRun          show actions, change nothing
 echo   Uninstall.bat -Verbose         print every step
 echo   Uninstall.bat -Yes             use auto-detected folder, skip prompts
-echo                                  (removes RewindVI_INI.asi, keeps shared
-echo                                   ViceHook deps unless -RemoveDeps)
+echo                                  (removes RewindVI_INI.asi / RewindVI_Rewind.asi,
+echo                                   keeps shared ViceHook deps unless -RemoveDeps)
 echo.
 echo Removes scripts\RewindVI.luau, scripts\lib\rewindvi_*.luau,
 echo RewindVI.version, and matching path.txt.
-echo Prompts separately before removing RewindVI_INI.asi or shared
-echo ViceHook dependencies (ViceHook.dll, ViceLuau.asi, ViceMenu.asi).
+echo Prompts separately before removing RewindVI-specific ASIs
+echo (RewindVI_INI.asi, RewindVI_Rewind.asi) or shared ViceHook dependencies
+echo (ViceHook.dll, ViceLuau.asi, ViceMenu.asi).
 echo Warns when other .asi/.dll/.luau/.lua mods are present.
 echo Preserves scripts\RewindVI.ini, RewindVI.ini, ViceHook.ini,
 echo ViceMenu.ini, RewindVI-backup\, and all other mods.
@@ -178,7 +179,7 @@ $Detailed = ($env:REWINDVI_VERBOSE -eq '1') -or $DryRun
 $DepsMode = if ($env:REWINDVI_DEPS_MODE) { $env:REWINDVI_DEPS_MODE.ToLowerInvariant() } else { 'ask' }
 $ModsArg = [string]$env:REWINDVI_MODS_ARG
 
-$RewindViAsiName = 'RewindVI_INI.asi'
+$RewindViAsiNames = @('RewindVI_INI.asi', 'RewindVI_Rewind.asi')
 $SharedDepNames = @('ViceHook.dll', 'ViceLuau.asi', 'ViceMenu.asi')
 $KnownGameProcessNames = @(
   'vodka', 'vodka-launcher', 'gta6', 'gtavi', 'gta6_pc', 'gtavi_pc',
@@ -252,6 +253,7 @@ function Resolve-ModsFolderCandidate([string]$Given) {
       (Test-Path -LiteralPath (Join-Path $full 'ViceMenu.asi')) -or
       (Test-Path -LiteralPath (Join-Path $full 'ViceHook.log')) -or
       (Test-Path -LiteralPath (Join-Path $full 'RewindVI_INI.asi')) -or
+      (Test-Path -LiteralPath (Join-Path $full 'RewindVI_Rewind.asi')) -or
       (Test-Path -LiteralPath (Join-Path $full 'RewindVI.version')) -or
       (Test-Path -LiteralPath (Join-Path $full 'scripts') -PathType Container)) {
     return $full
@@ -266,6 +268,7 @@ function Resolve-ModsFolderCandidate([string]$Given) {
         (Test-Path -LiteralPath (Join-Path $parentDir 'ViceLuau.asi')) -or
         (Test-Path -LiteralPath (Join-Path $parentDir 'ViceMenu.asi')) -or
         (Test-Path -LiteralPath (Join-Path $parentDir 'RewindVI_INI.asi')) -or
+        (Test-Path -LiteralPath (Join-Path $parentDir 'RewindVI_Rewind.asi')) -or
         (Test-Path -LiteralPath (Join-Path $parentDir 'RewindVI.version'))) {
       return (Trim-TrailingSlashSafe (Get-Item -LiteralPath $parentDir -Force).FullName)
     }
@@ -364,7 +367,8 @@ function Resolve-TargetMods([string]$ExplicitMods) {
       $p = $e.Path
       if ((Test-Path -LiteralPath (Join-Path $p 'scripts\RewindVI.luau') -PathType Leaf) -or
           (Test-Path -LiteralPath (Join-Path $p 'RewindVI.version') -PathType Leaf) -or
-          (Test-Path -LiteralPath (Join-Path $p 'RewindVI_INI.asi') -PathType Leaf)) {
+          (Test-Path -LiteralPath (Join-Path $p 'RewindVI_INI.asi') -PathType Leaf) -or
+          (Test-Path -LiteralPath (Join-Path $p 'RewindVI_Rewind.asi') -PathType Leaf)) {
         return $p
       }
     }
@@ -436,10 +440,10 @@ function Test-ModFileName([string]$FileName) {
 function Get-OtherMods([string]$TargetMods) {
   $found = New-Object 'System.Collections.Generic.List[string]'
   $ignoreRoot = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-  $null = $ignoreRoot.Add($RewindViAsiName)
+  foreach ($a in $RewindViAsiNames) { $null = $ignoreRoot.Add($a) }
   foreach ($s in $SharedDepNames) { $null = $ignoreRoot.Add($s) }
 
-  # 1. Root mods\ binaries/scripts (excluding RewindVI_INI.asi and ViceHook shared trio).
+  # 1. Root mods\ binaries/scripts (excluding RewindVI ASIs and ViceHook shared trio).
   Get-ChildItem -LiteralPath $TargetMods -File -Force -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object {
     if (-not $ignoreRoot.Contains($_.Name) -and (Test-ModFileName $_.Name)) {
       $found.Add($_.Name)
@@ -598,7 +602,6 @@ $dstScripts = Join-Path $targetMods 'scripts'
 $dstLib = Join-Path $dstScripts 'lib'
 $dstEntry = Join-Path $dstScripts 'RewindVI.luau'
 $dstVer = Join-Path $targetMods 'RewindVI.version'
-$dstRewindAsi = Join-Path $targetMods $RewindViAsiName
 
 # Verify RewindVI paths do not traverse symlinks/junctions inside mods\.
 try {
@@ -606,7 +609,9 @@ try {
   Assert-NoReparseInside $targetMods $dstLib
   Assert-NoReparseInside $targetMods $dstEntry
   Assert-NoReparseInside $targetMods $dstVer
-  Assert-NoReparseInside $targetMods $dstRewindAsi
+  foreach ($aName in $RewindViAsiNames) {
+    Assert-NoReparseInside $targetMods (Join-Path $targetMods $aName)
+  }
   foreach ($sName in $SharedDepNames) {
     Assert-NoReparseInside $targetMods (Join-Path $targetMods $sName)
   }
@@ -631,7 +636,14 @@ if (Test-Path -LiteralPath $dstLib -PathType Container) {
 }
 if (Test-Path -LiteralPath $dstVer -PathType Leaf) { $coreFiles.Add($dstVer) }
 
-$hasRewindAsi = (Test-Path -LiteralPath $dstRewindAsi -PathType Leaf)
+$rewindAsiPaths = New-Object 'System.Collections.Generic.List[string]'
+foreach ($aName in $RewindViAsiNames) {
+  $ap = Join-Path $targetMods $aName
+  if (Test-Path -LiteralPath $ap -PathType Leaf) {
+    $rewindAsiPaths.Add($ap)
+  }
+}
+$rewindAsiNamesFound = @($rewindAsiPaths | ForEach-Object { [IO.Path]::GetFileName($_) })
 $sharedDepPaths = New-Object 'System.Collections.Generic.List[string]'
 foreach ($sName in $SharedDepNames) {
   $sp = Join-Path $targetMods $sName
@@ -683,8 +695,9 @@ if ($coreFiles.Count -gt 0) {
 } else {
   Write-Host 'No RewindVI core script/version files found in this folder.'
 }
-if ($hasRewindAsi) {
-  Write-Host "RewindVI-specific dependency found: $RewindViAsiName"
+if ($rewindAsiPaths.Count -gt 0) {
+  $depLabel = if ($rewindAsiPaths.Count -eq 1) { 'dependency' } else { 'dependencies' }
+  Write-Host "RewindVI-specific $depLabel found: $($rewindAsiNamesFound -join ', ')"
 }
 if ($sharedDepPaths.Count -gt 0) {
   $sharedNamesFound = @($sharedDepPaths | ForEach-Object { [IO.Path]::GetFileName($_) })
@@ -706,23 +719,23 @@ if ($interactive) {
 }
 
 # Step 2: Decide .asi/.dll dependency removal.
-$removeRewindAsi = $false
+$removeRewindAsis = $false
 $removeSharedDeps = $false
 
 $sharedNamesFound = @($sharedDepPaths | ForEach-Object { [IO.Path]::GetFileName($_) })
 if ($DepsMode -eq 'keep') {
-  $removeRewindAsi = $false
+  $removeRewindAsis = $false
   $removeSharedDeps = $false
 } elseif ($DepsMode -eq 'remove') {
-  $removeRewindAsi = $hasRewindAsi
+  $removeRewindAsis = ($rewindAsiPaths.Count -gt 0)
   $removeSharedDeps = ($sharedDepPaths.Count -gt 0)
   if ($removeSharedDeps -and $otherMods.Count -gt 0) {
     Write-OtherModsWarning $targetMods $otherMods $sharedNamesFound
   }
 } elseif ($Yes -or $DryRun) {
-  # Safe non-interactive default: remove RewindVI-specific RewindVI_INI.asi,
-  # keep shared ViceHook dependencies (ViceHook.dll, ViceLuau.asi, ViceMenu.asi).
-  $removeRewindAsi = $hasRewindAsi
+  # Safe non-interactive default: remove RewindVI-specific ASIs
+  # (RewindVI_INI.asi, RewindVI_Rewind.asi), keep shared ViceHook dependencies.
+  $removeRewindAsis = ($rewindAsiPaths.Count -gt 0)
   $removeSharedDeps = $false
   if ($DryRun -and $sharedDepPaths.Count -gt 0) {
     Write-Host ''
@@ -735,13 +748,16 @@ if ($DepsMode -eq 'keep') {
     }
   }
 } else {
-  if ($hasRewindAsi) {
+  if ($rewindAsiPaths.Count -gt 0) {
     Write-Host ''
-    Write-Host 'RewindVI-specific dependency (.asi) found:'
-    Write-Host "  - $RewindViAsiName"
-    Write-Host 'This file is used only by RewindVI.'
-    # Enter deletes RewindVI's own ASI; EOF safely keeps it.
-    $removeRewindAsi = Read-YesNo "Delete ${RewindViAsiName}? [Y/n] " $true $false
+    $depLabel = if ($rewindAsiPaths.Count -eq 1) { 'dependency' } else { 'dependencies' }
+    Write-Host "RewindVI-specific $depLabel (.asi) found:"
+    foreach ($an in $rewindAsiNamesFound) {
+      Write-Host "  - $an"
+    }
+    Write-Host 'Used only by RewindVI.'
+    # Enter deletes RewindVI's own ASIs; EOF safely keeps them.
+    $removeRewindAsis = Read-YesNo "Delete $($rewindAsiNamesFound -join ', ')? [Y/n] " $true $false
   }
   if ($sharedDepPaths.Count -gt 0) {
     Write-Host ''
@@ -761,8 +777,10 @@ if ($DepsMode -eq 'keep') {
 
 # Build final deletion lists.
 $binaryTargets = New-Object 'System.Collections.Generic.List[string]'
-if ($removeRewindAsi -and $hasRewindAsi) {
-  $binaryTargets.Add($dstRewindAsi)
+if ($removeRewindAsis) {
+  foreach ($ap in $rewindAsiPaths) {
+    $binaryTargets.Add($ap)
+  }
 }
 if ($removeSharedDeps) {
   foreach ($sp in $sharedDepPaths) {
@@ -853,8 +871,10 @@ if ($removeStateFile -and $stateFile) {
 }
 
 if ($DryRun) {
-  if ($hasRewindAsi -and -not $removeRewindAsi) {
-    Write-Host "[dry-run] keep `"$dstRewindAsi`""
+  if ($rewindAsiPaths.Count -gt 0 -and -not $removeRewindAsis) {
+    foreach ($ap in $rewindAsiPaths) {
+      Write-Host "[dry-run] keep `"$ap`""
+    }
   }
   if (-not $removeSharedDeps) {
     foreach ($sp in $sharedDepPaths) {
@@ -867,8 +887,8 @@ if ($DryRun) {
 
 if ($hadError) { exit 4 }
 
-if ($hasRewindAsi -and -not $removeRewindAsi) {
-  Write-Host "Kept $RewindViAsiName"
+if ($rewindAsiPaths.Count -gt 0 -and -not $removeRewindAsis) {
+  Write-Host "Kept $($rewindAsiNamesFound -join ', ')"
 }
 if (-not $removeSharedDeps -and $sharedDepPaths.Count -gt 0) {
   $keptShared = @($sharedDepPaths | ForEach-Object { [IO.Path]::GetFileName($_) })

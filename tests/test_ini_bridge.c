@@ -1004,7 +1004,7 @@ static void test_vicemenu_registration_sync_and_callbacks(void) {
             "[General]\ndev_hud_visible=false\npreserve_velocity=false\n"
             "[SlowMo]\nbackend=focus\nspeed=0.55\n"
             "[TimeStop]\nmode=world_only\n"
-            "[Rewind]\nspeed_idx=4\nmode=player\nanim_mode=frozen\n"
+            "[Rewind]\nspeed_idx=4\nanim_mode=frozen\n"
             "[Bookmark]\nslot=8\nin_veh_policy=exit_vehicle\npost_clear_wanted=true\n"
             "[Keybinds]\nfreeze=PageUp\nslowmo=PageDown\nrewind_down=LBracket\nrewind_up=RBracket\npanic=Del\n";
         rvi_vm_seed_from_ini(ini_sample, strlen(ini_sample), seeded);
@@ -1013,7 +1013,6 @@ static void test_vicemenu_registration_sync_and_callbacks(void) {
         CHECK(seeded[rvi_vm_find_def_by_key("slowmo_backend", 14u)] == 1, "seed slowmo_backend=focus");
         CHECK(seeded[rvi_vm_find_def_by_key("preserve_velocity", 17u)] == 0, "seed preserve_velocity=false");
         CHECK(seeded[rvi_vm_find_def_by_key("rewind_speed_idx", 16u)] == 3, "seed rewind_speed_idx=4 -> 3");
-        CHECK(seeded[rvi_vm_find_def_by_key("rewind_mode", 11u)] == 1, "seed rewind_mode=player");
         CHECK(seeded[rvi_vm_find_def_by_key("rewind_anim_mode", 16u)] == 1, "seed rewind_anim_mode=frozen");
         CHECK(seeded[rvi_vm_find_def_by_key("time_stop_mode", 14u)] == 1, "seed time_stop_mode=world_only");
         CHECK(seeded[rvi_vm_find_def_by_key("bookmark_slot", 13u)] == 8, "seed bookmark_slot=8");
@@ -1050,9 +1049,7 @@ static void test_vicemenu_registration_sync_and_callbacks(void) {
         "\"slowmo_keep_on_action\":false,"
         "\"preserve_velocity\":false,"
         "\"rewind_speed_idx\":4,"
-        "\"rewind_mode\":\"player\","
         "\"rewind_anim_mode\":\"frozen\","
-        "\"world_stream_enabled\":false,"
         "\"time_stop_freeze_world\":false,"
         "\"time_stop_mode\":\"world_only\","
         "\"bookmark_slot\":7,"
@@ -1067,17 +1064,16 @@ static void test_vicemenu_registration_sync_and_callbacks(void) {
         "\"key_freeze\":65,"
         "\"key_slowmo\":66"
         "}";
-    CHECK(rvi_vm_apply_sync_json(sync_json, &ops, &st, &updated) && updated == 22,
-          "menu_sync parsed and applied 20 settings + 2 key_* choices");
+    CHECK(rvi_vm_apply_sync_json(sync_json, &ops, &st, &updated) && updated == 20,
+          "menu_sync parsed and applied 18 settings + 2 key_* choices");
     CHECK(g_mock_vm.emit_calls == 0, "menu_sync emits zero loopback events even if mock fires callback");
     CHECK(g_mock_vm.items[find_mock_item_by_label("Dev HUD")].value == 0, "synced dev_hud_visible=false");
     CHECK(g_mock_vm.items[find_mock_item_by_label("Slow-Mo Speed")].value == 55, "synced slowmo_speed=0.55 -> 55");
     CHECK(g_mock_vm.items[find_mock_item_by_label("Slow-Mo Backend")].value == 1, "synced slowmo_backend=focus -> 1");
     CHECK(g_mock_vm.items[find_mock_item_by_label("Return Velocity")].value == 0, "synced preserve_velocity=false -> ZERO");
-    CHECK(g_mock_vm.items[find_mock_item_by_label("Rewind Speed [In Dev]")].value == 3, "synced rewind_speed_idx=4 -> 3");
-    CHECK(g_mock_vm.items[find_mock_item_by_label("Rewind Mode [In Dev]")].value == 1, "synced rewind_mode=player -> 1");
-    CHECK(g_mock_vm.items[find_mock_item_by_label("Rewind Anim [In Dev]")].value == 1, "synced rewind_anim_mode=frozen -> 1");
-    CHECK(g_mock_vm.items[find_mock_item_by_label("Time Stop Mode")].value == 1, "synced time_stop_mode=world_only -> 1");
+    CHECK(g_mock_vm.items[find_mock_item_by_label("Rewind Speed")].value == 3, "synced rewind_speed_idx=4 -> 3");
+    CHECK(g_mock_vm.items[find_mock_item_by_label("Rewind Anim")].value == 1, "synced rewind_anim_mode=frozen -> 1");
+    CHECK(g_mock_vm.items[find_mock_item_by_label("Time Stop (world=dev)")].value == 1, "synced time_stop_mode=world_only -> 1");
     CHECK(g_mock_vm.items[find_mock_item_by_label("Bookmark Slot")].value == 7, "synced bookmark_slot=7");
     CHECK(g_mock_vm.items[find_mock_item_by_label("Bookmark Veh Policy")].value == 1, "synced exit_vehicle -> 1");
     CHECK(g_mock_vm.items[find_mock_item_by_label("Flip Vehicle Upright")].value == 1, "synced bm_post_flip_upright=true");
@@ -1112,20 +1108,16 @@ static void test_vicemenu_registration_sync_and_callbacks(void) {
           strcmp(g_mock_vm.last_evt_json, "{\"kind\":\"set\",\"key\":\"preserve_velocity\",\"value\":true}") == 0,
           "preserve_velocity KEEP emits exact bool true JSON");
 
-    int idx_rw = find_mock_item_by_label("Rewind Speed [In Dev]");
+    int idx_rw = find_mock_item_by_label("Rewind Speed");
     CHECK(rvi_vm_handle_callback(&ops, &st, st.page_id, 0, g_mock_vm.items[idx_rw].ctx, evt, sizeof(evt)) &&
           strcmp(g_mock_vm.last_evt_json, "{\"kind\":\"set\",\"key\":\"rewind_speed_idx\",\"value\":1}") == 0,
           "rewind_speed_idx 0 -> 1-based JSON 1");
-    int idx_rwm = find_mock_item_by_label("Rewind Mode [In Dev]");
-    CHECK(rvi_vm_handle_callback(&ops, &st, st.page_id, 1, g_mock_vm.items[idx_rwm].ctx, evt, sizeof(evt)) &&
-          strcmp(g_mock_vm.last_evt_json, "{\"kind\":\"set\",\"key\":\"rewind_mode\",\"value\":\"player\"}") == 0,
-          "rewind_mode choice emits exact string JSON");
-    int idx_rwa = find_mock_item_by_label("Rewind Anim [In Dev]");
+    int idx_rwa = find_mock_item_by_label("Rewind Anim");
     CHECK(rvi_vm_handle_callback(&ops, &st, st.page_id, 1, g_mock_vm.items[idx_rwa].ctx, evt, sizeof(evt)) &&
           strcmp(g_mock_vm.last_evt_json, "{\"kind\":\"set\",\"key\":\"rewind_anim_mode\",\"value\":\"frozen\"}") == 0,
           "rewind_anim_mode choice emits exact string JSON");
 
-    int idx_ts = find_mock_item_by_label("Time Stop Mode");
+    int idx_ts = find_mock_item_by_label("Time Stop (world=dev)");
     CHECK(rvi_vm_handle_callback(&ops, &st, st.page_id, 1, g_mock_vm.items[idx_ts].ctx, evt, sizeof(evt)) &&
           strcmp(g_mock_vm.last_evt_json, "{\"kind\":\"set\",\"key\":\"time_stop_mode\",\"value\":\"world_only\"}") == 0,
           "time_stop_mode choice emits exact string JSON");

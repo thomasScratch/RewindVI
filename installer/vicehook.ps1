@@ -13,8 +13,9 @@
     -Action RunUninstall  : single-process resolve -> safe uninstall
     -Action VerifyPayload : validate SHA256SUMS.txt strictly (no traversal/ADS/links)
     -Action Install       : check locks/game, back up, atomically install Luau +
-                            RewindVI_INI.asi (if present), prune stale modules,
-                            write RewindVI.version + path.txt, rollback on failure
+                            RewindVI_INI.asi & RewindVI_Rewind.asi (if present),
+                            prune stale modules, write RewindVI.version +
+                            path.txt, rollback on failure
     -Action Uninstall     : remove ONLY RewindVI files (preserves RewindVI.ini,
                             ViceHook.dll, ViceLuau.asi, scripts\, other mods)
     -Action ResolveMods   : resolve/detect/prompt mods folder
@@ -48,7 +49,7 @@ $ViceHookRepo = '0x000NULL/vicehook'
 $BundleUrl = "https://github.com/$ViceHookRepo/releases/latest/download/vicehook-bundle.json"
 $RequiredViceHookBaseNames = @('ViceHook.dll', 'ViceLuau.asi')
 $ViceMenuAsiName = 'ViceMenu.asi'
-$RewindViAsiName = 'RewindVI_INI.asi'
+$RewindViAsiNames = @('RewindVI_INI.asi', 'RewindVI_Rewind.asi')
 $SharedDepNames = @('ViceHook.dll', 'ViceLuau.asi', 'ViceMenu.asi')
 $OtherModExtensions = @('.asi', '.dll', '.luau', '.lua')
 $script:ManualGuidePrinted = $false
@@ -419,6 +420,7 @@ function Resolve-ModsFolderCandidate([string]$Given) {
       (Test-Path -LiteralPath (Join-Path $full 'ViceLuau.asi')) -or
       (Test-Path -LiteralPath (Join-Path $full 'ViceHook.log')) -or
       (Test-Path -LiteralPath (Join-Path $full 'RewindVI_INI.asi')) -or
+      (Test-Path -LiteralPath (Join-Path $full 'RewindVI_Rewind.asi')) -or
       (Test-Path -LiteralPath (Join-Path $full 'RewindVI.version')) -or
       (Test-Path -LiteralPath (Join-Path $full 'scripts') -PathType Container)) {
     return $full
@@ -633,6 +635,7 @@ function Write-ManualInstallGuide([string]$TargetMods, [string]$SelectedUiMode, 
   Write-Host "       $srcDisp\RewindVI.luau        -> $modsDisp\scripts\RewindVI.luau"
   Write-Host "       $srcDisp\lib\rewindvi_*.luau  -> $modsDisp\scripts\lib\"
   Write-Host "       $srcDisp\RewindVI_INI.asi     -> $modsDisp\RewindVI_INI.asi"
+  Write-Host "       $srcDisp\RewindVI_Rewind.asi  -> $modsDisp\RewindVI_Rewind.asi (optional, build 1794606036)"
   Write-Host "  3. Install ViceHook runtime files into `"$modsDisp`"\ from:"
   Write-Host '       https://github.com/0x000NULL/vicehook/releases/latest'
   Write-Host "       - ViceHook.dll                -> $modsDisp\ViceHook.dll"
@@ -898,7 +901,8 @@ function Resolve-TargetModsInternal([string]$ExplicitMods) {
       $p = $e.Path
       if ((Test-Path -LiteralPath (Join-Path $p 'scripts\RewindVI.luau') -PathType Leaf) -or
           (Test-Path -LiteralPath (Join-Path $p 'RewindVI.version') -PathType Leaf) -or
-          (Test-Path -LiteralPath (Join-Path $p 'RewindVI_INI.asi') -PathType Leaf)) {
+          (Test-Path -LiteralPath (Join-Path $p 'RewindVI_INI.asi') -PathType Leaf) -or
+          (Test-Path -LiteralPath (Join-Path $p 'RewindVI_Rewind.asi') -PathType Leaf)) {
         return $p
       }
     }
@@ -1228,7 +1232,6 @@ function Test-PayloadValid([string]$ScriptDir, [hashtable]$Manifest) {
   $payload = Join-Path $ScriptDir 'RewindVI'
   $payloadEntry = Join-Path $payload 'RewindVI.luau'
   $payloadLib = Join-Path $payload 'lib'
-  $payloadAsi = Join-Path $payload 'RewindVI_INI.asi'
   $verSrc = Join-Path $ScriptDir 'VERSION'
   $newVer = if (Test-Path -LiteralPath $verSrc -PathType Leaf) { Read-TextTrimmed $verSrc } else { 'unknown' }
   if (-not $newVer) { $newVer = 'unknown' }
@@ -1240,7 +1243,9 @@ function Test-PayloadValid([string]$ScriptDir, [hashtable]$Manifest) {
     Assert-NoReparseInside $ScriptDir $payload
     Assert-NoReparseInside $ScriptDir $payloadEntry
     Assert-NoReparseInside $ScriptDir $payloadLib
-    Assert-NoReparseInside $ScriptDir $payloadAsi
+    foreach ($asiName in $RewindViAsiNames) {
+      Assert-NoReparseInside $ScriptDir (Join-Path $payload $asiName)
+    }
   } catch {
     Write-Host "ERROR: $($_.Exception.Message)"
     return 5
@@ -1260,15 +1265,17 @@ function Test-PayloadValid([string]$ScriptDir, [hashtable]$Manifest) {
       return 5
     }
   }
-  $hasAsi = Test-Path -LiteralPath $payloadAsi -PathType Leaf
-  if ($hasAsi) {
-    if (-not (Test-PeHeader $payloadAsi)) {
-      Write-Host "ERROR: `"$payloadAsi`" is not a valid Windows DLL/ASI (missing MZ header)."
+  foreach ($asiName in $RewindViAsiNames) {
+    $payloadAsi = Join-Path $payload $asiName
+    if (Test-Path -LiteralPath $payloadAsi -PathType Leaf) {
+      if (-not (Test-PeHeader $payloadAsi)) {
+        Write-Host "ERROR: `"$payloadAsi`" is not a valid Windows DLL/ASI (missing MZ header)."
+        return 5
+      }
+    } elseif ($Manifest.ContainsKey(('rewindvi\' + $asiName).ToLowerInvariant())) {
+      Write-Host "ERROR: $asiName is listed in SHA256SUMS.txt but missing from payload."
       return 5
     }
-  } elseif ($Manifest.ContainsKey('rewindvi\rewindvi_ini.asi')) {
-    Write-Host 'ERROR: RewindVI_INI.asi is listed in SHA256SUMS.txt but missing from payload.'
-    return 5
   }
   return 0
 }
@@ -1289,21 +1296,30 @@ function Invoke-InstallCore([string]$ScriptDir, [string]$TargetMods, [hashtable]
   $payload = Join-Path $ScriptDir 'RewindVI'
   $payloadEntry = Join-Path $payload 'RewindVI.luau'
   $payloadLib = Join-Path $payload 'lib'
-  $payloadAsi = Join-Path $payload 'RewindVI_INI.asi'
   $verSrc = Join-Path $ScriptDir 'VERSION'
   $newVer = if (Test-Path -LiteralPath $verSrc -PathType Leaf) { Read-TextTrimmed $verSrc } else { 'unknown' }
   if (-not $newVer) { $newVer = 'unknown' }
   $srcLibs = @(Get-ChildItem -LiteralPath $payloadLib -Filter 'rewindvi_*.luau' -File -ErrorAction SilentlyContinue | Sort-Object Name)
-  $hasAsi = Test-Path -LiteralPath $payloadAsi -PathType Leaf
-  if (-not $hasAsi) {
-    Write-Host 'WARN: RewindVI_INI.asi not found in payload; INI persistence bridge will not be installed (fallback JSON storage).'
+
+  $asiStates = @()
+  foreach ($asiName in $RewindViAsiNames) {
+    $srcPath = Join-Path $payload $asiName
+    $dstPath = Join-Path $TargetMods $asiName
+    $present = Test-Path -LiteralPath $srcPath -PathType Leaf
+    if (-not $present) {
+      if ($asiName -eq 'RewindVI_INI.asi') {
+        Write-Host 'WARN: RewindVI_INI.asi not found in payload; INI persistence bridge will not be installed (fallback JSON storage).'
+      } else {
+        Write-Host "WARN: $asiName not found in payload; native rewind engine will not be installed (fallback Luau rewind)."
+      }
+    }
+    $asiStates += @{ Name = $asiName; Src = $srcPath; Dst = $dstPath; Present = $present; NeedWrite = $false }
   }
 
   $dstScripts = Join-Path $TargetMods 'scripts'
   $dstLib = Join-Path $dstScripts 'lib'
   $dstEntry = Join-Path $dstScripts 'RewindVI.luau'
   $dstIni = Join-Path $dstScripts 'RewindVI.ini'
-  $dstAsi = Join-Path $TargetMods 'RewindVI_INI.asi'
   $dstVer = Join-Path $TargetMods 'RewindVI.version'
   $oldVer = if (Test-Path -LiteralPath $dstVer -PathType Leaf) { Read-TextTrimmed $dstVer } else { '' }
 
@@ -1312,31 +1328,36 @@ function Invoke-InstallCore([string]$ScriptDir, [string]$TargetMods, [hashtable]
     Assert-NoReparseInside $TargetMods $dstLib
     Assert-NoReparseInside $TargetMods $dstEntry
     if ($uiModeNorm) { Assert-NoReparseInside $TargetMods $dstIni }
-    Assert-NoReparseInside $TargetMods $dstAsi
+    foreach ($as in $asiStates) { Assert-NoReparseInside $TargetMods $as.Dst }
     Assert-NoReparseInside $TargetMods $dstVer
   } catch {
     Write-Host "ERROR: $($_.Exception.Message)"
     return 4
   }
 
-  $needAsiWrite = $false
-  if ($hasAsi) {
-    $needAsiWrite = $true
-    if (Test-Path -LiteralPath $dstAsi -PathType Leaf) {
+  $anyAsiWrite = $false
+  $binaryChecks = @()
+  foreach ($as in $asiStates) {
+    if (-not $as.Present) { continue }
+    $needWrite = $true
+    if (Test-Path -LiteralPath $as.Dst -PathType Leaf) {
       try {
-        if ((Get-Sha256 $dstAsi) -eq (Get-Sha256 $payloadAsi)) {
-          $needAsiWrite = $false
+        if ((Get-Sha256 $as.Dst) -eq (Get-Sha256 $as.Src)) {
+          $needWrite = $false
         }
       } catch {
-        # Locked/unreadable target: keep $needAsiWrite = $true so Assert-TargetsWritable reports exit 8 cleanly.
-        $needAsiWrite = $true
+        # Locked/unreadable target: keep NeedWrite = $true so Assert-TargetsWritable reports exit 8 cleanly.
+        $needWrite = $true
       }
     }
+    $as.NeedWrite = $needWrite
+    if ($needWrite) {
+      $anyAsiWrite = $true
+      if (Test-Path -LiteralPath $as.Dst) { $binaryChecks += $as.Dst }
+    }
   }
-  $binaryChecks = @()
-  if ($needAsiWrite -and (Test-Path -LiteralPath $dstAsi)) { $binaryChecks += $dstAsi }
   try {
-    Assert-TargetsWritable $TargetMods $binaryChecks ([bool]$DryRun) $needAsiWrite
+    Assert-TargetsWritable $TargetMods $binaryChecks ([bool]$DryRun) $anyAsiWrite
   } catch {
     Write-Host "ERROR: $($_.Exception.Message)"
     return 8
@@ -1374,11 +1395,12 @@ function Invoke-InstallCore([string]$ScriptDir, [string]$TargetMods, [hashtable]
     $ops += @{ Src = $lf.FullName; Dst = (Join-Path $dstLib $lf.Name); Rel = ('scripts\lib\' + $lf.Name); Kind = 'copy' }
   }
   $ops += @{ Src = $payloadEntry; Dst = $dstEntry; Rel = 'scripts\RewindVI.luau'; Kind = 'copy' }
-  if ($hasAsi) {
-    if ($needAsiWrite) {
-      $ops += @{ Src = $payloadAsi; Dst = $dstAsi; Rel = 'RewindVI_INI.asi'; Kind = 'copy' }
+  foreach ($as in $asiStates) {
+    if (-not $as.Present) { continue }
+    if ($as.NeedWrite) {
+      $ops += @{ Src = $as.Src; Dst = $as.Dst; Rel = $as.Name; Kind = 'copy' }
     } elseif ($Detailed) {
-      Write-Host 'RewindVI_INI.asi is already current.'
+      Write-Host "$($as.Name) is already current."
     }
   }
   foreach ($sl in $staleLibs) {
@@ -1391,8 +1413,10 @@ function Invoke-InstallCore([string]$ScriptDir, [string]$TargetMods, [hashtable]
   foreach ($el in $existingDstLibs) {
     if (-not $el.PSIsContainer) { $backupItems += @{ Dst = $el.FullName; Rel = ('scripts\lib\' + $el.Name) } }
   }
-  if ($needAsiWrite -and (Test-Path -LiteralPath $dstAsi -PathType Leaf)) {
-    $backupItems += @{ Dst = $dstAsi; Rel = 'RewindVI_INI.asi' }
+  foreach ($as in $asiStates) {
+    if ($as.NeedWrite -and (Test-Path -LiteralPath $as.Dst -PathType Leaf)) {
+      $backupItems += @{ Dst = $as.Dst; Rel = $as.Name }
+    }
   }
   if ($uiModeNorm -and (Test-Path -LiteralPath $dstIni -PathType Leaf)) {
     $backupItems += @{ Dst = $dstIni; Rel = 'scripts\RewindVI.ini' }
@@ -1546,7 +1570,7 @@ function Test-ModFileName([string]$FileName) {
 function Get-OtherMods([string]$TargetMods) {
   $found = New-Object 'System.Collections.Generic.List[string]'
   $ignoreRoot = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-  $null = $ignoreRoot.Add($RewindViAsiName)
+  foreach ($a in $RewindViAsiNames) { $null = $ignoreRoot.Add($a) }
   foreach ($s in $SharedDepNames) { $null = $ignoreRoot.Add($s) }
 
   Get-ChildItem -LiteralPath $TargetMods -File -Force -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object {
@@ -1627,15 +1651,16 @@ function Invoke-UninstallCore([string]$TargetMods, [string]$DepsMode = 'ask') {
   $dstScripts = Join-Path $TargetMods 'scripts'
   $dstLib = Join-Path $dstScripts 'lib'
   $dstEntry = Join-Path $dstScripts 'RewindVI.luau'
-  $dstAsi = Join-Path $TargetMods $RewindViAsiName
   $dstVer = Join-Path $TargetMods 'RewindVI.version'
 
   try {
     Assert-NoReparseInside $TargetMods $dstScripts
     Assert-NoReparseInside $TargetMods $dstLib
     Assert-NoReparseInside $TargetMods $dstEntry
-    Assert-NoReparseInside $TargetMods $dstAsi
     Assert-NoReparseInside $TargetMods $dstVer
+    foreach ($aName in $RewindViAsiNames) {
+      Assert-NoReparseInside $TargetMods (Join-Path $TargetMods $aName)
+    }
     foreach ($sName in $SharedDepNames) {
       Assert-NoReparseInside $TargetMods (Join-Path $TargetMods $sName)
     }
@@ -1657,7 +1682,14 @@ function Invoke-UninstallCore([string]$TargetMods, [string]$DepsMode = 'ask') {
   }
   if (Test-Path -LiteralPath $dstVer -PathType Leaf) { $coreFiles.Add($dstVer) }
 
-  $hasRewindAsi = (Test-Path -LiteralPath $dstAsi -PathType Leaf)
+  $rewindAsiPaths = New-Object 'System.Collections.Generic.List[string]'
+  foreach ($aName in $RewindViAsiNames) {
+    $ap = Join-Path $TargetMods $aName
+    if (Test-Path -LiteralPath $ap -PathType Leaf) {
+      $rewindAsiPaths.Add($ap)
+    }
+  }
+  $rewindAsiNamesFound = @($rewindAsiPaths | ForEach-Object { [IO.Path]::GetFileName($_) })
   $sharedDepPaths = New-Object 'System.Collections.Generic.List[string]'
   foreach ($sName in $SharedDepNames) {
     $sp = Join-Path $TargetMods $sName
@@ -1708,8 +1740,9 @@ function Invoke-UninstallCore([string]$TargetMods, [string]$DepsMode = 'ask') {
   } else {
     Write-Host 'No RewindVI core script/version files found in this folder.'
   }
-  if ($hasRewindAsi) {
-    Write-Host "RewindVI-specific dependency found: $RewindViAsiName"
+  if ($rewindAsiPaths.Count -gt 0) {
+    $depLabel = if ($rewindAsiPaths.Count -eq 1) { 'dependency' } else { 'dependencies' }
+    Write-Host "RewindVI-specific $depLabel found: $($rewindAsiNamesFound -join ', ')"
   }
   if ($sharedDepPaths.Count -gt 0) {
     $sharedNamesFound = @($sharedDepPaths | ForEach-Object { [IO.Path]::GetFileName($_) })
@@ -1729,21 +1762,21 @@ function Invoke-UninstallCore([string]$TargetMods, [string]$DepsMode = 'ask') {
     }
   }
 
-  $removeRewindAsi = $false
+  $removeRewindAsis = $false
   $removeSharedDeps = $false
 
   $sharedNamesFound = @($sharedDepPaths | ForEach-Object { [IO.Path]::GetFileName($_) })
   if ($DepsMode -eq 'keep') {
-    $removeRewindAsi = $false
+    $removeRewindAsis = $false
     $removeSharedDeps = $false
   } elseif ($DepsMode -eq 'remove') {
-    $removeRewindAsi = $hasRewindAsi
+    $removeRewindAsis = ($rewindAsiPaths.Count -gt 0)
     $removeSharedDeps = ($sharedDepPaths.Count -gt 0)
     if ($removeSharedDeps -and $otherMods.Count -gt 0) {
       Write-OtherModsWarning $TargetMods $otherMods $sharedNamesFound
     }
   } elseif ($Yes -or $DryRun) {
-    $removeRewindAsi = $hasRewindAsi
+    $removeRewindAsis = ($rewindAsiPaths.Count -gt 0)
     $removeSharedDeps = $false
     if ($DryRun -and $sharedDepPaths.Count -gt 0) {
       Write-Host ''
@@ -1756,12 +1789,15 @@ function Invoke-UninstallCore([string]$TargetMods, [string]$DepsMode = 'ask') {
       }
     }
   } else {
-    if ($hasRewindAsi) {
+    if ($rewindAsiPaths.Count -gt 0) {
       Write-Host ''
-      Write-Host 'RewindVI-specific dependency (.asi) found:'
-      Write-Host "  - $RewindViAsiName"
-      Write-Host 'This file is used only by RewindVI.'
-      $removeRewindAsi = Read-YesNo "Delete ${RewindViAsiName}? [Y/n] " $true $false
+      $depLabel = if ($rewindAsiPaths.Count -eq 1) { 'dependency' } else { 'dependencies' }
+      Write-Host "RewindVI-specific $depLabel (.asi) found:"
+      foreach ($an in $rewindAsiNamesFound) {
+        Write-Host "  - $an"
+      }
+      Write-Host 'Used only by RewindVI.'
+      $removeRewindAsis = Read-YesNo "Delete $($rewindAsiNamesFound -join ', ')? [Y/n] " $true $false
     }
     if ($sharedDepPaths.Count -gt 0) {
       Write-Host ''
@@ -1779,7 +1815,9 @@ function Invoke-UninstallCore([string]$TargetMods, [string]$DepsMode = 'ask') {
   }
 
   $binaryTargets = New-Object 'System.Collections.Generic.List[string]'
-  if ($removeRewindAsi -and $hasRewindAsi) { $binaryTargets.Add($dstAsi) }
+  if ($removeRewindAsis) {
+    foreach ($ap in $rewindAsiPaths) { $binaryTargets.Add($ap) }
+  }
   if ($removeSharedDeps) {
     foreach ($sp in $sharedDepPaths) { $binaryTargets.Add($sp) }
   }
@@ -1789,7 +1827,7 @@ function Invoke-UninstallCore([string]$TargetMods, [string]$DepsMode = 'ask') {
   foreach ($bt in $binaryTargets) { $allTargets.Add($bt) }
 
   # Always check running game and file locks when any binary target is selected,
-  # even if RewindVI_INI.asi is absent.
+  # even if RewindVI_INI.asi / RewindVI_Rewind.asi are absent.
   if ($binaryTargets.Count -gt 0) {
     try {
       Assert-TargetsWritable $TargetMods $binaryTargets.ToArray() ([bool]$DryRun) $true
@@ -1858,8 +1896,10 @@ function Invoke-UninstallCore([string]$TargetMods, [string]$DepsMode = 'ask') {
   }
 
   if ($DryRun) {
-    if ($hasRewindAsi -and -not $removeRewindAsi) {
-      Write-Host "[dry-run] keep `"$dstAsi`""
+    if ($rewindAsiPaths.Count -gt 0 -and -not $removeRewindAsis) {
+      foreach ($ap in $rewindAsiPaths) {
+        Write-Host "[dry-run] keep `"$ap`""
+      }
     }
     if (-not $removeSharedDeps) {
       foreach ($sp in $sharedDepPaths) {
@@ -1872,8 +1912,8 @@ function Invoke-UninstallCore([string]$TargetMods, [string]$DepsMode = 'ask') {
 
   if ($hadError) { return 4 }
 
-  if ($hasRewindAsi -and -not $removeRewindAsi) {
-    Write-Host "Kept $RewindViAsiName"
+  if ($rewindAsiPaths.Count -gt 0 -and -not $removeRewindAsis) {
+    Write-Host "Kept $($rewindAsiNamesFound -join ', ')"
   }
   if (-not $removeSharedDeps -and $sharedDepPaths.Count -gt 0) {
     $keptShared = @($sharedDepPaths | ForEach-Object { [IO.Path]::GetFileName($_) })

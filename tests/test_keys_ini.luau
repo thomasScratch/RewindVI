@@ -59,9 +59,8 @@ local function make_default_cfg(): any
 		hud_visible = true,
 		preserve_velocity = true,
 		bookmark_mode = "kinetic",
-		world_stream_enabled = true,
-		world_max_entities = 16,
-		world_scan_radius = 85.0,
+		world_max_entities = 48,
+		world_scan_radius = 120.0,
 		time_stop_mode = "all",
 		time_stop_freeze_world = true,
 		probe_enabled = true,
@@ -75,7 +74,7 @@ local function make_default_cfg(): any
 		restore_meter_on_exit = true,
 		rewind_speeds = { 0.5, 1.0, 2.0, 4.0 },
 		rewind_speed_idx = 2,
-		rewind_mode = "world",
+		rewind_horizon_s = 15.0,
 		rewind_anim_mode = "kinematic_vel",
 		bookmark_slot = 0,
 		bookmark_in_veh_policy = "teleport_vehicle",
@@ -437,6 +436,9 @@ local function test_ini_schema_and_roundtrip()
 	assert_true(string.find(text, "backend = timescale", 1, true) ~= nil, "backend line")
 	assert_true(string.find(text, "speed = 0.30", 1, true) ~= nil, "speed = 0.30 line")
 	assert_true(string.find(text, "speeds = 0.5, 1.0, 2.0, 4.0", 1, true) ~= nil, "speeds line")
+	assert_true(string.find(text, "horizon_s = 15.0", 1, true) ~= nil, "horizon_s line")
+	assert_eq(string.find(text, "world_stream_enabled", 1, true), nil, "world_stream_enabled not serialized")
+	assert_eq(string.find(text, "mode = world", 1, true), nil, "[Rewind].mode not serialized")
 	assert_true(string.find(text, "menu = Backslash", 1, true) ~= nil, "key menu line")
 	assert_true(string.find(text, "vel_toggle = None", 1, true) ~= nil, "key vel_toggle = None line")
 	assert_true(string.find(text, "panic = RB+LB+BACK", 1, true) ~= nil, "pad panic line")
@@ -446,8 +448,7 @@ local function test_ini_schema_and_roundtrip()
 		ui_mode = "native",
 		dev_hud_visible = false,
 		preserve_velocity = false,
-		world_stream_enabled = false,
-		world_max_entities = 8,
+		world_max_entities = 64,
 		world_scan_radius = 123.5,
 		time_stop_mode = "world_only",
 		time_stop_freeze_world = false,
@@ -461,7 +462,7 @@ local function test_ini_schema_and_roundtrip()
 		restore_meter_on_exit = false,
 		rewind_speeds = { 0.25, 0.75, 1.5, 3.0, 6.0 },
 		rewind_speed_idx = 5,
-		rewind_mode = "player",
+		rewind_horizon_s = 30.5,
 		rewind_anim_mode = "frozen",
 		bookmark_slot = 7,
 		bookmark_in_veh_policy = "exit_vehicle",
@@ -510,8 +511,7 @@ local function test_ini_schema_and_roundtrip()
 	assert_eq(roundtrip.hud_visible, false, "rt hud_visible synced")
 	assert_eq(roundtrip.preserve_velocity, false, "rt preserve_velocity")
 	assert_eq(roundtrip.bookmark_mode, "static", "rt bookmark_mode synced")
-	assert_eq(roundtrip.world_stream_enabled, false, "rt world_stream_enabled")
-	assert_eq(roundtrip.world_max_entities, 8, "rt world_max_entities")
+	assert_eq(roundtrip.world_max_entities, 64, "rt world_max_entities")
 	assert_near(roundtrip.world_scan_radius, 123.5, 1e-6, "rt world_scan_radius")
 	assert_eq(roundtrip.time_stop_mode, "world_only", "rt time_stop_mode")
 	assert_eq(roundtrip.time_stop_freeze_world, false, "rt time_stop_freeze_world")
@@ -526,7 +526,7 @@ local function test_ini_schema_and_roundtrip()
 	assert_eq(roundtrip.restore_meter_on_exit, false, "rt restore_meter_on_exit")
 	assert_arr_eq(roundtrip.rewind_speeds, { 0.25, 0.75, 1.5, 3.0, 6.0 }, "rt rewind_speeds")
 	assert_eq(roundtrip.rewind_speed_idx, 5, "rt rewind_speed_idx")
-	assert_eq(roundtrip.rewind_mode, "player", "rt rewind_mode")
+	assert_near(roundtrip.rewind_horizon_s, 30.5, 1e-6, "rt rewind_horizon_s")
 	assert_eq(roundtrip.rewind_anim_mode, "frozen", "rt rewind_anim_mode")
 	assert_eq(roundtrip.bookmark_slot, 7, "rt bookmark_slot")
 	assert_eq(roundtrip.bookmark_in_veh_policy, "exit_vehicle", "rt bookmark_in_veh_policy")
@@ -576,6 +576,7 @@ speed_step = 0.90
 [Rewind]
 speeds = 1.0, -2.0
 speed_idx = 99
+horizon_s = 120.0
 
 [Bookmark]
 mode = static
@@ -602,7 +603,7 @@ foo = bar
 	local cfg, warnings = Ini.apply_to_config(raw, base, Keys)
 	-- base must NOT be mutated
 	assert_eq(base.key_bm_save, 0x24, "base_cfg not mutated")
-	assert_eq(base.world_max_entities, 16, "base_cfg max entities untouched")
+	assert_eq(base.world_max_entities, 48, "base_cfg max entities untouched")
 	assert_eq(base.bookmark_mode, "kinetic", "base_cfg bookmark_mode untouched")
 
 	-- Invalid values keep base; clamped values clamp; valid aliases apply
@@ -611,7 +612,8 @@ foo = bar
 	local bad_ui_cfg, bad_ui_w = Ini.apply_to_config("[General]\nui_mode = holograms\n", base, Keys)
 	assert_eq(bad_ui_cfg.ui_mode, "vicemenu", "invalid ui_mode keeps base")
 	assert_true(#bad_ui_w == 1, "invalid ui_mode emits warning")
-	assert_eq(cfg.world_max_entities, 32, "max entities clamped to 32")
+	assert_eq(cfg.world_max_entities, 64, "max entities clamped to 64")
+	assert_near(cfg.rewind_horizon_s, 60.0, 1e-6, "horizon_s clamped to 60.0")
 	assert_eq(cfg.time_stop_mode, "all", "invalid [TimeStop].mode kept base")
 	assert_eq(cfg.slowmo_backend, "timescale", "invalid backend kept base")
 	assert_near(cfg.slowmo_speed, 0.05, 1e-6, "speed clamped to 0.05")
@@ -670,6 +672,17 @@ foo = bar
 		end
 	end
 	assert_true(saw_lockout_warn, "anti-lockout warning emitted when both KB+Pad unbound")
+
+	-- Legacy keys world_stream_enabled and [Rewind].mode/rewind_mode are silently dropped (0 warnings, 0 extras)
+	local leg_raw = "[General]\nworld_stream_enabled = false\n[Rewind]\nmode = player\nrewind_mode = world\nhorizon_s = 1.0\n"
+	local leg_cfg, leg_w, leg_extras = Ini.apply_to_config(leg_raw, base, Keys)
+	assert_eq(#leg_w, 1, "only horizon_s clamp warning emitted (legacy keys silent)")
+	assert_near(leg_cfg.rewind_horizon_s, 2.0, 1e-6, "horizon_s clamped min 2.0")
+	assert_eq(next(leg_extras.keys), nil, "legacy keys not stored in extras")
+	local leg_ser = Ini.serialize(leg_cfg, Keys, leg_extras)
+	assert_eq(string.find(leg_ser, "world_stream_enabled", 1, true), nil, "world_stream_enabled not re-serialized")
+	assert_eq(string.find(leg_ser, "mode = player", 1, true), nil, "legacy mode not re-serialized")
+	assert_eq(string.find(leg_ser, "rewind_mode", 1, true), nil, "legacy rewind_mode not re-serialized")
 end
 
 local function test_alt_tap_guard()

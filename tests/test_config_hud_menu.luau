@@ -181,13 +181,19 @@ with_mock_ui(function(ctx)
 	assert_eq(d.bm_post_extinguish_fire, false, "v2 bm_post_extinguish_fire false")
 	assert_eq(d.bm_post_flip_upright, false, "v2 bm_post_flip_upright false")
 	assert_eq(d.time_stop_mode, "all", "v2 time_stop_mode default all")
-	assert_eq(d.rewind_mode, "world", "v2 rewind_mode default world")
 	assert_eq(d.rewind_anim_mode, "kinematic_vel", "v2 rewind_anim_mode default kinematic_vel")
-	assert_eq(d.world_max_entities, 16, "v2 world_max_entities default 16")
-	assert_eq(Config.sanitize({ world_stream_enabled = false }).rewind_mode, "player", "legacy world_stream_enabled=false derives rewind_mode=player")
+	assert_near(d.rewind_horizon_s, 15.0, 1e-6, "v2 rewind_horizon_s default 15.0")
+	assert_eq(d.world_max_entities, 48, "v2 world_max_entities default 48")
+	assert_near(d.world_scan_radius, 120.0, 1e-6, "v2 world_scan_radius default 120.0")
+	assert_eq(d.rewind_mode, nil, "rewind_mode removed from defaults")
+	assert_eq(d.world_stream_enabled, nil, "world_stream_enabled removed from defaults")
+	assert_eq(Config.sanitize({ world_stream_enabled = false, rewind_mode = "player" }).rewind_mode, nil, "legacy rewind_mode dropped on sanitize")
+	assert_eq(Config.sanitize({ world_stream_enabled = false }).world_stream_enabled, nil, "legacy world_stream_enabled dropped on sanitize")
 	assert_eq(Config.sanitize({ world_max_entities = 32 }).world_max_entities, 32, "world_max_entities accepts 32")
-	assert_eq(Config.sanitize({ world_max_entities = 64 }).world_max_entities, 32, "world_max_entities clamps to 32")
-	assert_eq(Config.sanitize({ rewind_mode = "bogus" }).rewind_mode, "world", "invalid rewind_mode falls back to world")
+	assert_eq(Config.sanitize({ world_max_entities = 64 }).world_max_entities, 64, "world_max_entities accepts 64")
+	assert_eq(Config.sanitize({ world_max_entities = 99 }).world_max_entities, 64, "world_max_entities clamps to 64")
+	assert_near(Config.sanitize({ rewind_horizon_s = 1.0 }).rewind_horizon_s, 2.0, 1e-6, "rewind_horizon_s clamps min 2.0")
+	assert_near(Config.sanitize({ rewind_horizon_s = 90.0 }).rewind_horizon_s, 60.0, 1e-6, "rewind_horizon_s clamps max 60.0")
 	assert_eq(Config.sanitize({ rewind_anim_mode = "bogus" }).rewind_anim_mode, "kinematic_vel", "invalid rewind_anim_mode falls back to kinematic_vel")
 	assert_eq(d.slowmo_backend, "timescale", "v2 slowmo_backend timescale")
 	assert_near(d.slowmo_speed, 0.30, 1e-6, "v2 slowmo_speed 0.30")
@@ -354,6 +360,22 @@ with_mock_ui(function(ctx)
 	assert_true(string.find(re_txt :: string, "flag = yes", 1, true) ~= nil, "unknown section value preserved on export")
 	Config.clear_ini_extras()
 
+	-- Legacy rewind keys are silently dropped (0 warnings, not re-serialized as extras)
+	local legacy_ini = "[General]\nworld_stream_enabled = false\n[Rewind]\nmode = player\nhorizon_s = 22.5\n"
+	local leg_cfg, leg_w = Config.apply_ini_text(legacy_ini, nil, Keys)
+	assert_true(leg_cfg ~= nil, "legacy INI parsed")
+	assert_eq(#(leg_w :: { string }), 0, "legacy mode & world_stream_enabled emit 0 warnings")
+	assert_near(leg_cfg.rewind_horizon_s, 22.5, 1e-6, "legacy INI still applies horizon_s")
+	assert_eq(leg_cfg.rewind_mode, nil, "legacy rewind_mode absent from cfg")
+	assert_eq(leg_cfg.world_stream_enabled, nil, "legacy world_stream_enabled absent from cfg")
+	local leg_out, leg_err = Config.export_ini(leg_cfg, Keys)
+	assert_eq(leg_err, nil, "legacy export ok")
+	assert_eq(string.find(leg_out :: string, "world_stream_enabled", 1, true), nil, "world_stream_enabled not re-emitted")
+	assert_eq(string.find(leg_out :: string, "[Rewind]\n", 1, true) ~= nil, true, "[Rewind] section emitted")
+	assert_eq(string.find(leg_out :: string, "horizon_s = 22.5", 1, true) ~= nil, true, "horizon_s re-emitted")
+	assert_eq(string.find(leg_out :: string, "mode = player", 1, true), nil, "legacy [Rewind].mode not re-emitted")
+	Config.clear_ini_extras()
+
 	-- apply_ini_text must not silently reset to defaults if apply_to_config returns nil
 	local orig_apply = Ini.apply_to_config
 	Ini.apply_to_config = function(_text, _base, _km)
@@ -409,11 +431,14 @@ with_mock_ui(function(ctx)
 	assert_true(ctx.has_text("Dev HUD | SLOWMO"), "draws L1")
 	assert_true(ctx.has_text("Probe 2/4: Focus"), "draws L6")
 
-	-- L4 & L6 hidden in IDLE without probe
+	-- L4 & L6 hidden in IDLE without probe; L2 shows buffer stats by default (never RW: IN DEV)
 	hud:update({ state = "IDLE", preserve_velocity = true, bm_slot = 0, probe_running = false }, 11.0)
 	assert_eq(hud.line_focus, nil, "L4 hidden in IDLE")
 	assert_eq(hud.line_probe, nil, "L6 hidden when probe not running")
 	assert_eq(hud.line_extra, "BM #0 | Vel: KEEP", "L3 KEEP")
+	assert_eq(string.find(hud.line_buf, "IN DEV", 1, true), nil, "L2 never shows IN DEV when rewind enabled by default")
+	hud:update({ state = "IDLE", rewind_enabled = false }, 11.01)
+	assert_eq(hud.line_buf, "RW: OFF", "explicit rewind_enabled=false shows RW: OFF")
 
 	-- FROZEN(ALL) and FROZEN(WORLD) display
 	hud:update({ state = "FROZEN", time_stop_mode = "all" }, 11.05)
@@ -513,19 +538,20 @@ with_mock_ui(function(ctx)
 	assert_eq(cfg.preserve_velocity, false, "preserve_velocity toggled false")
 	assert_eq(cfg.bookmark_mode, "static", "bookmark_mode synced static")
 
-	-- Rewind Mode & Rewind Anim Mode enum rows
-	local rwm_idx = find_row(menu, function(r) return r.key == "rewind_mode" end)
+	-- Rewind Anim Mode enum row (rewind_mode and world_stream_enabled removed; no [In Dev] on rewind labels)
 	local rwa_idx = find_row(menu, function(r) return r.key == "rewind_anim_mode" end)
-	menu.cursor = rwm_idx
-	press_vk(0x27, 1.31)
-	assert_eq(cfg.rewind_mode, "player", "Right cycles rewind_mode -> player")
-	press_vk(0x27, 1.32)
-	assert_eq(cfg.rewind_mode, "world", "Right wraps rewind_mode -> world")
 	menu.cursor = rwa_idx
 	press_vk(0x27, 1.325)
 	assert_eq(cfg.rewind_anim_mode, "frozen", "Right cycles rewind_anim_mode -> frozen")
 	press_vk(0x27, 1.33)
 	assert_eq(cfg.rewind_anim_mode, "kinematic_vel", "Right wraps rewind_anim_mode -> kinematic_vel")
+	for i = 1, #menu.rows do
+		assert_true(menu.rows[i].key ~= "rewind_mode", "native menu has no rewind_mode row")
+		assert_true(menu.rows[i].key ~= "world_stream_enabled", "native menu has no world_stream_enabled row")
+		if type(menu.rows[i].label) == "string" and string.find(menu.rows[i].label, "Rewind", 1, true) ~= nil then
+			assert_eq(string.find(menu.rows[i].label, "[In Dev]", 1, true), nil, "no [In Dev] tag on " .. menu.rows[i].label)
+		end
+	end
 
 	-- Time Stop Mode enum row cycles all <-> world_only right next to Freeze World On Stop
 	local fws_idx = find_row(menu, function(r) return r.key == "time_stop_freeze_world" end)
@@ -736,6 +762,29 @@ with_mock_ui(function(ctx)
 	menu:arm_close_grace(60.00)
 	menu:destroy()
 	assert_eq(menu:should_block_controls(60.05, true), false, "destroy clears grace immediately (unload safety)")
+
+	-- OOM / format failure inside menu:draw() must NOT leave an orphan blank black rectangle and must invoke on_draw_error
+	local draw_errs: { any } = {}
+	local m_oom = Menu.new({
+		cfg = cfg,
+		keys = Keys,
+		config = Config,
+		auto_attach = true,
+		on_draw_error = function(err)
+			table.insert(draw_errs, err)
+		end,
+	})
+	m_oom:open()
+	m_oom._format_row_value = function()
+		error("not enough memory")
+	end
+	ctx.clear_draw()
+	ctx.hud_cb()
+	assert_eq(#ctx.rects, 0, "draw error before box leaves 0 orphan rects")
+	assert_eq(#ctx.outlines, 0, "draw error before box leaves 0 orphan outlines")
+	assert_eq(#draw_errs, 1, "on_draw_error invoked on OOM during render")
+	assert_eq(m_oom:is_open(), true, "menu stays open so phone/input lock remains active")
+	m_oom:destroy()
 end)
 
 print(string.format("test_config_hud_menu PASS (%d assertions passed, %d failed)", passed, failed))
