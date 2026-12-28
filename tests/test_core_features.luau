@@ -207,6 +207,13 @@ do
 	assert_true(string.find(out_ext :: string, "custom_flag = 1", 1, true) ~= nil, "custom INI key preserved across export")
 	Config.clear_ini_extras()
 
+	-- Native rewind IPC config bounds match RewindVI_Rewind.asi (horizon_s [2,60], speeds within [0.25,4.0])
+	assert_near(Config.sanitize({ rewind_horizon_s = 1.0 }).rewind_horizon_s, 2.0, 1e-6, "native IPC horizon min 2.0")
+	assert_near(Config.sanitize({ rewind_horizon_s = 90.0 }).rewind_horizon_s, 60.0, 1e-6, "native IPC horizon max 60.0")
+	for i = 1, #d.rewind_speeds do
+		assert_true(d.rewind_speeds[i] >= 0.25 and d.rewind_speeds[i] <= 4.0, "default rewind speed within native [0.25,4.0]")
+	end
+
 	cfg_env.require = orig_req
 end
 

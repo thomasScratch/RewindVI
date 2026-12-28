@@ -925,6 +925,79 @@ local function compute_frame_us_stats(): (number, number, number, number, number
 	return frame_us_sorted[1], math.floor(sum / n + 0.5), frame_us_sorted[idx95], frame_us_sorted[idx99], frame_us_sorted[n]
 end
 
+-- ---- Optional native C++17 rewind engine IPC state (RewindVI_Rewind.asi) ----
+-- Zero-alloc reused command tables; falls back cleanly to Luau packed-buffer rewind if absent/unsupported.
+local native_rw_ready = false
+local native_rw_active = false
+local native_rw_build = 0
+local native_rw_rewinding = false
+local native_rw_active_cnt = 0
+local native_rw_tracks = 0
+local native_rw_span_s = 0.0
+local native_rw_speed = 1.0
+local native_rw_reborn = 0
+local native_rw_ghosts = 0
+local native_rw_explosions = 0
+local native_rw_particles = 0
+local native_rw_last_err = ""
+local native_rw_last_err_log_s = -10.0
+
+local rw_cmd_ping = {}
+local rw_cmd_start = { cmd = "start", speed = 1.0 }
+local rw_cmd_stop = { cmd = "stop" }
+local rw_cmd_speed = { cmd = "speed", speed = 1.0 }
+local rw_cmd_reset = { cmd = "reset" }
+local rw_cmd_panic = { cmd = "panic" }
+local rw_cmd_cfg = {
+	cmd = "config",
+	standalone_input = false,
+	enabled = true,
+	speed = 1.0,
+	horizon_s = 15.0,
+	audio = true,
+	camera = true,
+}
+
+local function emit_rw_ping()
+	emit_event("rewindvi:rw_ping", rw_cmd_ping)
+end
+
+local function send_native_rw_config()
+	if not native_rw_ready then
+		return
+	end
+	rw_cmd_cfg.standalone_input = false
+	rw_cmd_cfg.enabled = REWIND_ENABLED
+	rw_cmd_cfg.speed = rw:get_speed_mult()
+	rw_cmd_cfg.horizon_s = tonumber(cfg.rewind_horizon_s) or 15.0
+	rw_cmd_cfg.audio = true
+	rw_cmd_cfg.camera = true
+	emit_event("rewindvi:rw_cmd", rw_cmd_cfg)
+end
+
+local function send_native_rw_speed(spd: number)
+	if not native_rw_ready then
+		return
+	end
+	rw_cmd_speed.speed = spd
+	emit_event("rewindvi:rw_cmd", rw_cmd_speed)
+end
+
+local function send_native_rw_reset()
+	if not native_rw_ready then
+		return
+	end
+	emit_event("rewindvi:rw_cmd", rw_cmd_reset)
+end
+
+local function send_native_rw_panic()
+	if native_rw_ready or native_rw_active then
+		native_rw_active = false
+		native_rw_rewinding = false
+		emit_event("rewindvi:rw_cmd", rw_cmd_panic)
+	end
+end
+
 local function emit_telemetry(now_s: number, force: boolean?)
 	local st_name = fsm:get_state()
 	local fsm_code = RWVI_FSM_CODES[st_name] or 0
@@ -941,6 +1014,11 @@ local function emit_telemetry(now_s: number, force: boolean?)
 	local sm_tel = sm:get_telemetry()
 	local ts_tel = ts:get_telemetry()
 	local self_n, world_n, sparse_n = rb:counts()
+	if native_rw_ready then
+		self_n = native_rw_active_cnt
+		world_n = native_rw_tracks
+		sparse_n = native_rw_reborn + native_rw_ghosts + native_rw_explosions + native_rw_particles
+	end
 
 	local active_ents = 0
 	if st_name == "FROZEN" and ts:get_mode() == "world_only" then
@@ -1118,6 +1196,7 @@ local function sync_live_modules_from_cfg()
 		pcall(ts.set_world_only_allowed, ts, experimental_enabled)
 	end
 	pcall(ts.set_mode, ts, effective_ts_mode(), cur_ped, cur_veh, cur_mover, cur_is_veh)
+	send_native_rw_config()
 	if menu ~= nil and type(menu._refresh_conflicts) == "function" then
 		pcall(menu._refresh_conflicts, menu)
 	end
@@ -1177,6 +1256,7 @@ local function apply_setting_from_ui(key: string, value: any, from_event: boolea
 		if idx > max_i then idx = max_i end
 		cfg.rewind_speed_idx = idx
 		pcall(rw.set_speed_idx, rw, idx)
+		send_native_rw_speed(rw:get_speed_mult())
 	elseif key == "rewind_anim_mode" then
 		if value ~= "kinematic_vel" and value ~= "frozen" then
 			return false
@@ -1437,6 +1517,7 @@ local function force_cleanup_all(reason: string?)
 	end
 	pcall(probe_ref.abort, probe_ref, reason or "cleanup")
 	pcall(bm.force_cleanup, bm)
+	pcall(send_native_rw_panic)
 	pcall(rw.force_cleanup, rw)
 	pcall(ts.force_cleanup, ts, is_panic)
 	pcall(sm.force_cleanup, sm)
@@ -1468,6 +1549,9 @@ fsm = fsm_mod.new({
 	can_rewind = function(): boolean
 		if not REWIND_ENABLED then
 			return false
+		end
+		if native_rw_ready then
+			return cur_ped ~= nil and natives.valid_entity(cur_ped) and not natives.is_dead(cur_ped) and (native_rw_span_s >= 0.2 or native_rw_tracks >= 1)
 		end
 		local self_n = rb:counts()
 		return self_n >= 2 and cur_ped ~= nil and natives.valid_entity(cur_ped) and not natives.is_dead(cur_ped) and cur_mover ~= nil and natives.valid_entity(cur_mover)
@@ -1566,6 +1650,12 @@ fsm = fsm_mod.new({
 			toast("Rewind disabled", 2.0)
 			return false
 		end
+		if native_rw_ready then
+			rw_cmd_start.speed = rw:get_speed_mult()
+			emit_event("rewindvi:rw_cmd", rw_cmd_start)
+			native_rw_active = true
+			return true
+		end
 		local ok, err = rw:enter(segment_id, cur_ped, cur_mover, cur_is_veh)
 		if not ok then
 			toast("Rewind unavailable" .. (err and (": " .. tostring(err)) or ""), 2.0)
@@ -1579,6 +1669,31 @@ fsm = fsm_mod.new({
 		local stay_frozen = (target_mode == "FROZEN")
 		local was_ts_active = ts:is_active()
 		local cur_stamp = clk.t_stamp
+
+		if native_rw_ready or native_rw_active then
+			emit_event("rewindvi:rw_cmd", rw_cmd_stop)
+			native_rw_active = false
+			if stay_frozen and not was_ts_active then
+				local ok_ts, why_ts = ts:enter(cur_ped, cur_mover, cur_is_veh)
+				if not ok_ts then
+					slowmo_user_enabled = false
+					toast("Freeze failed: " .. tostring(why_ts), 2.5)
+					fsm:reset_to_idle("rewind_to_frozen_failed")
+					return
+				end
+			end
+			if stay_frozen then
+				frozen_start_stamp = cur_stamp
+				resync_clock_to_stamp(cur_stamp, now_s)
+				pending_frozen_bound = true
+				bump_segment(false)
+				toast("REWIND -> FROZEN", 1.6)
+			else
+				resync_clock_to_stamp(cur_stamp, now_s)
+				bump_segment(false)
+			end
+			return
+		end
 
 		if stay_frozen and not was_ts_active then
 			local ok_ts, why_ts = ts:enter(cur_ped, cur_mover, cur_is_veh)
@@ -1627,6 +1742,7 @@ fsm = fsm_mod.new({
 			end
 			pending_bm_jump = true
 			bump_segment(false)
+			send_native_rw_reset()
 		end
 		return mode
 	end,
@@ -1637,6 +1753,7 @@ fsm = fsm_mod.new({
 		end
 		pending_bm_jump = true
 		bump_segment(false)
+		send_native_rw_reset()
 		if reason == "timeout" then
 			toast("BM timeout rollback", 2.8)
 		else
@@ -2042,7 +2159,7 @@ if vise ~= nil and type(vise.events) == "table" and type(vise.events.on) == "fun
 				end
 				return
 			end
-			if REWIND_ENABLED and p.ok == true and type(rw.on_world_entities) == "function" then
+			if REWIND_ENABLED and (not native_rw_ready) and p.ok == true and type(rw.on_world_entities) == "function" then
 				rw:on_world_entities(p.veh, p.ped, p.obj, p.seq, cur_ped)
 			end
 		end)
@@ -2092,6 +2209,93 @@ if vise ~= nil and type(vise.events) == "table" and type(vise.events.on) == "fun
 			log_msg("[RewindVI][ERR] event hud_toggle: " .. se)
 		end
 	end)
+	pcall(vise.events.on, "rewindvi:rw_ready", function(raw: any)
+		local ok, err = pcall(function()
+			local p, derr = decode_event_payload(raw)
+			if type(p) ~= "table" then
+				if derr ~= nil then
+					record_error("rw_ready: " .. derr)
+				end
+				return
+			end
+			if p.ver == 1 and p.supported == true then
+				native_rw_ready = true
+				native_rw_build = tonumber(p.build) or 0
+				clear_rewind_history_safe("native_rw_ready")
+				try_gc_collect()
+				send_native_rw_config()
+				log_msg(string.format(
+					"[RewindVI] Native rewind ready build=%d audio=%s exp=%s pfx=%s poses=%s world=%s tasks=%s police=%s clothes=%s stats=%s",
+					native_rw_build,
+					tostring(p.audio == true),
+					tostring(p.explosions == true),
+					tostring(p.particles == true),
+					tostring(p.poses == true),
+					tostring(p.world == true),
+					tostring(p.tasks == true),
+					tostring(p.police == true),
+					tostring(p.clothes == true),
+					tostring(p.stats == true)
+				))
+			else
+				native_rw_ready = false
+				native_rw_active = false
+				log_msg(string.format(
+					"[RewindVI] Native rewind unavailable (ver=%s supported=%s); using Luau fallback",
+					tostring(p.ver),
+					tostring(p.supported)
+				))
+			end
+		end)
+		if not ok then
+			local se = short_err(err)
+			record_error("rw_ready: " .. se)
+			log_msg("[RewindVI][ERR] event rw_ready: " .. se)
+		end
+	end)
+	pcall(vise.events.on, "rewindvi:rw_state", function(raw: any)
+		local ok, err = pcall(function()
+			local p = decode_event_payload(raw)
+			if type(p) ~= "table" then
+				return
+			end
+			local prev_rw = native_rw_rewinding
+			native_rw_rewinding = (p.rewinding == true)
+			if type(p.active) == "number" then native_rw_active_cnt = p.active end
+			if type(p.tracks) == "number" then native_rw_tracks = p.tracks end
+			if type(p.span_s) == "number" then native_rw_span_s = p.span_s end
+			if type(p.speed) == "number" then native_rw_speed = p.speed end
+			if type(p.reborn) == "number" then native_rw_reborn = p.reborn end
+			if type(p.ghosts) == "number" then native_rw_ghosts = p.ghosts end
+			if type(p.explosions) == "number" then native_rw_explosions = p.explosions end
+			if type(p.particles) == "number" then native_rw_particles = p.particles end
+			if native_rw_rewinding ~= prev_rw then
+				log_msg(string.format(
+					"[RewindVI] Native rewind %s (tracks=%d span=%.1fs speed=%.2fx)",
+					if native_rw_rewinding then "STARTED" else "STOPPED",
+					native_rw_tracks,
+					native_rw_span_s,
+					native_rw_speed
+				))
+			end
+			if type(p.err) == "string" and #p.err > 0 then
+				local t_err = clock_mod.now_seconds()
+				if p.err ~= native_rw_last_err or t_err < native_rw_last_err_log_s or (t_err - native_rw_last_err_log_s) >= 5.0 then
+					native_rw_last_err = p.err
+					native_rw_last_err_log_s = t_err
+					record_error("native_rw: " .. p.err)
+					log_msg("[RewindVI][ERR] native rw: " .. p.err)
+				end
+			else
+				native_rw_last_err = ""
+			end
+		end)
+		if not ok then
+			local se = short_err(err)
+			record_error("rw_state: " .. se)
+			log_msg("[RewindVI][ERR] event rw_state: " .. se)
+		end
+	end)
 	pcall(vise.events.on, "rewindvi:menu_action", function(raw: any)
 		local ok, err = pcall(on_menu_action_payload, raw)
 		if not ok then
@@ -2102,9 +2306,10 @@ if vise ~= nil and type(vise.events) == "table" and type(vise.events.on) == "fun
 	end)
 end
 
--- Request initial INI load in case RewindVI_INI.asi finished loading before RewindVI.luau.
+-- Request initial INI load and probe optional native rewind ASI (RewindVI_Rewind.asi).
 emit_event("rewindvi:ini_load", {})
 emit_menu_sync()
+emit_rw_ping()
 
 -- ---- ONE unified on_unload handler (per-step pcall guards Host::unload() abort bug!) ----
 
@@ -2117,6 +2322,7 @@ if vise ~= nil and type(vise.on_unload) == "function" then
 		pcall(flush_save, false)
 		pcall(probe_ref.abort, probe_ref, "unload:" .. tostring(reason))
 		pcall(bm.force_cleanup, bm)
+		pcall(send_native_rw_panic)
 		pcall(rw.force_cleanup, rw)
 		pcall(ts.force_cleanup, ts, false)
 		pcall(sm.force_cleanup, sm)
@@ -2369,6 +2575,7 @@ local function tick_body()
 		elseif type(rb.clear_all) == "function" then
 			rb:clear_all()
 		end
+		send_native_rw_reset()
 		bump_segment(false)
 		if fsm:get_state() == "REWINDING" then
 			slowmo_user_enabled = false
@@ -2394,6 +2601,7 @@ local function tick_body()
 	if ped_ok and not dead then
 		if last_valid_ped ~= nil and ped ~= last_valid_ped then
 			bump_segment(true)
+			send_native_rw_reset()
 			sm:on_ped_changed(ped)
 			if not probe_ref:is_running() then
 				probe_ref:recalibrate_m_max(ped)
@@ -2426,6 +2634,7 @@ local function tick_body()
 	if dead then
 		if not was_dead then
 			was_dead = true
+			send_native_rw_reset()
 			local st_d = fsm:get_state()
 			if st_d == "SLOWMO" then
 				-- Let sm:tick handle pause/auto-resume directly in SLOWMO; keep slowmo_user_enabled = true!
@@ -2445,6 +2654,7 @@ local function tick_body()
 	if switching then
 		if not was_switching then
 			was_switching = true
+			send_native_rw_reset()
 			local st_sw = fsm:get_state()
 			if st_sw == "SLOWMO" then
 				-- Let sm:tick handle pause/auto-resume directly in SLOWMO; keep slowmo_user_enabled = true!
@@ -2590,12 +2800,14 @@ local function tick_body()
 					if key_pressed(cfg.key_speed_down) or cur_pad_edge["rewind_down"] then
 						local m = rw:step_speed(-1)
 						cfg.rewind_speed_idx = rw:get_speed_idx()
+						send_native_rw_speed(m)
 						debounced_save()
 						emit_menu_sync()
 						toast(string.format("Rewind %.1fx", m), 1.2)
 					elseif key_pressed(cfg.key_speed_up) or cur_pad_edge["rewind_up"] then
 						local m = rw:step_speed(1)
 						cfg.rewind_speed_idx = rw:get_speed_idx()
+						send_native_rw_speed(m)
 						debounced_save()
 						emit_menu_sync()
 						toast(string.format("Rewind %.1fx", m), 1.2)
@@ -2739,20 +2951,22 @@ local function tick_body()
 			fsm:dispatch("external", why_sm or "sm_abort")
 		end
 	elseif st == "REWINDING" then
-		local ok_rw, err_rw = rw:tick(dt, rw:get_speed_mult())
-		if not ok_rw then
-			local err_str = tostring(err_rw or "tick_failed")
-			log_msg("[RewindVI][ERR] rw:tick failed: " .. err_str)
-			record_error("rw_tick: " .. err_str)
-			toast("Rewind stopped: " .. err_str, 2.2)
-			prev_rewind_held = false
-			if fsm:get_state() == "REWINDING" then
-				local ok_end = pcall(fsm.dispatch, fsm, "rewind_end")
-				if not ok_end or fsm:get_state() == "REWINDING" then
-					slowmo_user_enabled = false
-					local ok_ext = pcall(fsm.dispatch, fsm, "external", "rw_tick_failed")
-					if not ok_ext or fsm:get_state() == "REWINDING" then
-						fsm:reset_to_idle("rw_tick_failed")
+		if not native_rw_active then
+			local ok_rw, err_rw = rw:tick(dt, rw:get_speed_mult())
+			if not ok_rw then
+				local err_str = tostring(err_rw or "tick_failed")
+				log_msg("[RewindVI][ERR] rw:tick failed: " .. err_str)
+				record_error("rw_tick: " .. err_str)
+				toast("Rewind stopped: " .. err_str, 2.2)
+				prev_rewind_held = false
+				if fsm:get_state() == "REWINDING" then
+					local ok_end = pcall(fsm.dispatch, fsm, "rewind_end")
+					if not ok_end or fsm:get_state() == "REWINDING" then
+						slowmo_user_enabled = false
+						local ok_ext = pcall(fsm.dispatch, fsm, "external", "rw_tick_failed")
+						if not ok_ext or fsm:get_state() == "REWINDING" then
+							fsm:reset_to_idle("rw_tick_failed")
+						end
 					end
 				end
 			end
@@ -2770,13 +2984,14 @@ local function tick_body()
 		end
 	end
 
-	-- Advance post-exit velocity/engine/calm/deaf retries on every normal tick (IDLE/SLOWMO/FROZEN).
-	if (st == "IDLE" or st == "SLOWMO" or st == "FROZEN") and type(rw.post_exit_step) == "function" then
+	-- Advance post-exit velocity/engine/calm/deaf retries (Luau fallback only; native ASI owns these when ready).
+	if (not native_rw_ready) and (st == "IDLE" or st == "SLOWMO" or st == "FROZEN") and type(rw.post_exit_step) == "function" then
 		rw:post_exit_step(dt)
 	end
 
-	-- Record timeline snapshot ONLY in safe live states (never FROZEN/REWINDING/TELEPORTING/dead/switch/probe-ts!)
+	-- Record timeline snapshot ONLY in safe live states (paused when RewindVI_Rewind.asi is ready).
 	if REWIND_ENABLED
+		and (not native_rw_ready)
 		and fsm:is_recording_allowed()
 		and ped_ok
 		and not dead
@@ -2832,23 +3047,32 @@ local function tick_body()
 
 	-- Update HUD via reused snapshot table (rebuild cached strings <= 4 Hz or on change)
 	local rf, rs = fsm:get_flags()
-	local rw_stats = if type(rw.get_hud_stats) == "function" then rw:get_hud_stats() else nil
-	local self_n, world_n, sparse_n = rb:counts()
+	local self_n, world_n, sparse_n = 0, 0, 0
 	local self_sec = 0.0
 	local world_sec = 0.0
-	if type(rw_stats) == "table" then
-		if type(rw_stats.player_samples) == "number" then self_n = rw_stats.player_samples end
-		if type(rw_stats.world_tracks) == "number" then world_n = rw_stats.world_tracks end
-		if type(rw_stats.total_samples) == "number" then sparse_n = rw_stats.total_samples end
-		if type(rw_stats.buffer_span_s) == "number" then
-			self_sec = rw_stats.buffer_span_s
-			world_sec = rw_stats.buffer_span_s
-		end
-	elseif type(rb.buffer_span_s) == "function" then
-		local sp = rb:buffer_span_s(cur_ped)
-		if type(sp) == "number" then
-			self_sec = sp
-			world_sec = sp
+	if native_rw_ready then
+		self_n = native_rw_active_cnt
+		world_n = native_rw_tracks
+		sparse_n = native_rw_reborn + native_rw_ghosts + native_rw_explosions + native_rw_particles
+		self_sec = native_rw_span_s
+		world_sec = native_rw_span_s
+	else
+		local rw_stats = if type(rw.get_hud_stats) == "function" then rw:get_hud_stats() else nil
+		self_n, world_n, sparse_n = rb:counts()
+		if type(rw_stats) == "table" then
+			if type(rw_stats.player_samples) == "number" then self_n = rw_stats.player_samples end
+			if type(rw_stats.world_tracks) == "number" then world_n = rw_stats.world_tracks end
+			if type(rw_stats.total_samples) == "number" then sparse_n = rw_stats.total_samples end
+			if type(rw_stats.buffer_span_s) == "number" then
+				self_sec = rw_stats.buffer_span_s
+				world_sec = rw_stats.buffer_span_s
+			end
+		elseif type(rb.buffer_span_s) == "function" then
+			local sp = rb:buffer_span_s(cur_ped)
+			if type(sp) == "number" then
+				self_sec = sp
+				world_sec = sp
+			end
 		end
 	end
 	local sm_tel = sm:get_telemetry()
@@ -2863,7 +3087,7 @@ local function tick_body()
 	hud_snap.state = fsm:get_state()
 	hud_snap.resume_frozen = rf
 	hud_snap.resume_slowmo = rs
-	hud_snap.rewind_speed = rw:get_speed_mult()
+	hud_snap.rewind_speed = if native_rw_ready and native_rw_rewinding then native_rw_speed else rw:get_speed_mult()
 	hud_snap.slowmo_backend = sm_tel.backend
 	hud_snap.slowmo_speed = sm_tel.speed
 	hud_snap.slowmo_status = sm_status

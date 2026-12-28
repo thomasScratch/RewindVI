@@ -28,8 +28,9 @@ Manual install:
 1. Copy `RewindVI\RewindVI.luau` into `<mods>\scripts\`.
 2. Copy the 15 `RewindVI\lib\rewindvi_*.luau` files into `<mods>\scripts\lib\`.
 3. Copy `RewindVI\RewindVI_INI.asi` into `<mods>\` (beside `ViceHook.dll`). This companion ASI is required for `scripts\RewindVI.ini` persistence; without it, settings fall back to `scripts\.data\RewindVI.json`.
-4. Ensure `ViceHook.dll` and `ViceLuau.asi` (plus `ViceMenu.asi` if using `ui_mode = vicemenu`) from [ViceHook releases](https://github.com/0x000NULL/vicehook/releases/latest) are in `<mods>\`.
-5. Create or edit `<mods>\scripts\RewindVI.ini` and set `ui_mode = vicemenu` (or `ui_mode = native`) under `[General]`.
+4. *(Optional, build `1794606036`)* Copy `RewindVI_Rewind.asi` (built via `tools\build_rewind_asi.ps1`) into `<mods>\` beside `ViceHook.dll` to enable the full native C++17 rewind engine. When absent or on an unsupported game build, `RewindVI.luau` automatically falls back to its built-in packed-buffer Luau rewind engine.
+5. Ensure `ViceHook.dll` and `ViceLuau.asi` (plus `ViceMenu.asi` if using `ui_mode = vicemenu`) from [ViceHook releases](https://github.com/0x000NULL/vicehook/releases/latest) are in `<mods>\`.
+6. Create or edit `<mods>\scripts\RewindVI.ini` and set `ui_mode = vicemenu` (or `ui_mode = native`) under `[General]`.
 
 ## Controls
 
@@ -63,7 +64,7 @@ Notes on defaults:
 
 - **Time Stop** — two modes (`time_stop_mode`): **`all`** (default) freezes the player, player's vehicle, and the world (plus optionally up to 16 tracked world vehicles); **`world_only` *(in development — requires `[General] experimental = done` in `RewindVI.ini`)*** lets the player walk and drive freely while pausing the clock and running a zero-alloc 4-pool freeze engine inside `RewindVI_INI.asi` (`worldGetAll`, up to `1024` vehicles, `1024` peds, `2048` objects, and `256` pickups, 10 Hz discovery / 60 Hz re-assert, `500 ms` watchdog), with automatic unfreezing when entering a frozen car, post-exit grace protection so exiting a car never freezes it mid-animation, and velocity restoration on exit.
 - **Persistent Slow-Mo** — player-controlled slow motion that stays enabled across actions that normally cancel Focus, works for both **Jason and Lucia** (per-character Focus profile caching and `IS_PLAYER_SWITCH_IN_PROGRESS` pause/resume), and pauses/resumes through death, character switch, or mover changes. Adjust speed live from `0.05×` to `1.00×` (default `0.30×`, step `0.05×`) without overwriting `RewindVI.ini` (INI updates only from the Settings UI). Uses continuous `timescale` by default; optional `focus` backend suppresses Focus screen/audio effects and keeps the meter pinned.
-- **Rewind** — enabled by default (hold `T` or `RB+A`, no `experimental = done` gate and no `player`/`world` mode split). Rewinds the player and nearby vehicles, peds, and objects together on a unified pure-Luau per-entity timeline (default `15.0 s` horizon, configurable `2.0–60.0 s`) using ViceHook natives only, with live speed presets (`-` / `=` or D-pad `DOWN` / `UP`). See [Rewind](#rewind) for scope and limits vs direct memory-hook mods.
+- **Rewind** — enabled by default (hold `T` or `RB+A`, no `experimental = done` gate and no `player`/`world` mode split), with live speed presets (`-` / `=` or D-pad `DOWN` / `UP`). Supports two backends automatically: the optional native C++17 engine **`RewindVI_Rewind.asi`** (`src\rewind\`, full Tenet-VI-style event rewind on build `1794606036`, zero D3D12 shader FX) over the ViceHook IPC bus, and an automatic **packed-buffer pure-Luau fallback** (`rewindvi_ringbuf.luau` + `rewindvi_rewind.luau`) whenever `RewindVI_Rewind.asi` is absent or the build is unsupported. See [Rewind](#rewind).
 - **Bookmarks & Return Velocity** — 10 persistent slots (`0..9`) with a **Keep / Zero** return velocity toggle (`preserve_velocity`: keep saved momentum `kinetic` or arrive stopped `static`) and 7 configurable post-restore actions (`post_repair_vehicle`, `post_heal_player`, `post_clear_wanted`, `post_refill_stamina`, `post_refill_focus`, `post_extinguish_fire`, `post_flip_upright`).
 - **Settings UI (`ui_mode = vicemenu | native`)** — loads strictly one settings interface from `scripts\RewindVI.ini` (both default to `\` / `0xDC`): `vicemenu` registers a `ViceMenu > Plugins > RewindVI` page via `RewindVI_INI.asi` (14 direct keyboard `key_*` choice rows, gamepad target/capture/clear actions, 3 s two-click `Reset Defaults` guard, `menu_opened`/`menu_closed` hotkey suppression; never loads `rewindvi_menu.luau`), while `native` lazily loads the plain, unstyled top-left Luau overlay (no ViceMenu, no mouse cursor; skips `menuPageAdd` and ViceMenu event subscriptions completely).
 - **Toggleable Dev HUD** — compact corner status card with state, buffer fill/spans, bookmark slot + velocity policy, Slow-Mo telemetry, probe progress, and dev metrics (`hz`, `avg` ms, `mem` KB, `seg`), plus auto-expiring toasts. Toggle from the Settings menu or with `Shift+End` / `LB+LS`.
@@ -93,7 +94,7 @@ Notes:
 
 ## How it works (technical)
 
-Everything runs inside ViceHook's Luau VM (`vise.*` API) as flat scripts: `scripts\RewindVI.luau` plus **15** modules in `scripts\lib\rewindvi_*.luau` (**16** `.luau` files total), loaded with plain `require("rewindvi_*")`, alongside the companion native C11 bridge `<mods>\RewindVI_INI.asi` (`src\bridge\rewindvi_ini_bridge.c`). Native calls go through verified 64-bit hashes (no runtime name lookup) wrapped in `pcall`-safe helpers. Hot paths reuse pre-allocated tables and buffers.
+Everything runs inside ViceHook's Luau VM (`vise.*` API) as flat scripts: `scripts\RewindVI.luau` plus **15** modules in `scripts\lib\rewindvi_*.luau` (**16** `.luau` files total), loaded with plain `require("rewindvi_*")`, alongside the companion native C11 bridge `<mods>\RewindVI_INI.asi` (`src\bridge\rewindvi_ini_bridge.c`) and the optional modular native C++17 rewind engine `<mods>\RewindVI_Rewind.asi` (`src\rewind\`). Native calls go through verified 64-bit hashes (no runtime name lookup) wrapped in `pcall`-safe helpers. Hot paths reuse pre-allocated tables and buffers.
 
 | File | Responsibility |
 |---|---|
@@ -105,15 +106,16 @@ Everything runs inside ViceHook's Luau VM (`vise.*` API) as flat scripts: `scrip
 | `rewindvi_natives.luau` | Native hashes, signatures, typed wrappers, calibrated values, menu control-blocking helpers |
 | `rewindvi_probe.luau` | One-time 4-stage capability probe and calibration |
 | `rewindvi_math3d.luau` | Quantization, quaternion math, clamped Hermite, exit velocity |
-| `rewindvi_ringbuf.luau` | Unified per-entity variable-length timeline, auxiliary histories, and vehicle damage helpers (pure Luau) |
+| `rewindvi_ringbuf.luau` | Fallback packed-buffer per-entity timeline (`112 B/sample` slabs), aux rings, and vehicle damage helpers (pure Luau) |
 | `rewindvi_fsm.luau` | 5-state machine |
 | `rewindvi_timestop.luau` | Time Stop (`all` and `world_only` Free Player / Frozen World modes) |
-| `rewindvi_rewind.luau` | Unified pure-native rewind capture, playback, restore, and post-exit recovery |
+| `rewindvi_rewind.luau` | Fallback pure-native rewind capture, playback, restore, and post-exit recovery |
 | `rewindvi_slowmo.luau` | Persistent Slow-Mo (`timescale` + `focus` backends) and FX suppression |
 | `rewindvi_bookmark.luau` | Bookmark save/restore and return velocity policy |
 | `rewindvi_hud.luau` | Toggleable Dev HUD overlay (`FROZEN(ALL)` / `FROZEN(WORLD)`) and toasts |
 | `rewindvi_menu.luau` | Unstyled Settings menu, bind capture, close-edge grace state |
 | `RewindVI_INI.asi` | Native Win32 bridge (`src\bridge\rewindvi_ini_bridge.c`, `KERNEL32.dll` + CRT only) for atomic `scripts\RewindVI.ini` read/write, per-frame menu input lock (`500 ms` watchdog), 4-pool 60 Hz `world_only` freeze engine, optional ViceMenu plugin page (`ui_mode = vicemenu` only), and read-only `worldGetAll` entity scan |
+| `RewindVI_Rewind.asi` | Optional native C++17 rewind engine (`src\rewind\`, MinGW-w64 static build, zero `libstdc++`/`libgcc`/`libwinpthread` DLL deps) implementing modular event-level rewind on GTA VI build `1794606036` |
 
 ### Tick loop and error handling
 
@@ -135,29 +137,57 @@ States: `IDLE`, `FROZEN`, `SLOWMO`, `REWINDING`, `TELEPORTING`. Events: `freeze`
 - `panic` and `external` always drop to `IDLE` and call `force_cleanup()`.
 - After rewind or teleport ends, resume flags are applied with precedence `resume_frozen > resume_slowmo`. `resume_slowmo` is preserved across `TELEPORTING` (and `slowmo_user_enabled` auto-resumes Slow-Mo after recovery from death, switch, or mover loss); both flags are cleared on `IDLE`, `panic`, and `external`.
 
-### Rewind timeline
+### Rewind timeline (Luau fallback)
 
-`rewindvi_ringbuf.luau` implements a pure-Luau (zero game calls) **unified per-entity variable-length timeline** using sliding-head O(1) compacted deques (no global fixed-stride binary ring buffer and no self/world horizon skew):
+`rewindvi_ringbuf.luau` implements a pure-Luau (zero game calls) **unified per-entity variable-length timeline** backed by **growable packed Luau `buffer` ring slabs** (avoiding ViceLuau's ~16 MiB VM heap cap caused by per-sample Lua tables):
 
-- **Horizon & eviction:** single configurable `horizon_s` (default `15.0 s`, clamped `[2.0, 60.0]`), `DEFAULT_MAX_TRACKS = 256` (pinned-preserving distance/LRU eviction), `K_MAX_TRACK_SAMPLES = 400` per track, and `K_GONE = 1.0 s`. Trimming preserves a bracket sample straddling the horizon cutoff (`second.t <= t - horizon_s`). Tracks reset automatically on non-nil `model`/`kind` change to guard against recycled handles.
+- **Packed layout & eviction:** `112 B/sample` slabs (`f64 t`, packed `f32` pose/vel/health/damage, `u32` flags + model, interned `u16 veh_id`, `i8 seat`, bitmasks, and quantized `u8` door angles/dirt). Start/max sample caps: player & player vehicle `32→320`, vehicles/peds/projectiles `16→160`, objects `16→64`; `DEFAULT_MAX_TRACKS = 96` (clamped `[1, 128]`), `horizon_s` default `15.0 s` (`[2.0, 60.0]`), `K_GONE = 1.0 s`, bracket-preserving trim, handle-reuse reset on non-nil `model`/`kind` change, and `evict_farthest()` for immediate heap shedding.
 - **Velocity & teleport rules:** backward finite-difference linear (`vx, vy, vz`) and angular (`wx, wy, wz`) velocities are derived only when `M.moved(prev, curr)` holds (`dist <= 30.0 m`, or `is_veh` with `dist <= 90.0 * dt`), preventing fake spikes across teleports. Gaps longer than `k_gone` return `nil` except `drove_off` (moving non-rail vehicles).
-- **Auxiliary histories:** sliding-head deques trimmed and truncated alongside all tracks: `moments` (cap `128`: clock date/time, wanted stars/score), `loadout` (cap `512`: held weapon, shallow-copied ammo map, clip), and `shots` (cap `1024`: camera poses; snaps rather than blending across cuts `> 8.0 m`).
-- **Interpolation & multi-rewind:** discrete flags come from the older sample; rotation uses wrapped ZXY Euler lerp when `|Δ| <= 1.0 rad` and shortest-hemisphere quaternion nlerp otherwise, with NaN/Inf guards. `cut(t_cursor)` discards undone future samples across every track and auxiliary history on exit.
+- **Auxiliary buffer rings:** `shots` (`32→320 × 40 B`), `moments` (`16→128 × 24 B`), and `loadout` (`16→320 × 120 B`, 24-slot ammo-key palette), trimmed and truncated alongside all tracks. `cut(t_cursor)` discards undone future samples across every track and auxiliary ring on exit.
+- **Zero-alloc hot paths & interpolation:** `add()` / `push_*()` allocate no per-sample tables; `at()` / `*_at()` / `blend_state()` write into caller-supplied scratch tables. Discrete flags come from the older sample; rotation uses wrapped ZXY Euler lerp for `|Δ| <= 1.0 rad` and shortest-hemisphere quaternion nlerp otherwise, with NaN/Inf guards.
 
 ### Rewind
 
-Rewind is enabled by default on `fix/rewind` (hold `T` or `RB+A`; no `experimental = done` gate and no `player`/`world` mode split). Speed adjusts via `-` / `=` (or D-pad `DOWN` / `UP`) across configured `speeds` (`0.5×, 1.0×, 2.0×, 4.0×` default), clamping `t_cursor` to `oldest_t(player_key)`.
+Rewind is enabled by default on `fix/rewind` (hold `T` or `RB+A`; no `experimental = done` gate and no `player`/`world` mode split). Speed adjusts via `-` / `=` (or D-pad `DOWN` / `UP`) across configured `speeds` (`0.5×, 1.0×, 2.0×, 4.0×` default). `RewindVI.luau` checks for the optional native engine at startup (and hot reload) via IPC and automatically falls back to the packed-buffer Luau engine if absent or unsupported.
 
-- **Capture (`record_tick`):** advances a monotonic clock (`dt` clamped to `[0, 0.1]`) with a `4.0 s` startup settle guard. Resets history on invalid/dead player, `IS_SCREEN_FADED_OUT`, player entity switch, discontinuity/bookmark jump, or `> 100 m` teleport (preserves history on `frozen_bound`). Samples the player, current vehicle, and camera shot every frame; `loadout` every `0.05 s`; `moments` every `0.25 s`; `rewindvi:world_scan` requests every `0.40 s` (`120 m` default radius, capped `<= 64`/kind); and 3-pass sampling budgets (objects `0.05 s` moving / `0.40 s` `at_rest` in their own pass so crowds never starve props, close peds/vehicles `<= 45 m` at `0.05 s`, mid `45–100 m` at `0.12 s` and far `100–200 m` at `0.30 s` round-robin). Calls `SET_VEHICLE_WHEELS_CAN_BREAK(v, false)` once per newly tracked vehicle and caches damage (`0.25 s` or delta), auto-detecting GTA VI's `0..1` vs `0..1000` health scale and inverted `loosen_parts` (`1.0` = intact).
-- **Playback (`enter` / `tick`):** requires an alive player and at least `0.2 s` of history. Calls `look_once_more()`, sets player invincible, mutes living non-player peds (`SET_BLOCKING_OF_NON_TEMPORARY_EVENTS`), snapshots `_IS_ENTITY_FROZEN`, and builds `active` ordered **vehicles → objects → peds**. Each tick applies `SET_TIME_SCALE(0.1)`, event suppression, zero density multipliers, cam-shake stop, distance strides (`80 m` / `130 m`), fail-closed player handle validation (safe skip for vanished/recycled NPCs, vehicles, or objects), dynamic player ped/vehicle transitions, hierarchical `repair_for` / `harder_before` / `wholer_before` damage restore (avoids wiping pre-existing dents/burst tyres) with `STOP_ENTITY_FIRE(true, true)` + deduped `STOP_FIRE_IN_RANGE`, door epsilon `0.03`, `FIX_OBJECT_FRAGMENT`, revive ordering (decals + coords/rot before `RESURRECT_PED` + `REVIVE_INJURED_PED`), ped unseat at `z - 1.0`, `combo_clamp_t = t_clock - 0.05` loadout clamp with `_HIDE_PED_WEAPONS(ped, 2, true)` unarmed workaround, calm wanted-level clearing, midnight clock guard, and seat-boundary scripted camera handoff.
-- **Exit & recovery (`exit` / `post_exit_step`):** flushes `apply(t_cursor, true)`, marks object wake physics (`not is_still`), releases camera/invincibility/time scale and thaws only non-`game_frozen` entities, yields one frame (`WAIT(0)`) before restoring velocity, re-stops fire and re-applies loadout, runs Pass 1 (`push_queue` `0.15 s` velocity retry, `start_queue` `1.5 s` engine stall recovery, `preserve_velocity` for player, `TASK_WANDER_STANDARD` / `TASK_VEHICLE_DRIVE_WANDER(..., 0x104083, false)` for revived NPCs) and Pass 2 (`SET_VEHICLE_FORWARD_SPEED` on straight motion), updates Time Stop anchors cleanly when returning to `FROZEN` (`ts:enter` before `rw:exit` anchor update), calls `timeline:cut(t_cursor)`, and holds `0.4 s` deaf / `1.0 s` calm release windows. If `rw:tick()` fails, rewind aborts immediately and the FSM rolls back to the prior state (`IDLE`, `FROZEN`, or `SLOWMO`) instead of getting stuck in `REWINDING`.
+#### Native C++17 engine (`src\rewind\` → `RewindVI_Rewind.asi`)
 
-**Scope & limitations (vs Tenet-VI):** RewindVI runs purely via Luau + ViceHook natives (no C++ game-memory hooks or detours). Not implemented:
-- D3D12 visual FX / trailing copies
-- Reversed PCM audio
-- Direct `1.0.2.1` memory-offset/detour features (skeleton/bone/cloth pose rewind, CPU particle/smoke/fire replay, explosion detours/undo, deep ped-task/vehicle-AI tree copies, police force records/sightings beyond wanted stars/score, outfit/wardrobe state, stat/profile/relationship rollback, train rail-speed bypass, fuel/lights/wheel-spin/decal-burn undo, and projectile/bullet pools)
-- Post-death rewind (death resets history)
-- Despawned traffic respawn or stranger vehicle deletion
+One file pair per rewind event/subsystem, built for GTA VI build `1794606036` on ViceHook `0.28.1+` with **MinGW-w64 `g++ 16.2.0`** (zero MSVC-only syntax, zero `libwinpthread`/`libstdc++`/`libgcc` runtime DLL imports, zero D3D12 shader/trailing-copy FX):
+
+| Module | Responsibility |
+|---|---|
+| `vicehook_abi.h` | Dynamic `GetProcAddress` ViceHook `0.28.1+` ABI loader (optional `0.29+`/`0.31+` exports like `holdGamePad` nullable), packed `Entity`/`Vector3`/`PadState`, cell `invoke` |
+| `game_mem.h` | Build guard (`1794606036`), safe `readBytes`/`writeBytes`/`checkPrologue`, `Hook` detour wrapper, Win32 `SpinLock`/`CritSec`/`SrwLock`, chained VEH + TLS `guardedCall`, `TestOps` offline seam |
+| `natives_min.h` | Verified build-`1794606036` native hashes/wrappers (`modpapi/scripthook-vi`, CC BY 4.0; omits live-faulting vehicle/ground-z hashes) |
+| `rewind_main.h/.cpp` | 10 cooperative fibers (`scriptMain` + `makeGhosts` + 4× `makeCars` + 4× `makeDrivers`), `unload`/`DLL_PROCESS_DETACH` (`tasks::abandon()`), ViceHook `0.28.1`-safe input blocking (`holdGamePad` when present, else `blockGameInput`/`blockGameKey` + `DISABLE_PLAYER_FIRING` + `DISABLE_CONTROL_ACTION`), variable speed `[0.25, 4.0]`, IPC bus |
+| `timeline.h/.cpp` | Pure C++17 `15.0 s` timeline (zero game/Windows deps): Euler ZXY/quat math, `standUp`, `repairFor`/`harderBefore`/`wholerBefore`, `atRest`, `droveOff`, `shotAt`/`framing`, ground marks/burns |
+| `world.h/.cpp` | Pool scans (`worldGetAll` fallback), `movedObjects`, fragment/broken repair, projectiles/bullets (`kBulletDtor`), `railSpeed`, `readWheels`/`writeWheels`, engine/fuel/lights/parts/`dress`, `screenEffects`, decals/burns undo, `kPieceUpdate`/`kStandInFade`/`kSpeakers`/`kInZoneFault` guards |
+| `tasks.h/.cpp` | Ped task deep-copy/restore (script slot 3) & `CVehicleIntelligence` `T0`/`T3` capture/restore; `abandon()` teardown guard |
+| `poses.h/.cpp` | Skeleton/bone/wheel/cloth pose capture, `SrwLock` double-buffered replay, LOD per-part remap, shadow skeleton, `clothTime` scaling, `applyDirect` |
+| `explosions.h/.cpp` | Explosion pause, post-cursor undo, remaining-lifetime shift, `g_frame` UAF guard, `kFireCheck` null-deref guard |
+| `particles.h/.cpp` | CPU emitter/particle recording & replay (`0xB0` B points, `5952` cap, `1/32 s` cadence, `64/512` pool headroom, GPU→CPU flip for `exp_`/`spark`/`ember`) |
+| `police.h/.cpp` | Wanted stars/score, `LAW`-locked force records & active sightings, `0.4 s` re-raise wait |
+| `clothes.h/.cpp` | Ped outfit pieces & wardrobe GUID async single-shot swap state machine (guards missing `pedWornKeys` on `0.28.1`) |
+| `stats.h/.cpp` | Write detours, `4096`-entry LIFO undo log, 4 Hz world snapshot *(Tenet-VI `v0.8.7` notes criminal profile & relationship are experimental in-game)* |
+| `audio.h/.cpp` | 48 kHz mono float32 reversed PCM ring buffer (`4 streams × 12 ch × 16 s`), `256`-frame fades, return-address filtered `kCopyChannel` detour *(1.0× reverse)* |
+| `CMakeLists.txt` | Optional CMake build definition |
+
+- **IPC protocol (`vh::eventEmit` / `vh::eventSubscribe`):**
+  - `RewindVI.luau` emits `rewindvi:rw_ping` (`{}`) on startup and hot reload.
+  - `RewindVI_Rewind.asi` responds with `rewindvi:rw_ready`: `{"ver":1,"build":1794606036,"supported":bool,"audio":bool,"explosions":bool,"particles":bool,"poses":bool,"world":bool,"tasks":bool,"police":bool,"clothes":bool,"stats":bool}`.
+  - When `ver == 1` and `supported == true`, `RewindVI.luau` drives the ASI via `rewindvi:rw_cmd` (`{"cmd":"ping"|"start"|"stop"|"speed"|"config"|"reset"|"panic","speed":1.0,"horizon_s":15.0,"standalone_input":false,"enabled":true,"audio":true,"camera":true}`) and pauses Luau `rw:record_tick` to avoid duplicate work and heap pressure. Note: `horizon_s < 15.0` clamps `oldestTime()` and trims immediately; the native `Timeline` currently caps max stored retention at `kHistorySeconds = 15.0`.
+  - `RewindVI_Rewind.asi` emits `rewindvi:rw_state` (~10 Hz + transitions): `{"rewinding":bool,"active":int,"tracks":int,"span_s":f,"cursor_age_s":f,"speed":f,"reborn":int,"ghosts":int,"explosions":int,"particles":int,"audio_s":f,"err":""}`, reflected on the Dev HUD.
+- **Build:** run `tools\build_rewind_asi.ps1` → produces `build\RewindVI_Rewind.asi` (`g++ -std=c++17 -O2 -Wall -Wextra -Werror -shared -static -static-libgcc -static-libstdc++ -Wl,--subsystem,windows -lkernel32 -luser32`) and checks `objdump -p` for zero external `libstdc++`/`libgcc`/`libwinpthread` DLL imports.
+- **Offline unit & Tenet-VI parity tests:** run `tools\test_rewind_parity.ps1` (optionally pass `-TenetDir <path>` pointing at a local Tenet-VI checkout). Compiles and runs 7 standalone C++17 suites in `tests\rewind\` (`test_timeline`, `test_audio`, `test_explosions`, `test_particles`, `test_poses`, `test_stats`, `test_world_tasks`). When `-TenetDir` exists, it also builds Tenet-VI's reference tests + `tests\rewind\parity_oracle.cpp` into gitignored `build\parity_ref\` (gracefully skipped in CI when absent; zero Tenet-VI source code is committed into `src\` or `tests\`).
+- **Intentionally omitted:** D3D12 shader/trailing-copy FX (`effect`) and post-death rewind (death resets history).
+
+#### Pure-Luau fallback engine (`rewindvi_ringbuf.luau` + `rewindvi_rewind.luau`)
+
+Active automatically when `RewindVI_Rewind.asi` is absent or reports `supported == false`. Uses only Luau + ViceHook natives (no C++ game-memory hooks):
+
+- **Capture (`record_tick`):** monotonic clock (`dt` clamped to `[0, 0.1]`), `4.0 s` startup settle guard, resets on invalid/dead player, `IS_SCREEN_FADED_OUT`, player entity switch, `bm_jump`, or `> 100 m` teleport (preserves history across `exit_rewind`, `exit_frozen`, and vehicle enter/exit). Samples player, current vehicle, and camera shot every frame; `loadout` at `0.05 s`; `moments` at `0.25 s`; `rewindvi:world_scan` every `0.40 s` (`120 m` default, `<= 64`/kind); 3-pass sampling budgets (objects `0.05 s` moving / `0.40 s` `at_rest`, close `<= 45 m` at `0.05 s`, mid/far `0.12 s` / `0.30 s` round-robin); `SET_VEHICLE_WHEELS_CAN_BREAK(v, false)` once per vehicle; cached damage (`0.25 s` or delta) with `0..1`/`0..1000` health-scale auto-detect and inverted `loosen_parts`; zero-alloc scratch tables, side-map pruning, and soft heap backpressure (`> 8 MiB` skips new tracks + `evict_farthest`, `> 10–12 MiB` GC step/reset guard).
+- **Playback, exit & recovery:** `look_once_more()`, vehicle-first ordering (vehicles → objects → peds), cached `_IS_ENTITY_FROZEN`, distance strides (`80 m` / `130 m`), fail-closed player handle checks, hierarchical `repair_for`/`harder_before`/`wholer_before` with `STOP_ENTITY_FIRE(true, true)`, `FIX_OBJECT_FRAGMENT`, revive coords-before-resurrect ordering, ped unseat `z - 1.0`, `combo_clamp_t = t_clock - 0.05` + `_HIDE_PED_WEAPONS(ped, 2, true)`, calm wanted clearing, midnight clock guard, seat-boundary scripted camera, `WAIT(0)` thaw-before-velocity, `push_queue` (`0.15 s`) / `start_queue` (`1.5 s`), `TASK_VEHICLE_DRIVE_WANDER(..., 0x104083, false)`, Pass 2 `SET_VEHICLE_FORWARD_SPEED`, `timeline:cut(t_cursor)`, and multi-rewind timer resets in `exit()`. Rewind errors abort via FSM rollback (`IDLE`, `FROZEN`, or `SLOWMO`).
+- **Fallback-only limits (not available without `RewindVI_Rewind.asi`):** no reversed PCM audio, skeleton/bone/cloth poses, CPU particle replay, explosion detours/undo, deep task/vehicle-AI tree copies, police force records/sightings beyond wanted stars/score, wardrobe state, stat rollback, rail-speed bypass, fuel/lights/wheel-spin/decal-burn undo, projectile/bullet pools, or despawned traffic respawn / stranger deletion.
 
 ### Time Stop
 
@@ -229,8 +259,8 @@ Manual uninstall: delete the RewindVI files listed above and restore any backed-
 | Game layer | VODKA 0.8.1 (`vodka-launcher.exe`) |
 | ViceHook | 0.28.1 (release `ee5d52a`) — `ViceHook.dll` + `ViceLuau.asi` in `%LOCALAPPDATA%\VODKA\mods` |
 | Shell / tools | Windows PowerShell 5.1.28000.3614, `curl.exe` 8.22.0 (built into Windows), Git 2.55.0, Python 3.14.7, MinGW-w64 `gcc` (C11) |
-| Mod build | RewindVI (`fix/rewind` branch, unified Rewind enabled by default), Luau 0.751 (`tools\fetch_luau.ps1` installs `luau.exe`, `luau-compile.exe`, `luau-analyze.exe` into `tools\bin\`; the binaries are not committed), `RewindVI_INI.asi` (`142,585 B`, `KERNEL32.dll` + CRT only) |
-| Offline checks | `tools\check_luau.ps1` (16 `.luau` files, UTF-8 no BOM, `< 256 KiB`, compile + analyze), 10 Luau unit test suites (`test_clock`, `test_config_hud_menu`, `test_core_features`, `test_fsm`, `test_keys_ini`, `test_math3d`, `test_natives`, `test_rewind_bm_ts`, `test_ringbuf`, `test_slowmo`), C bridge test `build\test_ini_bridge.exe` (`430 passed, 0 failed`) |
+| Mod build | RewindVI (`fix/rewind` branch, unified Rewind enabled by default), Luau 0.751 (`tools\fetch_luau.ps1` installs `luau.exe`, `luau-compile.exe`, `luau-analyze.exe` into `tools\bin\`; the binaries are not committed), `RewindVI_INI.asi` (`142,585 B`, `KERNEL32.dll` + CRT only), optional `RewindVI_Rewind.asi` (`src\rewind\`, MinGW-w64 `g++ 16.2.0` C++17 static build) |
+| Offline checks | `tools\check_luau.ps1` (16 `.luau` files, UTF-8 no BOM, `< 256 KiB`, compile + analyze), 10 Luau unit test suites (`test_clock`, `test_config_hud_menu`, `test_core_features`, `test_fsm`, `test_keys_ini`, `test_math3d`, `test_natives`, `test_rewind_bm_ts`, `test_ringbuf`, `test_slowmo`), C bridge test `build\test_ini_bridge.exe` (`430 passed, 0 failed`), and 7 offline C++17 rewind suites + optional Tenet-VI differential parity oracle via `tools\test_rewind_parity.ps1` |
 | CI workflow | GitHub Actions `.github/workflows/release.yml`: fetches Luau 0.751 via `tools\fetch_luau.ps1`, builds `RewindVI_INI.asi`, runs C + Luau tests, packages ZIP + `SHA256SUMS.txt`, runs smoke test on `windows-latest` (`pwsh`), publishes with `gh` on `ubuntu-latest` |
 
 What the isolated installer/uninstaller smoke test covers: CRLF/no-BOM/ASCII checks on `.bat`, no-BOM and AST parse on `.ps1`, YAML validation, unsafe URL rejections (`http://`, non-GitHub hosts, embedded credentials), dry-run without interactive hang, `native` mode skipping `ViceMenu.asi` downloads, offline `vicemenu` missing-`ViceMenu.asi` failure, mixed-version refusal, fresh install with `RewindVI_INI.asi` SHA-256 verification and identical-ASI hot-reload skip, rollback on failure, stale lib prune + backup, older ViceHook prompt, up-to-date no-op, update preserving `RewindVI.ini` and other mods, corrupt SHA-256 / wrong size / Zip-Slip / Unix symlink / tampered ASI rejection, single window pause and `REWINDVI_NO_PAUSE=1`, separate `.asi`/`.dll` dependency prompts and other-mods warnings in both `Uninstall.bat` and `install.bat -Uninstall` (handling missing `ViceMenu.asi`, `-RemoveDeps`/`-KeepDeps`, EOF safe keep), special characters and spaces in mods paths (`(test) & [1]`, `mods&a^b!c`), junction exit `4`, and locked/directory `RewindVI_INI.asi` exit `8`.
@@ -243,31 +273,28 @@ Verified in game by the maintainer on **GTA VI `1.0.2.1` (build `1794606036`)**,
 - **Settings UI (`ui_mode = vicemenu | native`) and input blocking** — only the configured UI loads (`\` / `0xDC` default in both modes); gameplay controls are blocked every frame while open except camera look and walking, and closing the menu restores normal controls.
 - **`Alt` clean tap-release** — Slow-Mo toggles on a plain tap and ignores `Alt+Tab` / `Alt+Enter`.
 - **Time Stop (`all` / `world_only`), Slow-Mo (Jason & Lucia), Bookmarks, and Panic** — verified in game on the versions listed above; `Delete` returns the world to normal from every state.
-- **Rewind (unified pure-native rewrite on `fix/rewind`)** — enabled by default and covered by offline unit tests only; **not yet re-verified in game**.
+- **Rewind — native C++17 `RewindVI_Rewind.asi` (`src\rewind\`)** — built for offline unit tests and optional Tenet-VI differential parity testing via `tools\test_rewind_parity.ps1`; **pending live in-game verification** on GTA VI `1.0.2.1`.
+- **Rewind — packed-buffer Luau fallback** — offline-tested (fixed the earlier `~16 MiB` ViceLuau table-per-sample OOM seen live before the buffer rewrite); **pending full post-fix re-verification in game**.
 
 **Known issue (gamepad):** opening the Settings menu with `LB` + `RS` may also pull out the in-game phone on some layouts. Close it with `B` / `Back`; opening the menu with the keyboard (`\`) does not trigger it.
 
 ## Acknowledgments
 
-Thanks to **Wilnox23** and [**Tenet-VI**](https://github.com/Wilnox23/Tenet-VI) for sharing the research, design patterns, and GTA VI-specific lessons that shaped RewindVI's unified rewind rewrite:
+Thanks to **Wilnox23** and [**Tenet-VI**](https://github.com/Wilnox23/Tenet-VI) for sharing the research, design patterns, build-`1794606036` RVAs/offsets, and GTA VI-specific lessons that shaped both RewindVI's modular native C++17 engine (`src/rewind/`) and its packed-buffer Luau fallback:
 
-- Per-entity variable-length timeline model with bracket preservation, `droveOff` gap interpolation, and `moved()` teleport guards
-- 3-pass sampling budgets (protecting objects from crowd starvation) and `atRest` polling
+- 1:1 event-rewind algorithms and build-`1794606036` mechanics across timeline, world/pools/objects/projectiles/bullets/wheels/lights/marks/burns, ped & vehicle AI tasks, skeleton/bone/cloth poses, explosions, CPU particles, police records/sightings, clothes/wardrobe, stats rollback, and reversed 48 kHz PCM audio
+- Per-entity variable-length timeline model with bracket preservation, `droveOff` gap interpolation, `moved()` teleport guards, and `cut(cursor)` multi-rewind truncation
+- 3-pass sampling budgets (protecting objects from crowd starvation), `atRest` polling, and vehicle-first occupant ordering
 - Hierarchical `repairFor` / `harderBefore` vehicle damage restoration (avoiding wiping pre-existing dents or burst tyres, handling GTA VI's `0..1` health scale and inverted `loosenParts` semantics)
-- `WAIT(0)` thaw-before-velocity handoff, post-exit velocity retry, and engine stall recovery
-- Vehicle-first occupant ordering during playback
-- `STOP_ENTITY_FIRE(true, true)` and `SET_VEHICLE_WHEELS_CAN_BREAK(false)` fixes
-- Revive coords-before-resurrect ordering
-- Event suppression and calm wanted-level clearing
-- Loadout clamping and the `_HIDE_PED_WEAPONS` unarmed workaround
-- Camera seat-boundary handoff
-- GTA VI driving style `0x104083`
-- `cut(cursor)` truncation for multi-rewind integrity
+- `WAIT(0)` thaw-before-velocity handoff, post-exit velocity retry, engine stall recovery, `STOP_ENTITY_FIRE(true, true)`, and `SET_VEHICLE_WHEELS_CAN_BREAK(false)` fixes
+- Revive coords-before-resurrect ordering, event suppression / calm wanted-level clearing, loadout clamping, `_HIDE_PED_WEAPONS` unarmed workaround, camera seat-boundary handoff, and GTA VI driving style `0x104083`
 
-RewindVI **did not copy Tenet-VI's GPL-3.0 source code, D3D12 visual FX, or reversed audio** — only the algorithms, logic, and GTA VI behavioral lessons were independently re-implemented in Luau for ViceHook natives.
+RewindVI **did not copy Tenet-VI's GPL-3.0 source code or D3D12 visual FX** — all logic under `src/` was written clean-room for RewindVI (MinGW-w64 C++17 / Luau for ViceHook `0.28.1+`).
+
+**License compatibility note:** RewindVI is **MIT**-licensed, whereas Tenet-VI is **GPL-3.0**. Although RewindVI independently re-implemented the algorithms and mechanics without copying Tenet-VI's source files, anyone redistributing binaries or assessing derivative compatibility with GPL-3.0-licensed reference designs should review licensing requirements independently.
 
 Additional credits:
-- [**`modpapi/scripthook-vi`**](https://github.com/modpapi/scripthook-vi) (GTA VI NativeDB, **CC BY 4.0**) for the verified build-`1794606036` native hashes and parameter metadata referenced via Tenet-VI's vendored `SDK/inc/natives.h` and adapted into Luau entries in `src/lib/rewindvi_natives.luau`.
+- [**`modpapi/scripthook-vi`**](https://github.com/modpapi/scripthook-vi) (GTA VI NativeDB, **CC BY 4.0**) for the verified build-`1794606036` native hashes and parameter metadata referenced via Tenet-VI's vendored `SDK/inc/natives.h` and adapted into `src/lib/rewindvi_natives.luau` and `src/rewind/natives_min.h`.
 - **Ethan Aldrich** / ViceHook SDK (**MIT**) and [**`0x000NULL/vicehook`**](https://github.com/0x000NULL/vicehook) for the ViceHook runtime API.
 
 ## License and disclaimer

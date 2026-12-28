@@ -1,8 +1,8 @@
 <#
 .SYNOPSIS
   Deploy flat ViceLuau scripts from src\ and optional build\RewindVI_INI.asi
-  into VODKA\mods\. Avoids ViceLuau Host::reload() package (@/) drop bug.
-  Runs check_luau.ps1 first!
+  and build\RewindVI_Rewind.asi into VODKA\mods\. Avoids ViceLuau Host::reload()
+  package (@/) drop bug. Runs check_luau.ps1 first!
 .PARAMETER Source
   Source directory (relative to repo root or absolute). Defaults to "src".
 .PARAMETER ModsFolder
@@ -132,25 +132,46 @@ if (-not $SkipCheck) {
   if ($LASTEXITCODE -ne 0) { throw "check_luau.ps1 failed; refusing to deploy broken script." }
 }
 
-$BridgeAsi = Join-Path $Root "build\RewindVI_INI.asi"
-$BridgeDst = Join-Path $Mods "RewindVI_INI.asi"
-$BridgePresent = Test-Path -LiteralPath $BridgeAsi -PathType Leaf
-$BridgeNeedsCopy = $false
-if ($BridgePresent) {
-  $srcHash = Get-Sha256 $BridgeAsi
-  $dstSame = $false
-  if (Test-Path -LiteralPath $BridgeDst -PathType Leaf) {
-    try {
-      $dstSame = ((Get-Sha256 $BridgeDst) -eq $srcHash)
-    } catch {
-      $dstSame = $false
-    }
+$OptionalAsis = @(
+  @{
+    Name = "RewindVI_INI.asi"
+    Src = (Join-Path $Root "build\RewindVI_INI.asi")
+    Dst = (Join-Path $Mods "RewindVI_INI.asi")
+    MissingMsg = "INFO: build\RewindVI_INI.asi not found (optional INI bridge not deployed; using scripts\.data\RewindVI.json)."
+    Present = $false
+    NeedsCopy = $false
+    Deployed = $false
+  },
+  @{
+    Name = "RewindVI_Rewind.asi"
+    Src = (Join-Path $Root "build\RewindVI_Rewind.asi")
+    Dst = (Join-Path $Mods "RewindVI_Rewind.asi")
+    MissingMsg = "INFO: build\RewindVI_Rewind.asi not found (optional native rewind engine not deployed; using Luau rewind fallback)."
+    Present = $false
+    NeedsCopy = $false
+    Deployed = $false
   }
-  if (-not $dstSame) {
-    $BridgeNeedsCopy = $true
-    $lockReason = Test-AsiLockedOrGameRunning $Mods $BridgeDst
-    if ($lockReason) {
-      throw "Cannot overwrite RewindVI_INI.asi while game/file is busy ($lockReason). Close the game and retry."
+)
+
+# Preflight all optional ASIs before copying any script or binary.
+foreach ($asi in $OptionalAsis) {
+  $asi.Present = Test-Path -LiteralPath $asi.Src -PathType Leaf
+  if ($asi.Present) {
+    $srcHash = Get-Sha256 $asi.Src
+    $dstSame = $false
+    if (Test-Path -LiteralPath $asi.Dst -PathType Leaf) {
+      try {
+        $dstSame = ((Get-Sha256 $asi.Dst) -eq $srcHash)
+      } catch {
+        $dstSame = $false
+      }
+    }
+    if (-not $dstSame) {
+      $asi.NeedsCopy = $true
+      $lockReason = Test-AsiLockedOrGameRunning $Mods $asi.Dst
+      if ($lockReason) {
+        throw "Cannot overwrite $($asi.Name) while game/file is busy ($lockReason). Close the game and retry."
+      }
     }
   }
 }
@@ -185,21 +206,28 @@ if (Test-Path -LiteralPath $Entry -PathType Leaf) {
   Copy-FileAtomic $Entry (Join-Path $DstScripts "RewindVI.luau")
 }
 
-$BridgeDeployed = $false
-if ($BridgePresent) {
-  if ($BridgeNeedsCopy) {
-    Copy-FileAtomic $BridgeAsi $BridgeDst
-    $BridgeDeployed = $true
+foreach ($asi in $OptionalAsis) {
+  if ($asi.Present) {
+    if ($asi.NeedsCopy) {
+      Copy-FileAtomic $asi.Src $asi.Dst
+      $asi.Deployed = $true
+    } else {
+      Write-Host "INFO: $($asi.Name) already up to date (skipped overwrite; hot-reload safe)." -ForegroundColor Cyan
+    }
   } else {
-    Write-Host "INFO: RewindVI_INI.asi already up to date (skipped overwrite; hot-reload safe)." -ForegroundColor Cyan
+    Write-Host $asi.MissingMsg -ForegroundColor Yellow
   }
-} else {
-  Write-Host "INFO: build\RewindVI_INI.asi not found (optional INI bridge not deployed; using scripts\.data\RewindVI.json)." -ForegroundColor Yellow
 }
 
 Write-Host "Deployed RewindVI -> $DstScripts" -ForegroundColor Green
-if ($BridgeDeployed -or (Test-Path -LiteralPath $BridgeDst -PathType Leaf)) {
-  Get-Item -LiteralPath $BridgeDst | Select-Object Name, Length, LastWriteTime | Format-Table -AutoSize
+$AsiSummary = @()
+foreach ($asi in $OptionalAsis) {
+  if ($asi.Deployed -or (Test-Path -LiteralPath $asi.Dst -PathType Leaf)) {
+    $AsiSummary += Get-Item -LiteralPath $asi.Dst
+  }
+}
+if ($AsiSummary.Count -gt 0) {
+  $AsiSummary | Select-Object Name, Length, LastWriteTime | Format-Table -AutoSize
 }
 Get-ChildItem -LiteralPath $DstScripts -Filter "RewindVI*.luau" -File -ErrorAction SilentlyContinue | Select-Object Name, Length, LastWriteTime | Format-Table -AutoSize
 Get-ChildItem -LiteralPath $DstLib -Filter "*.luau" -File -ErrorAction SilentlyContinue | Select-Object Name, Length, LastWriteTime | Format-Table -AutoSize
