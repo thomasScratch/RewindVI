@@ -175,7 +175,7 @@ function M:update(snap: any, t_now: number?)
 	local sm_backend = if type(snap.slowmo_backend) == "string" then snap.slowmo_backend else "timescale"
 	local sm_speed = if type(snap.slowmo_speed) == "number" then snap.slowmo_speed else 0.30
 	local sm_status = if type(snap.slowmo_status) == "string" then snap.slowmo_status else ""
-	local ts_backend = if type(snap.ts_backend) == "string" then snap.ts_backend else "game_pause"
+	local ts_backend = if type(snap.ts_backend) == "string" then snap.ts_backend else "splitclock"
 	local ts_zero_tick = snap.ts_zero_tick == true
 	local ts_fallback = snap.ts_fallback == true
 	local seg = if type(snap.segment_id) == "number" then snap.segment_id else 0
@@ -239,7 +239,7 @@ function M:update(snap: any, t_now: number?)
 	end
 	local l1 = st
 	if st == "FROZEN" then
-		l1 = if ts_backend == "game_pause" then "FROZEN (PAUSE)" else "FROZEN (HARD)"
+		l1 = if ts_backend == "splitclock" then "FROZEN (SC)" else "FROZEN (HARD)"
 	end
 	if stack ~= "" then
 		l1 ..= " [" .. stack .. "]"

@@ -680,6 +680,11 @@ static void test_menu_lock_and_world_scan_helpers(void) {
     CHECK(!rvi_should_block_vk(0xC0, 0xDC), "preserves ` (ViceHook console)");
     CHECK(!rvi_should_block_vk(0x73, 0xDC), "preserves F4 (Kerosene/ViceMenu)");
     CHECK(!rvi_should_block_vk(0x79, 0xDC), "preserves F10 (layer Controls)");
+    for (int fvk = 0x70; fvk <= 0x7B; ++fvk) {
+        CHECK(!rvi_should_block_vk_ex(fvk, 0xDC, 0x5A, 0x2E), "preserves all F1..F12 keys");
+    }
+    CHECK(rvi_should_block_vk_ex(0x24, 0xDC, 0x5A, 0x2E), "blocks HOME while native menu lock active");
+    CHECK(rvi_should_block_vk_ex(0x23, 0xDC, 0x5A, 0x2E), "blocks END while native menu lock active");
     CHECK(!rvi_should_block_vk(0x12, 0xDC), "preserves Alt");
     CHECK(!rvi_should_block_vk(0x11, 0xDC), "preserves Ctrl");
     CHECK(!rvi_should_block_vk(0x01, 0xDC), "skips VK_LBUTTON (handled by VH_BLOCK_MOUSE)");
@@ -965,7 +970,8 @@ static void test_vicemenu_registration_sync_and_callbacks(void) {
     CHECK(find_mock_item_by_label("Return Velocity") >= 0, "Return Velocity item present");
     CHECK(find_mock_item_by_label("Time Stop Backend") >= 0, "Time Stop Backend item present");
     CHECK(find_mock_item_by_label("Auto Fallback") >= 0, "Auto Fallback item present");
-    CHECK(find_mock_item_by_label("Run Pause Probe") >= 0, "Run Pause Probe action present");
+    CHECK(find_mock_item_by_label("Run Stop Probe") >= 0, "Run Stop Probe action present");
+    CHECK(find_mock_item_by_label("Run Pause Probe") == -1, "legacy Run Pause Probe label removed");
     CHECK(find_mock_item_by_label("Time Stop Mode") == -1 && find_mock_item_by_label("Freeze World On Stop") == -1,
           "legacy Time Stop Mode / Freeze World On Stop items removed");
     CHECK(find_mock_item_by_label("Repair Vehicle Fully") >= 0, "bm_post_repair_vehicle item present");
@@ -1152,7 +1158,7 @@ static void test_vicemenu_registration_sync_and_callbacks(void) {
           strcmp(g_mock_vm.last_evt_json, "{\"kind\":\"set\",\"key\":\"ts_auto_fallback\",\"value\":false}") == 0,
           "ts_auto_fallback toggle emits exact bool JSON");
 
-    int idx_ts_probe = find_mock_item_by_label("Run Pause Probe");
+    int idx_ts_probe = find_mock_item_by_label("Run Stop Probe");
     CHECK(rvi_vm_handle_callback(&ops, &st, st.page_id, 0, g_mock_vm.items[idx_ts_probe].ctx, evt, sizeof(evt)) &&
           strcmp(g_mock_vm.last_evt_json, "{\"kind\":\"action\",\"id\":\"run_ts_probe\"}") == 0,
           "run_ts_probe action emits exact action JSON");
@@ -1279,128 +1285,60 @@ static void test_telemetry_contract(void) {
     CHECK(!rvi_json_parse_telemetry("{\"fsm\":1", &pkt), "reject truncated telemetry JSON");
 }
 
-static void test_ts_control_and_input_helpers(void) {
-    /* 1. ts_control JSON parsing: full payload, defaults, bounds, and rejections */
-    rvi_ts_control ctrl;
-    CHECK(rvi_json_parse_ts_control(
-              "{\"active\":true,\"hide_cursor\":true,\"capture_mouse\":true,\"freeze_vk\":33,\"panic_vk\":46,\"menu_vk\":220,\"esc_passthrough\":true,\"extra\":{\"a\":1}}",
-              &ctrl) &&
-          ctrl.active && ctrl.hide_cursor && ctrl.capture_mouse && ctrl.esc_passthrough &&
-          ctrl.has_freeze_vk && ctrl.freeze_vk == 33 &&
-          ctrl.has_panic_vk && ctrl.panic_vk == 46 &&
-          ctrl.has_menu_vk && ctrl.menu_vk == 220,
-          "parse full ts_control JSON");
+static void test_splitclock_bridge_glue(void) {
+    /* Periodic stats emit cadence: active || probe, every 500 ms, immediate on 0 or clock rewind. */
+    CHECK(!rvi_sc_should_emit_periodic(false, false, 0u, 1000u, RVI_SC_STATS_INTERVAL_MS),
+          "idle splitclock skips periodic stats emit");
+    CHECK(rvi_sc_should_emit_periodic(true, false, 0u, 1000u, RVI_SC_STATS_INTERVAL_MS),
+          "active splitclock emits immediately when last_emit_ms==0");
+    CHECK(!rvi_sc_should_emit_periodic(true, false, 1000u, 1499u, RVI_SC_STATS_INTERVAL_MS),
+          "active splitclock throttles before 500ms");
+    CHECK(rvi_sc_should_emit_periodic(true, false, 1000u, 1500u, RVI_SC_STATS_INTERVAL_MS),
+          "active splitclock emits at exact 500ms");
+    CHECK(rvi_sc_should_emit_periodic(false, true, 1000u, 1500u, RVI_SC_STATS_INTERVAL_MS),
+          "probe mode emits at exact 500ms even while inactive");
+    CHECK(rvi_sc_should_emit_periodic(true, false, 2000u, 1999u, RVI_SC_STATS_INTERVAL_MS),
+          "clock rewind triggers immediate stats emit");
 
-    CHECK(rvi_json_parse_ts_control("{\"active\":true}", &ctrl) &&
-          ctrl.active && !ctrl.hide_cursor && !ctrl.capture_mouse && !ctrl.esc_passthrough &&
-          !ctrl.has_freeze_vk && ctrl.freeze_vk == RVI_DEFAULT_FREEZE_VK &&
-          !ctrl.has_panic_vk && ctrl.panic_vk == RVI_DEFAULT_PANIC_VK &&
-          !ctrl.has_menu_vk && ctrl.menu_vk == RVI_DEFAULT_MENU_VK,
-          "ts_control defaults fail-open cursor flags and default VKs");
+    /* Bridge watchdog timeout & latch default checks */
+    CHECK(RVI_SC_WATCHDOG_MS == 5000ull, "bridge sees RVI_SC_WATCHDOG_MS == 5000ms");
+    CHECK(!rvi_sc_is_wd_latched(), "bridge watchdog latch defaults false");
 
-    CHECK(rvi_json_parse_ts_control(
-              "{\"active\":false,\"hide_cursor\":true,\"capture_mouse\":true,\"esc_passthrough\":true}",
-              &ctrl) &&
-          !ctrl.active && !ctrl.hide_cursor && !ctrl.capture_mouse && !ctrl.esc_passthrough,
-          "ts_control active=false forces hide_cursor/capture_mouse/esc_passthrough false");
+    /* Bridge-visible splitclock_cmd parse (legacy dt_floor ignored) & stats format sanity check. */
+    rvi_sc_cmd cmd;
+    CHECK(rvi_sc_json_parse_cmd("{\"active\":true,\"seq\":3,\"mask\":15,\"freeze_fc\":true,\"dt_floor\":false,\"probe\":false,\"query\":true}", &cmd) &&
+          cmd.has_active && cmd.active && cmd.has_seq && cmd.seq == 3u &&
+          cmd.has_mask && cmd.mask == RVI_SC_DEFAULT_MASK && cmd.has_freeze_fc && cmd.freeze_fc &&
+          cmd.has_probe && !cmd.probe && cmd.query,
+          "bridge parses full splitclock_cmd and ignores legacy dt_floor key");
 
-    CHECK(rvi_json_parse_ts_control(
-              "{\"active\":true,\"freeze_vk\":0,\"panic_vk\":256,\"menu_vk\":-5}",
-              &ctrl) &&
-          ctrl.active && ctrl.has_freeze_vk && ctrl.freeze_vk == 0 &&
-          !ctrl.has_panic_vk && ctrl.panic_vk == 0 &&
-          !ctrl.has_menu_vk && ctrl.menu_vk == 0,
-          "ts_control allows vk=0 unbound and clamps out-of-range VKs to 0");
-
-    CHECK(!rvi_json_parse_ts_control(NULL, &ctrl), "ts_control rejects NULL");
-    CHECK(!rvi_json_parse_ts_control("{}", &ctrl), "ts_control rejects empty object");
-    CHECK(!rvi_json_parse_ts_control("{\"hide_cursor\":true}", &ctrl), "ts_control rejects missing active");
-    CHECK(!rvi_json_parse_ts_control("{\"active\":1}", &ctrl), "ts_control rejects non-bool active");
-    CHECK(!rvi_json_parse_ts_control("{\"active\":true,\"hide_cursor\":1}", &ctrl), "ts_control rejects non-bool hide_cursor");
-    CHECK(!rvi_json_parse_ts_control("{\"active\":true,\"capture_mouse\":\"yes\"}", &ctrl), "ts_control rejects non-bool capture_mouse");
-    CHECK(!rvi_json_parse_ts_control("{\"active\":true,\"esc_passthrough\":0}", &ctrl), "ts_control rejects non-bool esc_passthrough");
-    CHECK(!rvi_json_parse_ts_control("{\"active\":true,\"freeze_vk\":\"Z\"}", &ctrl), "ts_control rejects string freeze_vk");
-    CHECK(!rvi_json_parse_ts_control("{\"active\":true,\"active\":false}", &ctrl), "ts_control rejects duplicate active");
-    CHECK(!rvi_json_parse_ts_control("{\"active\":true} junk", &ctrl), "ts_control rejects trailing garbage");
-
-    /* 2. Key-down seeding and edge detection (holding Z on enter must NOT fire freeze_edge!) */
-    rvi_ts_edge_state es;
-    rvi_ts_edge_out eo;
-    rvi_ts_edge_reset(&es);
-    CHECK(!rvi_ts_key_edges(&es, true, false, false, false, &eo) &&
-          !eo.freeze_edge && !eo.panic_edge && !eo.menu_edge && !eo.esc_edge,
-          "initial seed with Z held emits zero edges");
-    CHECK(!rvi_ts_key_edges(&es, true, false, false, false, &eo) && !eo.freeze_edge,
-          "continuing to hold Z emits zero edges");
-    CHECK(!rvi_ts_key_edges(&es, false, false, false, false, &eo),
-          "releasing Z emits zero edges");
-    CHECK(rvi_ts_key_edges(&es, true, false, false, false, &eo) &&
-          eo.freeze_edge && !eo.panic_edge && !eo.menu_edge && !eo.esc_edge,
-          "re-pressing Z fires freeze_edge strictly on up->down");
-    CHECK(rvi_ts_key_edges(&es, true, true, true, true, &eo) &&
-          !eo.freeze_edge && eo.panic_edge && eo.menu_edge && eo.esc_edge,
-          "simultaneous panic/menu/esc up->down fire exact edges");
-    CHECK(!rvi_ts_key_edges(&es, true, true, true, true, &eo),
-          "holding panic/menu/esc does not re-fire edges");
-
-    /* Rebinding VK while seeded re-seeds that key cleanly instead of firing false edge */
-    CHECK(!rvi_ts_key_edges_vk(&es, 0x21, true, 0x2E, true, 0xDC, true, true, &eo) &&
-          !eo.freeze_edge && !eo.panic_edge && !eo.menu_edge && !eo.esc_edge,
-          "rebound freeze_vk re-seeds cleanly without spurious edge");
-
-    /* 3. 500 ms watchdog expiry */
-    ctrl.active = true;
-    ctrl.hide_cursor = true;
-    ctrl.capture_mouse = true;
-    ctrl.esc_passthrough = true;
-    CHECK(!rvi_ts_ctrl_tick_watchdog(&ctrl, 1000u, 1500u, RVI_TS_CTRL_TIMEOUT_MS) &&
-          ctrl.active && ctrl.hide_cursor && ctrl.capture_mouse,
-          "ts_control watchdog stays active at exact 500ms");
-    CHECK(rvi_ts_ctrl_tick_watchdog(&ctrl, 1000u, 1501u, RVI_TS_CTRL_TIMEOUT_MS) &&
-          !ctrl.active && !ctrl.hide_cursor && !ctrl.capture_mouse && !ctrl.esc_passthrough,
-          "ts_control watchdog expires at 501ms and clears active/hide/capture");
-    CHECK(!rvi_ts_ctrl_tick_watchdog(&ctrl, 1000u, 2000u, RVI_TS_CTRL_TIMEOUT_MS),
-          "ts_control watchdog is idempotent when already inactive");
-    ctrl.active = true;
-    ctrl.hide_cursor = true;
-    ctrl.capture_mouse = true;
-    CHECK(rvi_ts_ctrl_tick_watchdog(&ctrl, 5000u, 4999u, RVI_TS_CTRL_TIMEOUT_MS) &&
-          !ctrl.active && !ctrl.hide_cursor && !ctrl.capture_mouse,
-          "ts_control watchdog fails open on backward clock jump");
-
-    /* 4. rewindvi:ts_input formatting (exact keys + signed ints + wheel float) */
-    char out[256];
-    rvi_ts_input_pkt pkt;
-    memset(&pkt, 0, sizeof(pkt));
-    pkt.seq = 7u;
-    pkt.freeze_edge = true;
-    pkt.dx = -14;
-    pkt.dy = 9;
-    pkt.wheel = -1.5f;
-    pkt.w = true;
-    pkt.e = true;
-    pkt.shift = true;
-    pkt.focus = true;
-    CHECK(rvi_ts_format_input(&pkt, out, sizeof(out)) &&
-          strcmp(out,
-                 "{\"seq\":7,\"freeze_edge\":true,\"panic_edge\":false,\"menu_edge\":false,"
-                 "\"esc_edge\":false,\"dx\":-14,\"dy\":9,\"wheel\":-1.500,"
-                 "\"w\":true,\"a\":false,\"s\":false,\"d\":false,\"q\":false,\"e\":true,"
-                 "\"shift\":true,\"focus\":true}") == 0,
-          "ts_input JSON format exact with negative dx and wheel float");
-
-    memset(&pkt, 0, sizeof(pkt));
-    pkt.seq = 8u;
-    pkt.wheel = 0.0f;
-    pkt.focus = false;
-    CHECK(rvi_ts_format_input(&pkt, out, sizeof(out)) &&
-          strcmp(out,
-                 "{\"seq\":8,\"freeze_edge\":false,\"panic_edge\":false,\"menu_edge\":false,"
-                 "\"esc_edge\":false,\"dx\":0,\"dy\":0,\"wheel\":0.000,"
-                 "\"w\":false,\"a\":false,\"s\":false,\"d\":false,\"q\":false,\"e\":false,"
-                 "\"shift\":false,\"focus\":false}") == 0,
-          "ts_input focus=false JSON format exact");
-    CHECK(!rvi_ts_format_input(&pkt, out, 32u), "ts_input rejects tiny buffer");
+    rvi_sc_stats st;
+    memset(&st, 0, sizeof(st));
+    st.ready = true;
+    st.installed = true;
+    st.active = true;
+    st.err = "";
+    st.mask = RVI_SC_DEFAULT_MASK;
+    st.freeze_fc = true;
+    st.gt = 12345u;
+    st.dgt = 0u;
+    st.fc = 678u;
+    st.dfc = 0u;
+    st.eff_ts = 0.0f;
+    st.cam_dt = 0.0167f;
+    st.sys_dt = 0.0167f;
+    st.frozen_calls = 40u;
+    st.stalled_fc = 12u;
+    char out[512];
+    CHECK(rvi_sc_format_stats(&st, out, sizeof(out)) &&
+          strstr(out, "\"splitclock_ver\":1") != NULL &&
+          strstr(out, "\"installed\":true") != NULL &&
+          strstr(out, "\"active\":true") != NULL &&
+          strstr(out, "\"mask\":15") != NULL &&
+          strstr(out, "\"dt_floor\"") == NULL &&
+          strstr(out, "\"frozen_calls\":40") != NULL &&
+          strstr(out, "\"stalled_fc\":12") != NULL,
+          "bridge formats splitclock_stats JSON without dt_floor and with stalled_fc");
 }
 
 int main(void) {
@@ -1410,10 +1348,10 @@ int main(void) {
     test_path_builder_and_atomic_io();
     test_rename_failure_scenarios_and_unicode();
     test_menu_lock_and_world_scan_helpers();
-    test_ts_control_and_input_helpers();
     test_ui_mode_parser();
     test_vicemenu_registration_sync_and_callbacks();
     test_telemetry_contract();
+    test_splitclock_bridge_glue();
 
     printf("test_ini_bridge: %d passed, %d failed\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

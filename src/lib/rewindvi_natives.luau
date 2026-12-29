@@ -204,6 +204,7 @@ M.H = {
 	SET_CAM_MOTION_BLUR_STRENGTH = "0x9BE7E061BA0276EC", -- "i32,f32->"
 	POINT_CAM_AT_COORD = "0xE3C5BF3D6B74C6CB", -- "i32,v3->"
 	STOP_CAM_SHAKING = "0x8F99EB4F48733B4B", -- "i32,b->"
+	IS_SCREEN_FADED_OUT = "0x20D007B80AB8D37F", -- "->b" (corroborated)
 
 	-- Controls / Input blocking (menu open guard; call by hex hash in hot loops)
 	DISABLE_ALL_CONTROL_ACTIONS = "0xEF835089D65467A5", -- "i32->" (VH unnamed, RVA 0x4BC9550; external name not in VH table)
@@ -1389,6 +1390,14 @@ function M.is_cam_rendering(cam: number): boolean
 	end
 	local ok, rendering = safe_call(H.IS_CAM_RENDERING, "i32->b", cam)
 	return ok and rendering == true
+end
+
+function M.is_screen_faded_out(): (boolean, boolean)
+	local ok, faded = safe_call(H.IS_SCREEN_FADED_OUT, "->b")
+	if ok and type(faded) == "boolean" then
+		return true, faded
+	end
+	return false, false
 end
 
 function M.set_cam_active(cam: number, active: boolean): boolean

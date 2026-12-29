@@ -3,6 +3,8 @@
 #endif
 #include <windows.h>
 
+#include "rewindvi_splitclock.h"
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -23,11 +25,14 @@
  *      when [General].ui_mode = vicemenu (default) in scripts\RewindVI.ini, using
  *      dynamically resolved ViceHook v0.12+ menu exports (ABI verified against
  *      sdk/inc/main.h v0.31.0 and local ViceHook.dll v0.28.1).
+ *   5. Zero-Pause Split-Clock Time Stop engine (rewindvi_splitclock.{h,c}) driven by
+ *      rewindvi:splitclock_cmd -> rewindvi:splitclock_stats (zero pause flags, zero
+ *      window-hook or OS-input crutches, byte-exact install/uninstall).
  *
  * Guarantees:
- *   - ZERO game-memory hooks
  *   - ZERO background threads
  *   - ZERO heap allocations on event or per-frame paths
+ *   - Strict KERNEL32.dll + CRT imports only (no windowing DLL dependency)
  *   - Bounded JSON decoding/escaping and strict UTF-8 / non-NUL validation
  *   - Atomic temp-file + FlushFileBuffers + MoveFileExW/ReplaceFileW writes
  *     with unique temp names, bounded retry backoff, guarded in-place fallback
@@ -47,8 +52,7 @@
 #define RVI_VH_WORLD_OBJECTS     2
 #define RVI_VH_WORLD_PICKUPS     3
 #define RVI_MENU_LOCK_TIMEOUT_MS 500ull
-#define RVI_TS_CTRL_TIMEOUT_MS   500ull
-#define RVI_TS_INPUT_THROTTLE_MS 16ull
+#define RVI_SC_STATS_INTERVAL_MS 500ull
 #define RVI_DEFAULT_FREEZE_VK    0x5A /* 'Z' */
 #define RVI_DEFAULT_PANIC_VK     0x2E /* VK_DELETE */
 #define RVI_DEFAULT_MENU_VK      0xDC /* Backslash (VK_OEM_5) */
@@ -1871,362 +1875,20 @@ static bool rvi_should_block_vk(int vk, int menu_vk) {
 }
 #endif
 
-static bool rvi_buf_append_i32_dec(char *dst, size_t dst_cap, size_t *pos, int32_t v) {
-    uint32_t mag;
-    if (v < 0) {
-        if (!rvi_buf_append_char(dst, dst_cap, pos, '-')) {
-            return false;
-        }
-        mag = 0u - (uint32_t)v;
-    } else {
-        mag = (uint32_t)v;
-    }
-    return rvi_buf_append_u32_dec(dst, dst_cap, pos, mag);
-}
-
-static bool rvi_buf_append_f32_3dec(char *dst, size_t dst_cap, size_t *pos, float v) {
-    if (!(v == v)) {
-        return rvi_buf_append_bytes(dst, dst_cap, pos, "0.000", 5u);
-    }
-    if (v > 1000.0f) v = 1000.0f;
-    if (v < -1000.0f) v = -1000.0f;
-    int32_t scaled = (int32_t)(v * 1000.0f + (v >= 0.0f ? 0.5f : -0.5f));
-    if (scaled == 0) {
-        return rvi_buf_append_bytes(dst, dst_cap, pos, "0.000", 5u);
-    }
-    uint32_t mag;
-    if (scaled < 0) {
-        if (!rvi_buf_append_char(dst, dst_cap, pos, '-')) {
-            return false;
-        }
-        mag = 0u - (uint32_t)scaled;
-    } else {
-        mag = (uint32_t)scaled;
-    }
-    uint32_t whole = mag / 1000u;
-    uint32_t frac = mag % 1000u;
-    char fbuf[4];
-    fbuf[0] = '.';
-    fbuf[1] = (char)('0' + ((frac / 100u) % 10u));
-    fbuf[2] = (char)('0' + ((frac / 10u) % 10u));
-    fbuf[3] = (char)('0' + (frac % 10u));
-    return rvi_buf_append_u32_dec(dst, dst_cap, pos, whole) &&
-           rvi_buf_append_bytes(dst, dst_cap, pos, fbuf, 4u);
-}
-
-/* ---- Time Stop Input & Cursor Guard pure helpers (tested offline) ---- */
-
-typedef struct rvi_ts_control {
-    bool active;
-    bool hide_cursor;
-    bool capture_mouse;
-    bool esc_passthrough;
-    int  freeze_vk;
-    int  panic_vk;
-    int  menu_vk;
-    bool has_freeze_vk;
-    bool has_panic_vk;
-    bool has_menu_vk;
-} rvi_ts_control;
-
-typedef struct rvi_ts_edge_state {
-    bool seeded;
-    bool prev_freeze;
-    bool prev_panic;
-    bool prev_menu;
-    bool prev_esc;
-    int  last_freeze_vk;
-    int  last_panic_vk;
-    int  last_menu_vk;
-} rvi_ts_edge_state;
-
-typedef struct rvi_ts_edge_out {
-    bool freeze_edge;
-    bool panic_edge;
-    bool menu_edge;
-    bool esc_edge;
-} rvi_ts_edge_out;
-
-typedef struct rvi_ts_input_pkt {
-    uint32_t seq;
-    bool     freeze_edge;
-    bool     panic_edge;
-    bool     menu_edge;
-    bool     esc_edge;
-    int32_t  dx;
-    int32_t  dy;
-    float    wheel;
-    bool     w;
-    bool     a;
-    bool     s;
-    bool     d;
-    bool     q;
-    bool     e;
-    bool     shift;
-    bool     focus;
-} rvi_ts_input_pkt;
-
-static bool rvi_json_parse_ts_control(const char *json, rvi_ts_control *out) {
-    if (!json || !out) {
-        return false;
-    }
-    size_t len = rvi_strnlen(json, RVI_MAX_JSON_INPUT + 1u);
-    if (len == 0u || len > RVI_MAX_JSON_INPUT) {
-        return false;
-    }
-    rvi_jcursor c = { json, len, 0u };
-    rvi_j_skip_ws(&c);
-    if (c.pos >= c.len || c.s[c.pos] != '{') return false;
-    c.pos++;
-    rvi_j_skip_ws(&c);
-    if (c.pos < c.len && c.s[c.pos] == '}') return false;
-
-    rvi_ts_control parsed;
-    memset(&parsed, 0, sizeof(parsed));
-    parsed.freeze_vk = RVI_DEFAULT_FREEZE_VK;
-    parsed.panic_vk  = RVI_DEFAULT_PANIC_VK;
-    parsed.menu_vk   = RVI_DEFAULT_MENU_VK;
-    bool has_active = false;
-
-    for (;;) {
-        char key[24];
-        size_t klen = 0u;
-        rvi_j_skip_ws(&c);
-        size_t kstart = c.pos;
-        rvi_status kst = rvi_j_decode_string(&c, key, sizeof(key), &klen, true);
-        if (kst == RVI_ERR_TOO_LARGE) {
-            c.pos = kstart;
-            if (rvi_j_decode_string(&c, NULL, 0, NULL, false) != RVI_OK) return false;
-            key[0] = '\0';
-            klen = 0u;
-        } else if (kst != RVI_OK) {
-            return false;
-        }
-        rvi_j_skip_ws(&c);
-        if (c.pos >= c.len || c.s[c.pos] != ':') return false;
-        c.pos++;
-        rvi_j_skip_ws(&c);
-        if (c.pos >= c.len) return false;
-
-        if (klen == 6u && memcmp(key, "active", 6u) == 0) {
-            if (has_active) return false;
-            if (rvi_j_match_lit(&c, "true", 4u)) {
-                parsed.active = true;
-            } else if (rvi_j_match_lit(&c, "false", 5u)) {
-                parsed.active = false;
-            } else {
-                return false;
-            }
-            has_active = true;
-        } else if (klen == 11u && memcmp(key, "hide_cursor", 11u) == 0) {
-            if (rvi_j_match_lit(&c, "true", 4u)) {
-                parsed.hide_cursor = true;
-            } else if (rvi_j_match_lit(&c, "false", 5u)) {
-                parsed.hide_cursor = false;
-            } else {
-                return false;
-            }
-        } else if (klen == 13u && memcmp(key, "capture_mouse", 13u) == 0) {
-            if (rvi_j_match_lit(&c, "true", 4u)) {
-                parsed.capture_mouse = true;
-            } else if (rvi_j_match_lit(&c, "false", 5u)) {
-                parsed.capture_mouse = false;
-            } else {
-                return false;
-            }
-        } else if (klen == 15u && memcmp(key, "esc_passthrough", 15u) == 0) {
-            if (rvi_j_match_lit(&c, "true", 4u)) {
-                parsed.esc_passthrough = true;
-            } else if (rvi_j_match_lit(&c, "false", 5u)) {
-                parsed.esc_passthrough = false;
-            } else {
-                return false;
-            }
-        } else if (klen == 9u && memcmp(key, "freeze_vk", 9u) == 0) {
-            double d = 0.0;
-            if (!rvi_j_parse_double(&c, &d)) return false;
-            if (d >= 0.0 && d <= 255.0) {
-                parsed.freeze_vk = (int)d;
-                parsed.has_freeze_vk = true;
-            } else {
-                parsed.freeze_vk = 0;
-                parsed.has_freeze_vk = false;
-            }
-        } else if (klen == 8u && memcmp(key, "panic_vk", 8u) == 0) {
-            double d = 0.0;
-            if (!rvi_j_parse_double(&c, &d)) return false;
-            if (d >= 0.0 && d <= 255.0) {
-                parsed.panic_vk = (int)d;
-                parsed.has_panic_vk = true;
-            } else {
-                parsed.panic_vk = 0;
-                parsed.has_panic_vk = false;
-            }
-        } else if (klen == 7u && memcmp(key, "menu_vk", 7u) == 0) {
-            double d = 0.0;
-            if (!rvi_j_parse_double(&c, &d)) return false;
-            if (d >= 0.0 && d <= 255.0) {
-                parsed.menu_vk = (int)d;
-                parsed.has_menu_vk = true;
-            } else {
-                parsed.menu_vk = 0;
-                parsed.has_menu_vk = false;
-            }
-        } else {
-            if (rvi_j_skip_value(&c, 1) != RVI_OK) return false;
-        }
-
-        rvi_j_skip_ws(&c);
-        if (c.pos >= c.len) return false;
-        if (c.s[c.pos] == '}') {
-            c.pos++;
-            break;
-        }
-        if (c.s[c.pos] != ',') return false;
-        c.pos++;
-    }
-    rvi_j_skip_ws(&c);
-    if (c.pos != c.len || !has_active) return false;
-
-    if (!parsed.active) {
-        parsed.hide_cursor = false;
-        parsed.capture_mouse = false;
-        parsed.esc_passthrough = false;
-    }
-    *out = parsed;
-    return true;
-}
-
-static bool rvi_ts_ctrl_tick_watchdog(
-    rvi_ts_control *ctrl,
-    uint64_t last_hb_ms,
+static bool rvi_sc_should_emit_periodic(
+    bool active,
+    bool probe,
+    uint64_t last_emit_ms,
     uint64_t now_ms,
-    uint64_t timeout_ms
+    uint64_t interval_ms
 ) {
-    if (!ctrl || !ctrl->active) {
+    if (!active && !probe) {
         return false;
     }
-    if (now_ms < last_hb_ms || (now_ms - last_hb_ms) > timeout_ms) {
-        ctrl->active = false;
-        ctrl->hide_cursor = false;
-        ctrl->capture_mouse = false;
-        ctrl->esc_passthrough = false;
+    if (last_emit_ms == 0u || now_ms < last_emit_ms) {
         return true;
     }
-    return false;
-}
-
-static void rvi_ts_edge_reset(rvi_ts_edge_state *st) {
-    if (!st) {
-        return;
-    }
-    memset(st, 0, sizeof(*st));
-}
-
-static bool rvi_ts_key_edges_vk(
-    rvi_ts_edge_state *st,
-    int freeze_vk, bool freeze_down,
-    int panic_vk,  bool panic_down,
-    int menu_vk,   bool menu_down,
-    bool esc_down,
-    rvi_ts_edge_out *out
-) {
-    if (!st || !out) {
-        return false;
-    }
-    memset(out, 0, sizeof(*out));
-    if (!st->seeded) {
-        st->seeded = true;
-        st->prev_freeze = freeze_down;
-        st->prev_panic  = panic_down;
-        st->prev_menu   = menu_down;
-        st->prev_esc    = esc_down;
-        st->last_freeze_vk = freeze_vk;
-        st->last_panic_vk  = panic_vk;
-        st->last_menu_vk   = menu_vk;
-        return false;
-    }
-    if (st->last_freeze_vk != freeze_vk) {
-        st->prev_freeze = freeze_down;
-        st->last_freeze_vk = freeze_vk;
-    }
-    if (st->last_panic_vk != panic_vk) {
-        st->prev_panic = panic_down;
-        st->last_panic_vk = panic_vk;
-    }
-    if (st->last_menu_vk != menu_vk) {
-        st->prev_menu = menu_down;
-        st->last_menu_vk = menu_vk;
-    }
-    out->freeze_edge = freeze_down && !st->prev_freeze;
-    out->panic_edge  = panic_down  && !st->prev_panic;
-    out->menu_edge   = menu_down   && !st->prev_menu;
-    out->esc_edge    = esc_down    && !st->prev_esc;
-    st->prev_freeze = freeze_down;
-    st->prev_panic  = panic_down;
-    st->prev_menu   = menu_down;
-    st->prev_esc    = esc_down;
-    return out->freeze_edge || out->panic_edge || out->menu_edge || out->esc_edge;
-}
-
-#ifdef REWINDVI_BRIDGE_NO_DLLMAIN
-static bool rvi_ts_key_edges(
-    rvi_ts_edge_state *st,
-    bool freeze_down,
-    bool panic_down,
-    bool menu_down,
-    bool esc_down,
-    rvi_ts_edge_out *out
-) {
-    return rvi_ts_key_edges_vk(
-        st,
-        RVI_DEFAULT_FREEZE_VK, freeze_down,
-        RVI_DEFAULT_PANIC_VK,  panic_down,
-        RVI_DEFAULT_MENU_VK,   menu_down,
-        esc_down,
-        out
-    );
-}
-#endif
-
-static bool rvi_ts_format_input(const rvi_ts_input_pkt *p, char *dst, size_t dst_cap) {
-    size_t pos = 0u;
-    if (!p || !dst || dst_cap == 0u) {
-        return false;
-    }
-    dst[0] = '\0';
-    return rvi_buf_append_cstr(dst, dst_cap, &pos, "{\"seq\":") &&
-           rvi_buf_append_u32_dec(dst, dst_cap, &pos, p->seq) &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"freeze_edge\":") &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, p->freeze_edge ? "true" : "false") &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"panic_edge\":") &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, p->panic_edge ? "true" : "false") &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"menu_edge\":") &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, p->menu_edge ? "true" : "false") &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"esc_edge\":") &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, p->esc_edge ? "true" : "false") &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"dx\":") &&
-           rvi_buf_append_i32_dec(dst, dst_cap, &pos, p->dx) &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"dy\":") &&
-           rvi_buf_append_i32_dec(dst, dst_cap, &pos, p->dy) &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"wheel\":") &&
-           rvi_buf_append_f32_3dec(dst, dst_cap, &pos, p->wheel) &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"w\":") &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, p->w ? "true" : "false") &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"a\":") &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, p->a ? "true" : "false") &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"s\":") &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, p->s ? "true" : "false") &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"d\":") &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, p->d ? "true" : "false") &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"q\":") &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, p->q ? "true" : "false") &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"e\":") &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, p->e ? "true" : "false") &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"shift\":") &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, p->shift ? "true" : "false") &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, ",\"focus\":") &&
-           rvi_buf_append_cstr(dst, dst_cap, &pos, p->focus ? "true}" : "false}");
+    return (now_ms - last_emit_ms) >= interval_ms;
 }
 
 static bool rvi_is_menu_lock_active(LONG active, uint64_t last_hb_ms, uint64_t now_ms, uint64_t timeout_ms) {
@@ -2517,7 +2179,7 @@ typedef struct rvi_vm_item_def {
 static const char *const RVI_VM_OPTS_BACKEND[]    = { "timescale", "focus" };
 static const char *const RVI_VM_OPTS_RW_MODE[]    = { "world", "player" };
 static const char *const RVI_VM_OPTS_RW_ANIM[]    = { "kinematic_vel", "frozen" };
-static const char *const RVI_VM_OPTS_TS_BACKEND[] = { "game_pause", "hardstop" };
+static const char *const RVI_VM_OPTS_TS_BACKEND[] = { "splitclock", "hardstop" };
 static const char *const RVI_VM_OPTS_VEH_POLICY[] = { "teleport_vehicle", "exit_vehicle" };
 
 /* Exact 105-entry order matching Keys.VICEMENU_KEY_CHOICES in src/lib/rewindvi_keys.luau. */
@@ -2577,9 +2239,9 @@ static const rvi_vm_item_def RVI_VM_ITEMS[] = {
     { "rewind_mode",            "Rewind Mode [In Dev]",   "world\nplayer",                  VH_ITEM_CHOICE, RVI_VM_STR_CHOICE,  0, 0,   1, 1, RVI_VM_OPTS_RW_MODE, 2 },
     { "rewind_anim_mode",       "Rewind Anim [In Dev]",   "kinematic_vel\nfrozen",          VH_ITEM_CHOICE, RVI_VM_STR_CHOICE,  0, 0,   1, 1, RVI_VM_OPTS_RW_ANIM, 2 },
     { "world_stream_enabled",   "World Stream",             NULL,                             VH_ITEM_TOGGLE, RVI_VM_BOOL,        1, 0,   1, 1, NULL, 0 },
-    { "ts_backend",             "Time Stop Backend",        "game_pause\nhardstop",           VH_ITEM_CHOICE, RVI_VM_STR_CHOICE,  0, 0,   1, 1, RVI_VM_OPTS_TS_BACKEND, 2 },
+    { "ts_backend",             "Time Stop Backend",        "splitclock\nhardstop",           VH_ITEM_CHOICE, RVI_VM_STR_CHOICE,  0, 0,   1, 1, RVI_VM_OPTS_TS_BACKEND, 2 },
     { "ts_auto_fallback",       "Auto Fallback",            NULL,                             VH_ITEM_TOGGLE, RVI_VM_BOOL,        1, 0,   1, 1, NULL, 0 },
-    { "run_ts_probe",           "Run Pause Probe",          NULL,                             VH_ITEM_ACTION, RVI_VM_ACTION,      0, 0,   0, 0, NULL, 0 },
+    { "run_ts_probe",           "Run Stop Probe",           NULL,                             VH_ITEM_ACTION, RVI_VM_ACTION,      0, 0,   0, 0, NULL, 0 },
     { "bookmark_slot",          "Bookmark Slot",            NULL,                             VH_ITEM_SLIDER, RVI_VM_INT,         0, 0,   9, 1, NULL, 0 },
     { "bookmark_in_veh_policy", "Bookmark Veh Policy",      "teleport_vehicle\nexit_vehicle", VH_ITEM_CHOICE, RVI_VM_STR_CHOICE,  0, 0,   1, 1, RVI_VM_OPTS_VEH_POLICY, 2 },
     { NULL,                     "Post-Restore Actions",     NULL,                             VH_ITEM_INFO,   RVI_VM_NONE,        0, 0,   0, 0, NULL, 0 },
@@ -3868,7 +3530,7 @@ static volatile LONG g_sub_world_scan = 0;
 static volatile LONG g_sub_menu_sync = 0;
 static volatile LONG g_sub_menu_open = 0;
 static volatile LONG g_sub_telem = 0;
-static volatile LONG g_sub_ts_control = 0;
+static volatile LONG g_sub_splitclock_cmd = 0;
 
 static rvi_vm_state g_vm_state = {0};
 static char         g_vm_evt[256];
@@ -3894,44 +3556,9 @@ static bool          g_has_disable_all = false;
 static bool          g_has_disable_ctrl = false;
 static bool          g_has_enable_ctrl = false;
 
-/* Time Stop input & cursor guard state (zero game-memory hooks, zero background threads). */
-static rvi_ts_control    g_ts_ctrl = {
-    .active = false,
-    .hide_cursor = false,
-    .capture_mouse = false,
-    .esc_passthrough = false,
-    .freeze_vk = RVI_DEFAULT_FREEZE_VK,
-    .panic_vk = RVI_DEFAULT_PANIC_VK,
-    .menu_vk = RVI_DEFAULT_MENU_VK
-};
-static uint64_t          g_ts_ctrl_hb_ms = 0u;
-static int               g_ts_known_freeze_vk = RVI_DEFAULT_FREEZE_VK;
-static int               g_ts_known_panic_vk = RVI_DEFAULT_PANIC_VK;
-static int               g_ts_known_menu_vk = RVI_DEFAULT_MENU_VK;
-static bool              g_ts_known_has_freeze_vk = false;
-static bool              g_ts_known_has_panic_vk = false;
-static bool              g_ts_known_has_menu_vk = false;
-static bool              g_ts_need_reset_edges = false;
-static bool              g_ts_need_release = false;
-
-static rvi_ts_edge_state g_ts_edges = {0};
-static uint32_t          g_ts_input_seq = 0u;
-static uint64_t          g_ts_last_emit_ms = 0u;
-static uint32_t          g_ts_prev_move_mask = 0u;
-static bool              g_ts_prev_focus = false;
-static bool              g_ts_mouse_seeded = false;
-static bool              g_ts_clip_active = false;
-static int32_t           g_ts_dx_accum = 0;
-static int32_t           g_ts_dy_accum = 0;
-static char              g_ts_input_evt[256];
-
-/* Cross-thread atomics read by rvi_ts_wndproc (MUST NEVER lock g_io_cs in WndProc!). */
-static PVOID volatile    g_ts_orig_wndproc = NULL;
-static PVOID volatile    g_ts_hwnd = NULL;
-static volatile LONG     g_ts_cursor_hide = 0;
-static volatile LONG     g_ts_capture_mouse = 0;
-static volatile LONG     g_ts_wheel_accum = 0;
-static volatile LONG     g_ts_focus_lost = 0;
+/* Split-Clock telemetry buffer & cadence tracking (guarded by g_io_cs). */
+static char          g_sc_stats_evt[512];
+static uint64_t      g_sc_last_emit_ms = 0u;
 
 /* Read-only world scan request/scratch buffers (zero malloc). */
 static volatile LONG      g_world_scan_pending = 0;
@@ -3974,7 +3601,7 @@ static uint32_t rvi_bridge_static_rss_kb(void) {
     size_t bytes = sizeof(g_ini_buf) + sizeof(g_evt_buf) + sizeof(g_world_evt) +
                    sizeof(g_world_raw) + sizeof(g_world_top_veh) + sizeof(g_world_top_ped) +
                    sizeof(g_world_top_obj) + sizeof(g_rwvi_telem) +
-                   sizeof(g_vm_state) + sizeof(g_vm_evt) + sizeof(g_ts_input_evt);
+                   sizeof(g_vm_state) + sizeof(g_vm_evt) + sizeof(g_sc_stats_evt);
     return (uint32_t)((bytes + 1023u) / 1024u);
 }
 
@@ -4154,8 +3781,8 @@ static void rvi_unsubscribe_all(void) {
     if ((id = InterlockedExchange(&g_sub_world_scan, 0)) > 0) (void)g_vh.eventUnsubscribe((int)id);
     if ((id = InterlockedExchange(&g_sub_menu_sync, 0)) > 0)  (void)g_vh.eventUnsubscribe((int)id);
     if ((id = InterlockedExchange(&g_sub_menu_open, 0)) > 0)  (void)g_vh.eventUnsubscribe((int)id);
-    if ((id = InterlockedExchange(&g_sub_telem, 0)) > 0)      (void)g_vh.eventUnsubscribe((int)id);
-    if ((id = InterlockedExchange(&g_sub_ts_control, 0)) > 0) (void)g_vh.eventUnsubscribe((int)id);
+    if ((id = InterlockedExchange(&g_sub_telem, 0)) > 0)          (void)g_vh.eventUnsubscribe((int)id);
+    if ((id = InterlockedExchange(&g_sub_splitclock_cmd, 0)) > 0) (void)g_vh.eventUnsubscribe((int)id);
 }
 
 static void rvi_emit_menu_lock_ready(void) {
@@ -4212,439 +3839,89 @@ static void rvi_on_menu_lock(const char *name, const char *json, void *ctx) {
     InterlockedDecrement(&g_inflight);
 }
 
-/* ---- Time Stop Win32 cursor/input guard (script-thread driven, zero hooks, zero threads) ---- */
+/* ---- Split-Clock command & stats glue (caller holds g_io_cs) ---- */
 
-static LRESULT CALLBACK rvi_ts_wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    WNDPROC orig = NULL;
-    PVOID orig_p = InterlockedCompareExchangePointer(&g_ts_orig_wndproc, NULL, NULL);
-    if (orig_p) {
-        memcpy(&orig, &orig_p, sizeof(orig));
+static void rvi_sc_emit_stats_locked(uint64_t now_ms, bool watchdog_flag) {
+    if (!g_vh.eventEmit) {
+        return;
     }
-    if (msg == WM_SETCURSOR) {
-        if (InterlockedCompareExchange(&g_ts_cursor_hide, 0, 0) != 0 &&
-            LOWORD(lParam) == HTCLIENT) {
-            SetCursor(NULL);
-            return TRUE;
-        }
-    } else if (msg == WM_MOUSEWHEEL) {
-        if (InterlockedCompareExchange(&g_ts_capture_mouse, 0, 0) != 0) {
-            LONG delta = (LONG)(short)HIWORD(wParam);
-            InterlockedExchangeAdd(&g_ts_wheel_accum, delta);
-            return 0;
-        }
-    } else if ((msg == WM_ACTIVATE && LOWORD(wParam) == WA_INACTIVE) || msg == WM_KILLFOCUS) {
-        ClipCursor(NULL);
-        InterlockedExchange(&g_ts_cursor_hide, 0);
-        InterlockedExchange(&g_ts_capture_mouse, 0);
-        InterlockedExchange(&g_ts_wheel_accum, 0);
-        InterlockedExchange(&g_ts_focus_lost, 1);
-    } else if (msg == WM_NCDESTROY) {
-        ClipCursor(NULL);
-        InterlockedExchange(&g_ts_cursor_hide, 0);
-        InterlockedExchange(&g_ts_capture_mouse, 0);
-        InterlockedExchange(&g_ts_wheel_accum, 0);
-        PVOID cur_hwnd = InterlockedCompareExchangePointer(&g_ts_hwnd, NULL, NULL);
-        if (orig && (HWND)cur_hwnd == hwnd) {
-            if (GetWindowLongPtrW(hwnd, GWLP_WNDPROC) == (LONG_PTR)rvi_ts_wndproc) {
-                (void)SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)orig);
-            }
-            (void)InterlockedExchangePointer(&g_ts_orig_wndproc, NULL);
-            (void)InterlockedExchangePointer(&g_ts_hwnd, NULL);
-        }
-    }
-    if (orig && orig != rvi_ts_wndproc) {
-        return CallWindowProcW(orig, hwnd, msg, wParam, lParam);
-    }
-    return DefWindowProcW(hwnd, msg, wParam, lParam);
-}
-
-static HWND rvi_ts_find_game_hwnd(void) {
-    DWORD my_pid = GetCurrentProcessId();
-    HWND fg = GetForegroundWindow();
-    if (fg && IsWindow(fg)) {
-        DWORD fg_pid = 0u;
-        GetWindowThreadProcessId(fg, &fg_pid);
-        if (fg_pid == my_pid) {
-            return fg;
-        }
-    }
-    HWND sga = FindWindowW(L"sgaWindowClass", NULL);
-    if (sga && IsWindow(sga)) {
-        DWORD sga_pid = 0u;
-        GetWindowThreadProcessId(sga, &sga_pid);
-        if (sga_pid == my_pid) {
-            return sga;
-        }
-    }
-    return NULL;
-}
-
-static bool rvi_ts_is_game_foreground(HWND hwnd) {
-    if (!hwnd || !IsWindow(hwnd)) {
-        return false;
-    }
-    HWND fg = GetForegroundWindow();
-    if (!fg) {
-        return false;
-    }
-    if (fg == hwnd) {
-        return true;
-    }
-    DWORD my_pid = GetCurrentProcessId();
-    DWORD fg_pid = 0u;
-    GetWindowThreadProcessId(fg, &fg_pid);
-    return (fg_pid == my_pid);
-}
-
-static void rvi_ts_release_cursor_and_subclass(bool restore_cursor_shape) {
-    bool was_hidden = (InterlockedExchange(&g_ts_cursor_hide, 0) != 0);
-    (void)InterlockedExchange(&g_ts_capture_mouse, 0);
-    (void)InterlockedExchange(&g_ts_wheel_accum, 0);
-    (void)InterlockedExchange(&g_ts_focus_lost, 0);
-    g_ts_mouse_seeded = false;
-    g_ts_clip_active = false;
-    g_ts_dx_accum = 0;
-    g_ts_dy_accum = 0;
-    ClipCursor(NULL);
-
-    PVOID hwnd_p = InterlockedCompareExchangePointer(&g_ts_hwnd, NULL, NULL);
-    PVOID orig_p = InterlockedCompareExchangePointer(&g_ts_orig_wndproc, NULL, NULL);
-    HWND hwnd = (HWND)hwnd_p;
-    bool had_subclass = (hwnd && orig_p != NULL);
-    if (hwnd && orig_p && IsWindow(hwnd)) {
-        LONG_PTR cur = GetWindowLongPtrW(hwnd, GWLP_WNDPROC);
-        if (cur == (LONG_PTR)rvi_ts_wndproc) {
-            (void)SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)orig_p);
-            (void)InterlockedExchangePointer(&g_ts_orig_wndproc, NULL);
-            (void)InterlockedExchangePointer(&g_ts_hwnd, NULL);
-        }
-        /* If another overlay subclassed on top of us, keep orig_p intact so pass-through chains cleanly. */
-    } else if (!hwnd || !IsWindow(hwnd)) {
-        (void)InterlockedExchangePointer(&g_ts_orig_wndproc, NULL);
-        (void)InterlockedExchangePointer(&g_ts_hwnd, NULL);
-    }
-
-    if (restore_cursor_shape) {
-        HCURSOR arrow = LoadCursorW(NULL, MAKEINTRESOURCEW(32512)); /* IDC_ARROW */
-        if (arrow) {
-            SetCursor(arrow);
-        }
-        if ((was_hidden || had_subclass) && hwnd && IsWindow(hwnd)) {
-            (void)PostMessageW(hwnd, WM_SETCURSOR, (WPARAM)hwnd, MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
-        }
+    rvi_sc_stats st;
+    rvi_sc_get_stats(&st, watchdog_flag);
+    if (rvi_sc_format_stats(&st, g_sc_stats_evt, sizeof(g_sc_stats_evt))) {
+        (void)g_vh.eventEmit("rewindvi:splitclock_stats", g_sc_stats_evt);
+        g_sc_last_emit_ms = now_ms;
     }
 }
 
-static bool rvi_ts_ensure_subclassed(HWND hwnd) {
-    if (!hwnd || !IsWindow(hwnd)) {
-        return false;
-    }
-    DWORD pid = 0u;
-    GetWindowThreadProcessId(hwnd, &pid);
-    if (pid != GetCurrentProcessId()) {
-        return false;
-    }
-
-    HWND cur_sub = (HWND)InterlockedCompareExchangePointer(&g_ts_hwnd, NULL, NULL);
-    PVOID cur_orig = InterlockedCompareExchangePointer(&g_ts_orig_wndproc, NULL, NULL);
-    if (cur_sub == hwnd && cur_orig != NULL) {
-        return true;
-    }
-    if (cur_sub && cur_sub != hwnd) {
-        rvi_ts_release_cursor_and_subclass(true);
-    }
-
-    LONG_PTR prev_lp = GetWindowLongPtrW(hwnd, GWLP_WNDPROC);
-    if (prev_lp == 0 || prev_lp == (LONG_PTR)rvi_ts_wndproc) {
-        return false;
-    }
-    (void)InterlockedExchangePointer(&g_ts_orig_wndproc, (PVOID)prev_lp);
-    (void)InterlockedExchangePointer(&g_ts_hwnd, (PVOID)hwnd);
-
-    SetLastError(0u);
-    LONG_PTR old_lp = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)rvi_ts_wndproc);
-    if (old_lp == 0 && GetLastError() != 0u) {
-        (void)InterlockedExchangePointer(&g_ts_orig_wndproc, NULL);
-        (void)InterlockedExchangePointer(&g_ts_hwnd, NULL);
-        return false;
-    }
-    if (old_lp != 0 && old_lp != prev_lp && old_lp != (LONG_PTR)rvi_ts_wndproc) {
-        (void)InterlockedExchangePointer(&g_ts_orig_wndproc, (PVOID)old_lp);
-    }
-    return true;
-}
-
-static void rvi_ts_force_release(bool restore_cursor_shape) {
-    InterlockedExchange(&g_ts_cursor_hide, 0);
-    InterlockedExchange(&g_ts_capture_mouse, 0);
-    InterlockedExchange(&g_ts_wheel_accum, 0);
-    rvi_ts_release_cursor_and_subclass(restore_cursor_shape);
-}
-
-static void rvi_ts_clear_ctrl_state(void) {
-    g_ts_ctrl.active = false;
-    g_ts_ctrl.hide_cursor = false;
-    g_ts_ctrl.capture_mouse = false;
-    g_ts_ctrl.esc_passthrough = false;
-    g_ts_ctrl_hb_ms = 0u;
-    g_ts_need_release = true;
-}
-
-static void rvi_on_ts_control(const char *name, const char *json, void *ctx) {
+static void rvi_on_splitclock_cmd(const char *name, const char *json, void *ctx) {
     (void)name;
     (void)ctx;
     InterlockedIncrement(&g_inflight);
     if (InterlockedCompareExchange(&g_stopping, 0, 0) == 0 && json) {
-        rvi_ts_control parsed;
-        if (rvi_json_parse_ts_control(json, &parsed)) {
+        rvi_sc_cmd cmd;
+        if (rvi_sc_json_parse_cmd(json, &cmd)) {
             uint64_t now_ms = (uint64_t)GetTickCount64();
-            bool deactivated = false;
+            bool emit_now = false;
+            bool thawed = false;
+            uint32_t thaw_stalled = 0u;
             rvi_lock_io();
-            bool was_active = g_ts_ctrl.active;
-            if (parsed.has_freeze_vk) {
-                g_ts_known_freeze_vk = parsed.freeze_vk;
-                g_ts_known_has_freeze_vk = true;
+            bool was_active = rvi_sc_is_active();
+            bool ok = rvi_sc_apply_cmd(&cmd, now_ms, &emit_now);
+            thawed = was_active && !rvi_sc_is_active();
+            if (thawed) {
+                thaw_stalled = rvi_sc_last_stalled_fc();
             }
-            if (parsed.has_panic_vk) {
-                g_ts_known_panic_vk = parsed.panic_vk;
-                g_ts_known_has_panic_vk = true;
-            }
-            if (parsed.has_menu_vk) {
-                g_ts_known_menu_vk = parsed.menu_vk;
-                g_ts_known_has_menu_vk = true;
-            }
-            g_ts_ctrl = parsed;
-            if (!g_ts_ctrl.has_freeze_vk) g_ts_ctrl.freeze_vk = g_ts_known_freeze_vk;
-            if (!g_ts_ctrl.has_panic_vk)  g_ts_ctrl.panic_vk  = g_ts_known_panic_vk;
-            if (!g_ts_ctrl.has_menu_vk)   g_ts_ctrl.menu_vk   = g_ts_known_menu_vk;
-            if (g_ts_ctrl.active) {
-                g_ts_ctrl_hb_ms = now_ms;
-                if (!was_active) {
-                    g_ts_need_reset_edges = true;
-                }
-            } else {
-                g_ts_ctrl_hb_ms = 0u;
-                g_ts_need_release = true;
-                if (was_active) {
-                    deactivated = true;
-                }
+            if (emit_now) {
+                rvi_sc_emit_stats_locked(now_ms, !ok && rvi_sc_is_wd_latched());
             }
             rvi_unlock_io();
-
-            if (!parsed.active || (!parsed.hide_cursor && !parsed.capture_mouse)) {
-                InterlockedExchange(&g_ts_cursor_hide, 0);
-                InterlockedExchange(&g_ts_capture_mouse, 0);
-                ClipCursor(NULL);
-            }
-            if (deactivated && g_vh.logLine) {
-                g_vh.logLine("[RewindVI_INI] ts_control active=false -> releasing cursor/input guard");
+            if (thawed && g_vh.logLine) {
+                char msg[96];
+                size_t pos = 0u;
+                msg[0] = '\0';
+                if (rvi_buf_append_cstr(msg, sizeof(msg), &pos, "[RewindVI_INI] splitclock thaw stalled_fc=") &&
+                    rvi_buf_append_u32_dec(msg, sizeof(msg), &pos, thaw_stalled)) {
+                    g_vh.logLine(msg);
+                } else {
+                    g_vh.logLine("[RewindVI_INI] splitclock thaw");
+                }
             }
         }
     }
     InterlockedDecrement(&g_inflight);
 }
 
-static bool rvi_vk_is_down(int vk) {
-    if (vk < 0x08 || vk > 0xFE) {
-        return false;
-    }
-    return GetAsyncKeyState(vk) < 0;
-}
-
-static void rvi_ts_input_tick(void) {
+static void rvi_splitclock_tick(void) {
     uint64_t now_ms = (uint64_t)GetTickCount64();
-    rvi_ts_control ctrl;
-    bool expired = false;
-    bool need_reset_edges = false;
-    bool need_release = false;
-
+    bool emit_now = false;
+    bool wd_tripped = false;
+    uint32_t stalled_fc = 0u;
     rvi_lock_io();
-    if (g_ts_ctrl.active && rvi_ts_ctrl_tick_watchdog(&g_ts_ctrl, g_ts_ctrl_hb_ms, now_ms, RVI_TS_CTRL_TIMEOUT_MS)) {
-        g_ts_ctrl_hb_ms = 0u;
-        g_ts_need_release = true;
-        expired = true;
+    (void)rvi_sc_tick(now_ms, &emit_now, &wd_tripped);
+    if (wd_tripped) {
+        stalled_fc = rvi_sc_last_stalled_fc();
     }
-    ctrl = g_ts_ctrl;
-    need_reset_edges = g_ts_need_reset_edges;
-    g_ts_need_reset_edges = false;
-    need_release = g_ts_need_release;
-    g_ts_need_release = false;
+    if (!emit_now && rvi_sc_should_emit_periodic(
+            rvi_sc_is_active(),
+            rvi_sc_is_probe(),
+            g_sc_last_emit_ms,
+            now_ms,
+            RVI_SC_STATS_INTERVAL_MS)) {
+        emit_now = true;
+    }
+    if (emit_now) {
+        rvi_sc_emit_stats_locked(now_ms, wd_tripped);
+    }
     rvi_unlock_io();
-
-    if (expired && g_vh.logLine) {
-        g_vh.logLine("[RewindVI_INI] ts_control watchdog expired -> released cursor/input guard");
-    }
-
-    if (!ctrl.active) {
-        if (need_release ||
-            InterlockedCompareExchangePointer(&g_ts_hwnd, NULL, NULL) != NULL ||
-            g_ts_clip_active ||
-            InterlockedCompareExchange(&g_ts_cursor_hide, 0, 0) != 0 ||
-            InterlockedCompareExchange(&g_ts_capture_mouse, 0, 0) != 0) {
-            rvi_ts_release_cursor_and_subclass(true);
-        }
-        rvi_ts_edge_reset(&g_ts_edges);
-        g_ts_prev_move_mask = 0u;
-        g_ts_prev_focus = false;
-        g_ts_last_emit_ms = 0u;
-        return;
-    }
-
-    if (need_reset_edges) {
-        rvi_ts_edge_reset(&g_ts_edges);
-        g_ts_prev_move_mask = 0u;
-        g_ts_prev_focus = false;
-        g_ts_mouse_seeded = false;
-        g_ts_dx_accum = 0;
-        g_ts_dy_accum = 0;
-        g_ts_last_emit_ms = 0u;
-        InterlockedExchange(&g_ts_wheel_accum, 0);
-        InterlockedExchange(&g_ts_focus_lost, 0);
-    }
-
-    HWND hwnd = rvi_ts_find_game_hwnd();
-    bool focus = rvi_ts_is_game_foreground(hwnd);
-    if (InterlockedExchange(&g_ts_focus_lost, 0) != 0) {
-        focus = false;
-    }
-
-    if (!focus) {
-        bool lost_focus = g_ts_prev_focus;
-        g_ts_prev_focus = false;
-        rvi_ts_edge_reset(&g_ts_edges);
-        g_ts_prev_move_mask = 0u;
-        if (lost_focus ||
-            InterlockedCompareExchangePointer(&g_ts_hwnd, NULL, NULL) != NULL ||
-            g_ts_clip_active ||
-            InterlockedCompareExchange(&g_ts_cursor_hide, 0, 0) != 0 ||
-            InterlockedCompareExchange(&g_ts_capture_mouse, 0, 0) != 0) {
-            rvi_ts_release_cursor_and_subclass(true);
-        }
-        if (lost_focus && g_vh.eventEmit) {
-            rvi_ts_input_pkt pkt;
-            memset(&pkt, 0, sizeof(pkt));
-            pkt.seq = ++g_ts_input_seq;
-            pkt.focus = false;
-            if (rvi_ts_format_input(&pkt, g_ts_input_evt, sizeof(g_ts_input_evt))) {
-                (void)g_vh.eventEmit("rewindvi:ts_input", g_ts_input_evt);
-                g_ts_last_emit_ms = now_ms;
-            }
-        }
-        return;
-    }
-
-    g_ts_prev_focus = true;
-
-    /* Cursor hide & mouse delta (WndProc subclass attached ONLY when hide_cursor || capture_mouse). */
-    bool want_subclass = (ctrl.hide_cursor || ctrl.capture_mouse);
-    if (want_subclass && hwnd && rvi_ts_ensure_subclassed(hwnd)) {
-        LONG prev_hide = InterlockedExchange(&g_ts_cursor_hide, ctrl.hide_cursor ? 1 : 0);
-        (void)InterlockedExchange(&g_ts_capture_mouse, ctrl.capture_mouse ? 1 : 0);
-        if (ctrl.hide_cursor && prev_hide == 0) {
-            (void)PostMessageW(hwnd, WM_SETCURSOR, (WPARAM)hwnd, MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
-        } else if (!ctrl.hide_cursor && prev_hide != 0) {
-            HCURSOR arrow = LoadCursorW(NULL, MAKEINTRESOURCEW(32512)); /* IDC_ARROW */
-            if (arrow) SetCursor(arrow);
-            (void)PostMessageW(hwnd, WM_SETCURSOR, (WPARAM)hwnd, MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
-        }
-    } else if (InterlockedCompareExchangePointer(&g_ts_hwnd, NULL, NULL) != NULL ||
-               g_ts_clip_active ||
-               InterlockedCompareExchange(&g_ts_cursor_hide, 0, 0) != 0 ||
-               InterlockedCompareExchange(&g_ts_capture_mouse, 0, 0) != 0) {
-        rvi_ts_release_cursor_and_subclass(true);
-    }
-
-    if (ctrl.capture_mouse && hwnd && InterlockedCompareExchange(&g_ts_capture_mouse, 0, 0) != 0) {
-        RECT cr;
-        if (GetClientRect(hwnd, &cr) && cr.right > cr.left && cr.bottom > cr.top) {
-            POINT tl = { cr.left, cr.top };
-            POINT br = { cr.right, cr.bottom };
-            if (ClientToScreen(hwnd, &tl) && ClientToScreen(hwnd, &br)) {
-                RECT scr = { tl.x, tl.y, br.x, br.y };
-                POINT center = { (tl.x + br.x) / 2, (tl.y + br.y) / 2 };
-                ClipCursor(&scr);
-                g_ts_clip_active = true;
-                if (!g_ts_mouse_seeded) {
-                    SetCursorPos(center.x, center.y);
-                    g_ts_mouse_seeded = true;
-                } else {
-                    POINT cur;
-                    if (GetCursorPos(&cur)) {
-                        int32_t dx = (int32_t)(cur.x - center.x);
-                        int32_t dy = (int32_t)(cur.y - center.y);
-                        if (dx != 0 || dy != 0) {
-                            g_ts_dx_accum += dx;
-                            g_ts_dy_accum += dy;
-                            SetCursorPos(center.x, center.y);
-                        }
-                    }
-                }
-            }
-        }
-    } else {
-        if (g_ts_clip_active) {
-            ClipCursor(NULL);
-            g_ts_clip_active = false;
-        }
-        g_ts_mouse_seeded = false;
-        g_ts_dx_accum = 0;
-        g_ts_dy_accum = 0;
-        InterlockedExchange(&g_ts_wheel_accum, 0);
-    }
-
-    /* Foreground-gated key edge polling + live WASD/Q/E/Shift state. */
-    rvi_ts_edge_out edges;
-    bool any_edge = rvi_ts_key_edges_vk(
-        &g_ts_edges,
-        ctrl.freeze_vk, rvi_vk_is_down(ctrl.freeze_vk),
-        ctrl.panic_vk,  rvi_vk_is_down(ctrl.panic_vk),
-        ctrl.menu_vk,   rvi_vk_is_down(ctrl.menu_vk),
-        rvi_vk_is_down(VK_ESCAPE),
-        &edges
-    );
-
-    bool kw = rvi_vk_is_down(0x57);
-    bool ka = rvi_vk_is_down(0x41);
-    bool ks = rvi_vk_is_down(0x53);
-    bool kd = rvi_vk_is_down(0x44);
-    bool kq = rvi_vk_is_down(0x51);
-    bool ke = rvi_vk_is_down(0x45);
-    bool ksh = rvi_vk_is_down(VK_SHIFT);
-    uint32_t move_mask = (kw ? 1u : 0u) | (ka ? 2u : 0u) | (ks ? 4u : 0u) |
-                         (kd ? 8u : 0u) | (kq ? 16u : 0u) | (ke ? 32u : 0u) | (ksh ? 64u : 0u);
-    bool move_changed = (move_mask != g_ts_prev_move_mask);
-    LONG wheel_peek = InterlockedCompareExchange(&g_ts_wheel_accum, 0, 0);
-
-    bool throttled_ready = (g_ts_last_emit_ms == 0u) || (now_ms < g_ts_last_emit_ms) ||
-                           ((now_ms - g_ts_last_emit_ms) >= RVI_TS_INPUT_THROTTLE_MS);
-    bool want_motion_emit = throttled_ready &&
-                            (g_ts_dx_accum != 0 || g_ts_dy_accum != 0 || wheel_peek != 0 || move_changed);
-
-    if ((any_edge || want_motion_emit) && g_vh.eventEmit) {
-        LONG wheel_raw = InterlockedExchange(&g_ts_wheel_accum, 0);
-        rvi_ts_input_pkt pkt;
-        pkt.seq = ++g_ts_input_seq;
-        pkt.freeze_edge = edges.freeze_edge;
-        pkt.panic_edge  = edges.panic_edge;
-        pkt.menu_edge   = edges.menu_edge;
-        pkt.esc_edge    = edges.esc_edge;
-        pkt.dx = g_ts_dx_accum;
-        pkt.dy = g_ts_dy_accum;
-        pkt.wheel = (float)wheel_raw / 120.0f;
-        pkt.w = kw;
-        pkt.a = ka;
-        pkt.s = ks;
-        pkt.d = kd;
-        pkt.q = kq;
-        pkt.e = ke;
-        pkt.shift = ksh;
-        pkt.focus = true;
-        g_ts_dx_accum = 0;
-        g_ts_dy_accum = 0;
-        g_ts_prev_move_mask = move_mask;
-        if (rvi_ts_format_input(&pkt, g_ts_input_evt, sizeof(g_ts_input_evt))) {
-            (void)g_vh.eventEmit("rewindvi:ts_input", g_ts_input_evt);
-            g_ts_last_emit_ms = now_ms;
+    if (wd_tripped && g_vh.logLine) {
+        char msg[112];
+        size_t pos = 0u;
+        msg[0] = '\0';
+        if (rvi_buf_append_cstr(msg, sizeof(msg), &pos, "[RewindVI_INI] splitclock watchdog expired -> thawed stalled_fc=") &&
+            rvi_buf_append_u32_dec(msg, sizeof(msg), &pos, stalled_fc)) {
+            g_vh.logLine(msg);
+        } else {
+            g_vh.logLine("[RewindVI_INI] splitclock watchdog expired -> thawed");
         }
     }
 }
@@ -4718,18 +3995,12 @@ static void rvi_menu_lock_tick(void) {
             active = true;
             if (g_menu_lock_has_vk && g_menu_lock_vk > 0) {
                 menu_vk = g_menu_lock_vk;
-            } else if (g_ts_known_has_menu_vk) {
-                menu_vk = g_ts_known_menu_vk;
             }
             if (g_menu_lock_has_freeze_vk && g_menu_lock_freeze_vk > 0) {
                 freeze_vk = g_menu_lock_freeze_vk;
-            } else if (g_ts_known_has_freeze_vk) {
-                freeze_vk = g_ts_known_freeze_vk;
             }
             if (g_menu_lock_has_panic_vk && g_menu_lock_panic_vk > 0) {
                 panic_vk = g_menu_lock_panic_vk;
-            } else if (g_ts_known_has_panic_vk) {
-                panic_vk = g_ts_known_panic_vk;
             }
         } else {
             g_menu_lock_hb_ms = 0u;
@@ -5073,10 +4344,10 @@ static void rvi_subscribe_all(void) {
             }
         }
     }
-    if (InterlockedCompareExchange(&g_sub_ts_control, 0, 0) == 0) {
-        int id = g_vh.eventSubscribe(g_hMod, "rewindvi:ts_control", rvi_on_ts_control, NULL);
+    if (InterlockedCompareExchange(&g_sub_splitclock_cmd, 0, 0) == 0) {
+        int id = g_vh.eventSubscribe(g_hMod, "rewindvi:splitclock_cmd", rvi_on_splitclock_cmd, NULL);
         if (id > 0) {
-            if (InterlockedCompareExchange(&g_sub_ts_control, (LONG)id, 0) != 0) {
+            if (InterlockedCompareExchange(&g_sub_splitclock_cmd, (LONG)id, 0) != 0) {
                 (void)g_vh.eventUnsubscribe(id);
             }
         }
@@ -5088,11 +4359,10 @@ static void rvi_on_unload(void) {
     InterlockedExchange(&g_stopping, 1);
     InterlockedExchange(&g_menu_lock_on, 0);
     InterlockedExchange(&g_world_scan_pending, 0);
-    rvi_lock_io();
-    rvi_ts_clear_ctrl_state();
-    rvi_unlock_io();
-    rvi_ts_force_release(true);
     rvi_unsubscribe_all();
+    rvi_lock_io();
+    (void)rvi_sc_uninstall(false);
+    rvi_unlock_io();
     rvi_vm_state_reset(&g_vm_state);
     InterlockedDecrement(&g_inflight);
 }
@@ -5131,32 +4401,48 @@ static void rvi_script_main(void) {
                 g_vh.logLine("[RewindVI_INI] ui_mode=vicemenu (menu exports unavailable, page skipped)");
             }
         }
+        bool sc_ok = rvi_sc_init();
+        if (g_vh.logLine) {
+            if (sc_ok) {
+                g_vh.logLine("[RewindVI_INI] splitclock v1 installed (5 E8 + div + 16 eff_ts + 4 cam_blend + 74 div_guard stubs)");
+            } else {
+                char msg[128];
+                size_t pos = 0u;
+                msg[0] = '\0';
+                if (rvi_buf_append_cstr(msg, sizeof(msg), &pos, "[RewindVI_INI] splitclock unavailable: ") &&
+                    rvi_buf_append_cstr(msg, sizeof(msg), &pos, rvi_sc_last_err())) {
+                    g_vh.logLine(msg);
+                }
+            }
+        }
     }
     rvi_unlock_io();
 
     rvi_subscribe_all();
     if (g_vh.logLine) {
-        g_vh.logLine("[RewindVI_INI] ready (scripts\\RewindVI.ini + frame menu lock + telem v1)");
+        g_vh.logLine("[RewindVI_INI] ready (scripts\\RewindVI.ini + frame menu lock + telem v1 + splitclock v1)");
     }
     if (g_vh.eventEmit) {
         (void)g_vh.eventEmit("rewindvi:ini_ready", "{\"ok\":true,\"path\":\"scripts\\\\RewindVI.ini\"}");
     }
     rvi_emit_menu_lock_ready();
+    rvi_lock_io();
+    rvi_sc_emit_stats_locked((uint64_t)GetTickCount64(), false);
+    rvi_unlock_io();
 
     while (InterlockedCompareExchange(&g_stopping, 0, 0) == 0) {
         rvi_process_world_scan_if_pending();
         rvi_menu_lock_tick();
-        rvi_ts_input_tick();
+        rvi_splitclock_tick();
         g_vh.scriptWait(0u);
     }
 
     InterlockedExchange(&g_menu_lock_on, 0);
     InterlockedExchange(&g_world_scan_pending, 0);
-    rvi_lock_io();
-    rvi_ts_clear_ctrl_state();
-    rvi_unlock_io();
-    rvi_ts_force_release(true);
     rvi_unsubscribe_all();
+    rvi_lock_io();
+    (void)rvi_sc_uninstall(false);
+    rvi_unlock_io();
     rvi_vm_state_reset(&g_vm_state);
     InterlockedDecrement(&g_inflight);
 }
@@ -5197,12 +4483,8 @@ BOOL WINAPI DllMain(HINSTANCE hMod, DWORD reason, LPVOID lpReserved) {
         InterlockedExchange(&g_stopping, 1);
         InterlockedExchange(&g_menu_lock_on, 0);
         InterlockedExchange(&g_world_scan_pending, 0);
-        g_ts_ctrl.active = false;
-        g_ts_ctrl.hide_cursor = false;
-        g_ts_ctrl.capture_mouse = false;
-        g_ts_ctrl.esc_passthrough = false;
-        g_ts_ctrl_hb_ms = 0u;
-        rvi_ts_force_release(lpReserved == NULL);
+        /* Loader-lock safe: only flip g_sc_frozen=0 + CAS restore eff_ts (full uninstall runs in rvi_on_unload). */
+        rvi_sc_detach_safe();
         if (lpReserved == NULL) {
             rvi_unsubscribe_all();
             rvi_vm_state_reset(&g_vm_state);

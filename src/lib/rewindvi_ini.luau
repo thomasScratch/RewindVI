@@ -342,9 +342,9 @@ function M.serialize(cfg: any, keys_mod: any?, extras: any?): string
 			preserve_vel = false
 		end
 	end
-	local ts_backend = if c.ts_backend == "hardstop" or c.ts_backend == "game_pause"
+	local ts_backend = if c.ts_backend == "hardstop" or c.ts_backend == "splitclock"
 		then c.ts_backend
-		else "game_pause"
+		else "splitclock"
 	local slowmo_backend = if c.slowmo_backend == "focus" or c.slowmo_backend == "timescale"
 		then c.slowmo_backend
 		else "timescale"
@@ -377,6 +377,8 @@ function M.serialize(cfg: any, keys_mod: any?, extras: any?): string
 	lines[#lines + 1] = "[TimeStop]"
 	lines[#lines + 1] = "backend = " .. ts_backend
 	lines[#lines + 1] = "auto_fallback = " .. fmt_bool(c.ts_auto_fallback, true)
+	lines[#lines + 1] = "mask = " .. fmt_int(c.ts_mask, 15)
+	lines[#lines + 1] = "freeze_fc = " .. fmt_bool(c.ts_freeze_fc, false)
 	append_extra_keys(lines, extra_keys, "timestop")
 
 	lines[#lines + 1] = ""
@@ -689,7 +691,7 @@ function M.apply_to_config(ini_text: any, base_cfg: any, keys_mod: any?): (any, 
 		local be = pick_raw(ts_sec, { "backend", "ts_backend" }, seen)
 		if be ~= nil then
 			local low = string.lower(trim(be))
-			if low == "game_pause" or low == "hardstop" then
+			if low == "splitclock" or low == "hardstop" then
 				cfg.ts_backend = low
 			else
 				warnings[#warnings + 1] = string.format("[TimeStop].backend: invalid value '%s'", be)
@@ -698,6 +700,15 @@ function M.apply_to_config(ini_text: any, base_cfg: any, keys_mod: any?): (any, 
 		apply_bool(ts_sec, "auto_fallback", "ts_auto_fallback", cfg, "ts_auto_fallback", "[TimeStop].auto_fallback", warnings, seen)
 		if ts_sec.ts_auto_fallback ~= nil then
 			seen.ts_auto_fallback = true
+		end
+		local m_raw = pick_raw(ts_sec, { "mask", "ts_mask" }, seen)
+		if m_raw ~= nil then
+			local v = parse_num_clamped(m_raw, 1, 31, true, "[TimeStop].mask", warnings)
+			if v ~= nil then cfg.ts_mask = v end
+		end
+		apply_bool(ts_sec, "freeze_fc", "ts_freeze_fc", cfg, "ts_freeze_fc", "[TimeStop].freeze_fc", warnings, seen)
+		if ts_sec.ts_freeze_fc ~= nil then
+			seen.ts_freeze_fc = true
 		end
 		warn_unknown_keys("timestop", ts_sec, seen, warnings, extras.keys)
 	end

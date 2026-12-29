@@ -963,12 +963,15 @@ with_world(function(w)
 	ts:exit(false)
 end)
 
--- 11. TimeStop game_pause smoke contract: strict order, verified_zero_tick, car-exit anchor, panic eject
+-- 11. TimeStop splitclock smoke contract: IPC cmd/stats, zero pause/freeze calls, verified_zero_tick, car-exit anchor, panic eject
 with_world(function(w)
 	local rb = RingBuf.new(Clock.u32_diff)
+	local cmds = {}
 	local cfg = {
-		ts_backend = "game_pause",
+		ts_backend = "splitclock",
 		ts_auto_fallback = true,
+		ts_mask = 15,
+		ts_freeze_fc = false,
 		world_max_entities = 16,
 	}
 	local ts = TimeStop.new({
@@ -976,7 +979,12 @@ with_world(function(w)
 		math3d = Math3d,
 		ringbuf = rb,
 		cfg = cfg,
+		on_splitclock_cmd = function(p)
+			table.insert(cmds, { active = p.active, seq = p.seq, mask = p.mask, freeze_fc = p.freeze_fc, probe = p.probe, query = p.query })
+		end,
 	})
+
+	ts:on_splitclock_stats({ ready = true, installed = true, splitclock_ver = 1, err = "", e0 = false, e1 = false, sys_pause = 0, eff_ts = 1.0, cam_dt = 0.016, sys_dt = 0.016 })
 
 	local player = w.add_ent(10, 0xA001, false, 0.0, 0.0, 5.0)
 	local pveh = w.add_ent(11, 0xB001, true, 0.0, 0.0, 5.0)
@@ -984,41 +992,55 @@ with_world(function(w)
 	w.ped_state[player] = { veh_cur = nil, veh_last = pveh, in_any = false, exiting = pveh }
 
 	w.reset_calls()
-	assert_eq(ts:enter(player, player, false), true, "game_pause enter ok mid-exit")
-	assert_eq(ts:get_active_backend(), "game_pause", "active_backend is game_pause")
+	table.clear(cmds)
+	assert_eq(ts:enter(player, player, false), true, "splitclock enter ok mid-exit")
+	assert_eq(ts:get_active_backend(), "splitclock", "active_backend is splitclock")
 	assert_eq(ts:get_anchor().mover, pveh, "mid-exit anchors vehicle instead of detached ped")
 	assert_eq(ts:get_anchor().is_veh, true, "anchor is_veh=true")
-	assert_eq(w.script_can_be_paused, false, "script exempt from pause")
-	assert_eq(w.game_paused, true, "game paused")
-	assert_eq(w.clock_paused, true, "clock paused belt-and-suspenders")
-	assert_eq(w.ents[pveh].frozen, false, "game_pause does not freeze vehicle position")
+	assert_eq(#cmds, 1, "enter emitted 1 splitclock_cmd")
+	assert_eq(cmds[1].active, true, "cmd active=true")
+	assert_eq(cmds[1].mask, 15, "cmd mask=15")
+	assert_eq(cmds[1].freeze_fc, false, "cmd freeze_fc=false")
+	assert_eq(cmds[1].probe, false, "cmd probe=false")
+	assert_eq(cmds[1].query, false, "cmd query=false")
+	assert_eq(w.count(H.SET_GAME_PAUSED), 0, "splitclock never calls SET_GAME_PAUSED")
+	assert_eq(w.count(H.SET_THIS_SCRIPT_CAN_BE_PAUSED), 0, "splitclock never calls SET_THIS_SCRIPT_CAN_BE_PAUSED")
+	assert_eq(w.count(H.SET_TIME_SCALE), 0, "splitclock never calls SET_TIME_SCALE")
+	assert_eq(w.count(H.PAUSE_CLOCK), 0, "splitclock never calls PAUSE_CLOCK")
+	assert_eq(w.count(H.FREEZE_ENTITY_POSITION), 0, "splitclock never calls FREEZE_ENTITY_POSITION")
+	assert_eq(w.ents[pveh].frozen, false, "splitclock does not freeze vehicle position")
 
 	-- Confirm 3 zero-delta ticks set verified_zero_tick
-	assert_eq(ts:tick(0.033), true, "gp tick 1")
-	assert_eq(ts:tick(0.033), true, "gp tick 2")
-	assert_eq(ts:tick(0.033), true, "gp tick 3")
+	assert_eq(ts:tick(0.033), true, "sc tick 1")
+	assert_eq(ts:tick(0.033), true, "sc tick 2")
+	assert_eq(ts:tick(0.033), true, "sc tick 3")
 	assert_eq(ts:get_telemetry().verified_zero_tick, true, "verified_zero_tick after 3 zero deltas")
+	assert_eq(w.count(H.SET_GAME_PAUSED), 0, "ticks never call SET_GAME_PAUSED")
+	assert_eq(w.count(H.FREEZE_ENTITY_POSITION), 0, "ticks never call FREEZE_ENTITY_POSITION")
 
-	-- exit(true) unpauses + restores clock + restores velocity
+	-- exit(true) emits active=false + restores clock + restores velocity
 	w.reset_calls()
-	assert_eq(ts:exit(true), true, "gp exit ok")
-	assert_eq(w.game_paused, false, "game unpaused on exit")
-	assert_eq(w.script_can_be_paused, true, "script pausable restored on exit")
-	assert_eq(w.clock_paused, false, "clock unpaused on exit")
-	assert_near(w.time_scale, 1.0, 1e-6, "time_scale restored 1.0")
-	assert_near(w.ents[pveh].vx, 19.0, 1e-6, "vehicle velocity restored on exit(true)")
+	table.clear(cmds)
+	assert_eq(ts:exit(true), true, "sc exit ok")
+	assert_eq(#cmds >= 1 and cmds[#cmds].active == false, true, "exit emitted active=false")
+	assert_eq(w.count(H.SET_GAME_PAUSED), 0, "exit never calls SET_GAME_PAUSED")
+	assert_near(w.ents[pveh].vx, 19.0, 1e-6, "vehicle velocity untouched on splitclock exit(true)")
 
-	-- force_cleanup(true) ejects ONLY when mid-transition
+	-- force_cleanup(true) emits active=false and ejects ONLY when mid-transition
 	w.ped_state[player] = { veh_cur = nil, veh_last = pveh, in_any = false }
 	assert_eq(ts:enter(player, pveh, true), true, "re-enter for non-trans panic test")
 	w.reset_calls()
+	table.clear(cmds)
 	ts:force_cleanup(true)
+	assert_eq(#cmds >= 1 and cmds[#cmds].active == false, true, "force_cleanup emitted active=false")
 	assert_eq(w.count("0xC090DDB8AFB2AB20", player), 0, "panic cleanup does NOT eject when not mid-transition")
 
 	w.ped_state[player] = { veh_cur = nil, veh_last = pveh, in_any = false, exiting = pveh }
 	assert_eq(ts:enter(player, pveh, true), true, "enter for mid-exit panic eject test")
 	w.reset_calls()
+	table.clear(cmds)
 	ts:force_cleanup(true)
+	assert_eq(#cmds >= 1 and cmds[#cmds].active == false, true, "force_cleanup mid-exit emitted active=false")
 	local eject_call = w.last_call("0xC090DDB8AFB2AB20", player)
 	assert_true(eject_call ~= nil, "panic cleanup ejects wedged mid-exit player via 0xC090DDB8AFB2AB20")
 	assert_eq(eject_call.args[2], 0, "eject arg2 == 0")

@@ -1,6 +1,6 @@
 --!nonstrict
 -- RewindVI.luau — Flat ViceLuau entry point for RewindVI (GTA VI / VODKA / ViceHook v0.28.1).
--- Wires all 20 flat modules under scripts\lib\rewindvi_*.luau with zero @/ or lib/ requires.
+-- Wires all 19 flat modules under scripts\lib\rewindvi_*.luau with zero @/ or lib/ requires.
 -- Guards against Host::fail() skipping on_unload and Host::unload() stopping after first error.
 
 local config = require("rewindvi_config")
@@ -31,7 +31,6 @@ local HUD_MEM_INTERVAL_S = 1.0
 local MAX_EVENT_JSON_BYTES = 32768
 local INI_BRIDGE_LABEL = "scripts\\RewindVI.ini"
 local MENU_LOCK_HEARTBEAT_S = 0.15
-local HW_EDGE_DEDUP_S = 0.12
 local MAX_JSON_STR_ARRAY = 128
 local TELEM_EMIT_INTERVAL_S = 0.50
 local TELEM_RING_CAP = 128
@@ -607,8 +606,17 @@ if vise ~= nil and type(vise.hot) == "table" and type(vise.hot.take) == "functio
 		if kept.slowmo_backend == "timescale" or kept.slowmo_backend == "focus" then
 			cfg.slowmo_backend = kept.slowmo_backend
 		end
-		if kept.ts_backend == "game_pause" or kept.ts_backend == "hardstop" then
+		if kept.ts_backend == "splitclock" or kept.ts_backend == "hardstop" then
 			cfg.ts_backend = kept.ts_backend
+		end
+		if type(kept.ts_mask) == "number" then
+			local m = math.floor(kept.ts_mask)
+			if m >= 1 and m <= 31 then
+				cfg.ts_mask = m
+			end
+		end
+		if type(kept.ts_freeze_fc) == "boolean" then
+			cfg.ts_freeze_fc = kept.ts_freeze_fc
 		end
 		if type(kept.rewind_speed_idx) == "number" then
 			local idx = math.floor(kept.rewind_speed_idx)
@@ -634,51 +642,12 @@ end
 local clk = clock_mod.new({ unit = natives.cal.clock_unit or "ms" })
 local rb = ringbuf_mod.new({ u32_diff = clock_mod.u32_diff, ticks_per_sec = clk.ticks_per_sec })
 local hud = hud_mod.new({ dev_hud_visible = cfg.dev_hud_visible, visible = cfg.dev_hud_visible, auto_attach = true })
--- Pre-allocated Time Stop bridge control payload & VK scratch (zero per-tick allocations).
-local ts_ctrl_payload = {
-	active = false,
-	hide_cursor = false,
-	capture_mouse = false,
-	freeze_vk = 0,
-	panic_vk = 0,
-	menu_vk = 0,
-	esc_passthrough = false,
-}
-local ts_vks_scratch = {
-	freeze_vk = 0,
-	panic_vk = 0,
-	menu_vk = 0,
-}
-
 local function resolve_vk_byte(raw: any): number
 	local vk = keys_mod.normalize_vk(raw)
 	if type(vk) == "number" and vk > 0 and vk <= 255 then
 		return math.floor(vk)
 	end
 	return 0
-end
-
-local function fill_ts_vks(dst: any)
-	dst.freeze_vk = resolve_vk_byte(cfg.key_freeze)
-	dst.panic_vk = resolve_vk_byte(cfg.key_panic)
-	dst.menu_vk = resolve_vk_byte(cfg.key_menu)
-end
-
-local function emit_ts_control_off()
-	ts_ctrl_payload.active = false
-	ts_ctrl_payload.hide_cursor = false
-	ts_ctrl_payload.capture_mouse = false
-	ts_ctrl_payload.esc_passthrough = false
-	fill_ts_vks(ts_ctrl_payload)
-	emit_event("rewindvi:ts_control", ts_ctrl_payload)
-end
-
-local is_any_ui_open_fn: (() -> boolean)? = nil
-local function is_any_ui_open(): boolean
-	if is_any_ui_open_fn ~= nil then
-		return is_any_ui_open_fn()
-	end
-	return false
 end
 
 local sm = slowmo_mod.new(natives, math3d, cfg)
@@ -691,21 +660,9 @@ local ts = timestop_mod.new({
 	get_slowmo_scale = function(): number
 		return sm:get_active_speed_for_grace()
 	end,
-	on_ts_control = function(p: any)
-		local ui_open = is_any_ui_open()
-		local active = (type(p) == "table" and p.active == true)
-		ts_ctrl_payload.active = active
-		ts_ctrl_payload.hide_cursor = active and (not ui_open) and (p.hide_cursor == true)
-		ts_ctrl_payload.capture_mouse = active and (not ui_open) and (p.capture_mouse == true)
-		ts_ctrl_payload.esc_passthrough = (type(p) == "table" and p.esc_passthrough == true)
-		fill_ts_vks(ts_ctrl_payload)
-		emit_event("rewindvi:ts_control", ts_ctrl_payload)
+	on_splitclock_cmd = function(payload: any): boolean
+		return emit_event("rewindvi:splitclock_cmd", payload)
 	end,
-	get_vks = function()
-		fill_ts_vks(ts_vks_scratch)
-		return ts_vks_scratch
-	end,
-	get_ui_open = is_any_ui_open,
 })
 local rw = rewind_mod.new({
 	natives = natives,
@@ -783,14 +740,6 @@ local vm_capture = {
 	pad_btns = { "", "", "" },
 	pad_seen = {} :: { [string]: boolean },
 }
-is_any_ui_open_fn = function(): boolean
-	return ((menu ~= nil) and menu:is_open()) or vicemenu_open or vm_capture.active
-end
-local pending_hw_freeze = false
-local pending_hw_menu = false
-local freeze_dedup_until_s = -10.0
-local menu_dedup_until_s = -10.0
-local panic_dedup_until_s = -10.0
 local MENU_NAV_CLEAR_VKS: { [number]: boolean } = {
 	[0x08] = true, -- Backspace
 	[0x0D] = true, -- Enter
@@ -799,7 +748,6 @@ local MENU_NAV_CLEAR_VKS: { [number]: boolean } = {
 	[0x26] = true, -- Up
 	[0x27] = true, -- Right
 	[0x28] = true, -- Down
-	[0x2E] = true, -- Delete
 }
 local PAD_ACTION_META = keys_mod.PAD_ACTIONS
 local prev_pad: { [string]: boolean } = {}
@@ -1263,11 +1211,24 @@ local function apply_setting_from_ui(key: string, value: any, from_event: boolea
 		cfg[key] = vk
 		notify_kb_conflict(meta.action, vk)
 	elseif key == "ts_backend" then
-		if value ~= "game_pause" and value ~= "hardstop" then
+		if value ~= "splitclock" and value ~= "hardstop" then
 			return false
 		end
 		cfg.ts_backend = value
 		pcall(ts.set_backend, ts, value)
+	elseif key == "ts_mask" then
+		if type(value) ~= "number" or value ~= value or value == math.huge or value == -math.huge then
+			return false
+		end
+		local m = math.floor(value)
+		if m < 1 then m = 1 end
+		if m > 31 then m = 31 end
+		cfg.ts_mask = m
+	elseif key == "ts_freeze_fc" then
+		if type(value) ~= "boolean" then
+			return false
+		end
+		cfg.ts_freeze_fc = value
 	elseif key == "run_ts_probe" then
 		if start_ts_probe_safe ~= nil then
 			start_ts_probe_safe("menu")
@@ -1352,12 +1313,7 @@ local function safe_restore_entity_phys(ent: any, is_veh: boolean)
 end
 
 local function unconditional_safety_net()
-	emit_ts_control_off()
-	pcall(natives.clear_focus)
-	pcall(natives.render_script_cams, false, false, 0, true, false, 0)
 	pcall(natives.load_scene_stop)
-	pcall(natives.set_game_paused, false)
-	pcall(natives.set_this_script_can_be_paused, true)
 	pcall(natives.set_time_scale, 1.0)
 	pcall(natives.reset_time_scale_effects)
 	pcall(natives.pause_clock, false, false)
@@ -1435,8 +1391,6 @@ local function force_cleanup_all(reason: string?)
 	clear_menu_control_block(reason == "tick_error" or is_panic or reason == "event_panic_error")
 	if is_panic or reason == "tick_error" or reason == "event_panic_error" then
 		cancel_vm_capture(nil)
-		pending_hw_freeze = false
-		pending_hw_menu = false
 	end
 	pcall(probe_ref.abort, probe_ref, reason or "cleanup")
 	pcall(ts.abort_probe, ts)
@@ -1448,29 +1402,6 @@ local function force_cleanup_all(reason: string?)
 	frozen_start_stamp = nil
 	pending_discont = true
 	bump_segment(true)
-end
-
-local function panic_all(src_lbl: string)
-	local now_s = clock_mod.now_seconds()
-	panic_dedup_until_s = now_s + HW_EDGE_DEDUP_S
-	pending_hw_freeze = false
-	pending_hw_menu = false
-	if menu ~= nil and menu:is_open() then
-		pcall(menu.close, menu)
-	end
-	clear_menu_control_block(false)
-	pcall(flush_save, false)
-	if probe_ref:is_running() then
-		pcall(probe_ref.abort, probe_ref, "user_input")
-	end
-	if ts:is_probe_running() then
-		pcall(ts.abort_probe, ts)
-	end
-	slowmo_user_enabled = false
-	local ok_d = pcall(fsm.dispatch, fsm, "panic", src_lbl)
-	if not ok_d then
-		pcall(force_cleanup_all, "panic")
-	end
 end
 
 local function refresh_player_handles()
@@ -1510,8 +1441,6 @@ fsm = fsm_mod.new({
 	end,
 
 	reset_time_and_clock = function(_reason: string?)
-		pcall(natives.set_game_paused, false)
-		pcall(natives.set_this_script_can_be_paused, true)
 		pcall(natives.pause_clock, false, false)
 		pcall(natives.set_time_scale, 1.0)
 	end,
@@ -1521,8 +1450,8 @@ fsm = fsm_mod.new({
 		if ok then
 			frozen_start_stamp = rb:self_newest_t() or clk.t_stamp
 			if from ~= "TELEPORTING_ABORT" then
-				if ts:get_active_backend() == "game_pause" then
-					toast("FROZEN (PAUSE)", 1.8)
+				if ts:get_active_backend() == "splitclock" then
+					toast("FROZEN (SC)", 1.8)
 				else
 					toast("FROZEN (HARD s=" .. string.format("%.4g", ts.s_stop_used or 0.0) .. ")", 1.8)
 				end
@@ -1583,15 +1512,11 @@ fsm = fsm_mod.new({
 		toast("SLOWMO OFF", 1.2)
 	end,
 
-	enter_rewind = function(from: string)
+	enter_rewind = function(_from: string)
 		if not REWIND_ENABLED then
 			toast("Rewind is in development", 2.0)
 			fsm:reset_to_idle("rewind_in_development")
 			return
-		end
-		if from == "FROZEN" then
-			pcall(natives.set_game_paused, false)
-			pcall(natives.set_this_script_can_be_paused, true)
 		end
 		local ok = rw:enter(clk.t_stamp, segment_id, cur_mover, cur_is_veh)
 		if not ok then
@@ -1771,6 +1696,8 @@ if vise ~= nil and type(vise.hot) == "table" and type(vise.hot.keep) == "functio
 			slowmo_speed = cfg.slowmo_speed,
 			slowmo_backend = sm.backend,
 			ts_backend = ts:get_backend(),
+			ts_mask = cfg.ts_mask,
+			ts_freeze_fc = (cfg.ts_freeze_fc == true),
 			rewind_speed_idx = rw:get_speed_idx(),
 			rewind_mode = rw:get_mode(),
 			rewind_anim_mode = rw:get_anim_mode(),
@@ -1810,9 +1737,9 @@ start_ts_probe_safe = function(reason: string)
 	end
 	local ok, why = ts:start_probe()
 	if ok then
-		toast(if was_slowmo then "Pause probe started (Slow-Mo off)" else ("Pause probe started (" .. reason .. ")"), 2.5)
+		toast(if was_slowmo then "Stop probe started (Slow-Mo off)" else ("Stop probe started (" .. reason .. ")"), 2.5)
 	else
-		toast("Pause probe failed: " .. tostring(why or "err"), 2.5)
+		toast("Stop probe failed: " .. tostring(why or "err"), 2.5)
 	end
 end
 
@@ -2140,54 +2067,34 @@ if vise ~= nil and type(vise.events) == "table" and type(vise.events.on) == "fun
 			log_msg("[RewindVI][ERR] event menu_action: " .. se)
 		end
 	end)
-	pcall(vise.events.on, "rewindvi:ts_input", function(raw: any)
+	pcall(vise.events.on, "rewindvi:splitclock_stats", function(raw: any)
 		local ok, err = pcall(function()
 			local p, derr = decode_event_payload(raw)
 			if type(p) ~= "table" then
 				if derr ~= nil then
-					record_error("ts_input: " .. derr)
+					record_error("splitclock_stats: " .. derr)
 				end
 				return
 			end
-			if type(ts.on_hw_input) == "function" then
-				local ok_in, in_err = pcall(ts.on_hw_input, ts, p)
-				if not ok_in then
-					log_msg("[RewindVI][ERR] ts:on_hw_input: " .. short_err(in_err))
-				end
-			end
-			local now_s = clock_mod.now_seconds()
-			if p.panic_edge == true then
-				if fsm:get_state() ~= "IDLE" or is_any_ui_open() or now_s >= panic_dedup_until_s then
-					panic_all("hw_input")
-				end
-				return
-			end
-			if p.menu_edge == true and now_s >= menu_dedup_until_s then
-				pending_hw_menu = true
-			end
-			if p.freeze_edge == true and now_s >= freeze_dedup_until_s then
-				pending_hw_freeze = true
-			end
-			if p.esc_edge == true and fsm:get_state() == "FROZEN" and not is_any_ui_open() then
-				if type(ts.begin_pause_menu_passthrough) == "function" then
-					local ok_pt, pt_err = pcall(ts.begin_pause_menu_passthrough, ts)
-					if not ok_pt then
-						log_msg("[RewindVI][ERR] pause_menu_passthrough: " .. short_err(pt_err))
-					end
+			if type(ts.on_splitclock_stats) == "function" then
+				local ok_st, st_err = pcall(ts.on_splitclock_stats, ts, p)
+				if not ok_st then
+					log_msg("[RewindVI][ERR] ts:on_splitclock_stats: " .. short_err(st_err))
 				end
 			end
 		end)
 		if not ok then
 			local se = short_err(err)
-			record_error("ts_input: " .. se)
-			log_msg("[RewindVI][ERR] event ts_input: " .. se)
+			record_error("splitclock_stats: " .. se)
+			log_msg("[RewindVI][ERR] event splitclock_stats: " .. se)
 		end
 	end)
 end
 
--- Request initial INI load in case RewindVI_INI.asi finished loading before RewindVI.luau.
+-- Request initial INI load and Split-Clock bridge status in case RewindVI_INI.asi finished loading first.
 emit_event("rewindvi:ini_load", {})
 emit_menu_sync()
+pcall(ts.request_splitclock_status, ts)
 
 -- ---- ONE unified on_unload handler (per-step pcall guards Host::unload() abort bug!) ----
 
@@ -2547,10 +2454,6 @@ local function tick_body()
 	evaluate_pad_inputs(pad_on, fsm:get_state(), ui_blocking_gameplay)
 
 	-- Service ViceMenu toast-guided capture before hotkeys.
-	local hw_freeze_hit = pending_hw_freeze and (now_s >= freeze_dedup_until_s)
-	local hw_menu_hit = pending_hw_menu and (now_s >= menu_dedup_until_s)
-	pending_hw_freeze = false
-	pending_hw_menu = false
 	local menu_panicked_this_tick = false
 	if vm_capture.active then
 		keys_mod.reset_alt_tap_guard(alt_slowmo_guard, true)
@@ -2559,12 +2462,11 @@ local function tick_body()
 		was_vicemenu_open = vicemenu_open
 		was_menu_open = menu_open_now
 	else
-		-- Menu toggle via key_menu, pad_menu, or Win32 hardware edge (when not capturing)
+		-- Menu toggle via key_menu or pad_menu (when not capturing)
 		local menu_toggled_this_tick = false
 		local menu_capturing = (menu ~= nil) and menu:is_capturing()
 		if not menu_capturing and not vicemenu_open then
-			if (now_s >= menu_dedup_until_s) and (key_pressed(cfg.key_menu) or cur_pad_edge["menu"] or hw_menu_hit) then
-				menu_dedup_until_s = now_s + HW_EDGE_DEDUP_S
+			if key_pressed(cfg.key_menu) or cur_pad_edge["menu"] then
 				if cfg.ui_mode == "vicemenu" then
 					if vm_page_ready then
 						emit_event("rewindvi:menu_open", {})
@@ -2596,16 +2498,14 @@ local function tick_body()
 			local kb_panic_allowed = (not menu:is_capturing())
 				and (type(cfg.key_panic) == "number" and cfg.key_panic > 0)
 				and (not MENU_NAV_CLEAR_VKS[cfg.key_panic])
-			local panic_hit = (now_s >= panic_dedup_until_s) and (cur_pad_edge["panic"] or (kb_panic_allowed and key_pressed(cfg.key_panic)))
+			local panic_hit = cur_pad_edge["panic"] or (kb_panic_allowed and key_pressed(cfg.key_panic))
 			local kb_freeze_allowed = (not menu:is_capturing())
 				and (type(cfg.key_freeze) == "number" and cfg.key_freeze > 0)
 				and (not MENU_NAV_CLEAR_VKS[cfg.key_freeze])
 			local freeze_exit_hit = (fsm:get_state() == "FROZEN")
-				and (now_s >= freeze_dedup_until_s)
-				and (hw_freeze_hit or cur_pad_edge["freeze"] or (kb_freeze_allowed and key_pressed(cfg.key_freeze)))
+				and (cur_pad_edge["freeze"] or (kb_freeze_allowed and key_pressed(cfg.key_freeze)))
 			if panic_hit then
 				menu_panicked_this_tick = true
-				panic_dedup_until_s = now_s + HW_EDGE_DEDUP_S
 				local src_lbl = if cur_pad_edge["panic"] then "gamepad" else "hotkey"
 				menu:close()
 				clear_menu_control_block(false)
@@ -2614,7 +2514,6 @@ local function tick_body()
 				slowmo_user_enabled = false
 				fsm:dispatch("panic", src_lbl)
 			elseif freeze_exit_hit then
-				freeze_dedup_until_s = now_s + HW_EDGE_DEDUP_S
 				menu:close()
 				clear_menu_control_block(false)
 				flush_save(false)
@@ -2638,16 +2537,13 @@ local function tick_body()
 				and (not MENU_NAV_CLEAR_VKS[cfg.key_panic])
 			local kb_freeze_allowed = (type(cfg.key_freeze) == "number" and cfg.key_freeze > 0)
 				and (not MENU_NAV_CLEAR_VKS[cfg.key_freeze])
-			if (now_s >= panic_dedup_until_s) and (cur_pad_edge["panic"] or (kb_panic_allowed and key_pressed(cfg.key_panic))) then
-				panic_dedup_until_s = now_s + HW_EDGE_DEDUP_S
+			if cur_pad_edge["panic"] or (kb_panic_allowed and key_pressed(cfg.key_panic)) then
 				abort_probe_for_user_input()
 				slowmo_user_enabled = false
 				fsm:dispatch("panic", cur_pad_edge["panic"] and "gamepad" or "vicemenu_hotkey")
 			elseif fsm:get_state() == "FROZEN"
-				and (now_s >= freeze_dedup_until_s)
-				and (hw_freeze_hit or cur_pad_edge["freeze"] or (kb_freeze_allowed and key_pressed(cfg.key_freeze)))
+				and (cur_pad_edge["freeze"] or (kb_freeze_allowed and key_pressed(cfg.key_freeze)))
 			then
-				freeze_dedup_until_s = now_s + HW_EDGE_DEDUP_S
 				abort_probe_for_user_input()
 				fsm:dispatch("freeze")
 			end
@@ -2656,7 +2552,6 @@ local function tick_body()
 			was_vicemenu_open = true
 		elseif was_menu_open or was_vicemenu_open or menu_toggled_this_tick then
 			-- Just closed this tick: flush pending debounce and suppress gameplay hotkeys for this frame.
-			-- Never swallow exiting Time Stop via hw_freeze_hit while FROZEN.
 			if was_menu_open then
 				flush_save(false)
 				if not menu_panicked_this_tick and menu ~= nil and not menu:should_block_controls(now_s, true) then
@@ -2664,11 +2559,6 @@ local function tick_body()
 				end
 			elseif was_vicemenu_open then
 				flush_save(false)
-			end
-			if fsm:get_state() == "FROZEN" and hw_freeze_hit and (now_s >= freeze_dedup_until_s) then
-				freeze_dedup_until_s = now_s + HW_EDGE_DEDUP_S
-				abort_probe_for_user_input()
-				fsm:dispatch("freeze")
 			end
 			was_menu_open = false
 			was_vicemenu_open = false
@@ -2679,8 +2569,7 @@ local function tick_body()
 			was_menu_open = false
 			was_vicemenu_open = false
 			-- 1. Emergency Panic (highest priority)
-			if (now_s >= panic_dedup_until_s) and (key_pressed(cfg.key_panic) or cur_pad_edge["panic"]) then
-				panic_dedup_until_s = now_s + HW_EDGE_DEDUP_S
+			if key_pressed(cfg.key_panic) or cur_pad_edge["panic"] then
 				abort_probe_for_user_input()
 				slowmo_user_enabled = false
 				clear_menu_control_block(false)
@@ -2716,8 +2605,7 @@ local function tick_body()
 				end
 
 				-- 4. Freeze / SlowMo toggles (Alt uses hardened tap-release + chord/discontinuity guard)
-				if (now_s >= freeze_dedup_until_s) and (key_pressed(cfg.key_freeze) or cur_pad_edge["freeze"] or hw_freeze_hit) then
-					freeze_dedup_until_s = now_s + HW_EDGE_DEDUP_S
+				if key_pressed(cfg.key_freeze) or cur_pad_edge["freeze"] then
 					abort_probe_for_user_input()
 					fsm:dispatch("freeze")
 				end
@@ -2841,8 +2729,7 @@ local function tick_body()
 	-- Per-state runtime tick
 	local st = fsm:get_state()
 	if st == "FROZEN" then
-		local ts_menu_open = is_any_ui_open()
-		local ok_ts, why_ts = ts:tick(dt, cur_ped, cur_veh, cur_mover, cur_is_veh, ts_menu_open)
+		local ok_ts, why_ts = ts:tick(dt, cur_ped, cur_veh, cur_mover, cur_is_veh)
 		if not ok_ts then
 			slowmo_user_enabled = false
 			fsm:dispatch("external", why_ts or "ts_lost")
@@ -2959,7 +2846,7 @@ local function tick_body()
 	hud_snap.probe_running = pr_run or ts_probe_run
 	hud_snap.probe_stage = if pr_run then pr_stg elseif ts_probe_run then 1 else 0
 	hud_snap.probe_total = if pr_run then pr_tot elseif ts_probe_run then 1 else pr_tot
-	hud_snap.probe_label = if pr_run then pr_lbl elseif ts_probe_run then "TS Pause Probe" else ""
+	hud_snap.probe_label = if pr_run then pr_lbl elseif ts_probe_run then "TS Stop Probe" else ""
 	hud_snap.self_count = self_n
 	hud_snap.self_sec = (self_old ~= nil and self_new ~= nil) and (math.max(0, clock_mod.u32_diff(self_new, self_old)) / tps) or 0.0
 	hud_snap.world_count = world_n

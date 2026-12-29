@@ -114,9 +114,11 @@ local DEFAULTS = {
 	world_max_entities = 16,
 	world_scan_radius = 85.0,
 
-	-- Time Stop
-	ts_backend = "game_pause", -- "game_pause" | "hardstop"
+	-- Time Stop (Zero-Pause Split-Clock default; hardstop explicit/auto fallback)
+	ts_backend = "splitclock", -- "splitclock" | "hardstop"
 	ts_auto_fallback = true,
+	ts_mask = 15, -- 0x0F (bits 0..4; bit 4 = 0x10 probe bit default OFF)
+	ts_freeze_fc = false,
 
 	-- UI mode (config-only switch; never toggled inside menu)
 	ui_mode = "vicemenu", -- "vicemenu" | "native"
@@ -409,11 +411,15 @@ local function sanitize_config(raw: any, keys_mod: any?): any
 	cfg.world_scan_radius = clamp_num(raw.world_scan_radius, 5.0, 500.0, DEFAULTS.world_scan_radius)
 
 	-- Time Stop
-	if raw.ts_backend == "game_pause" or raw.ts_backend == "hardstop" then
+	if raw.ts_backend == "splitclock" or raw.ts_backend == "hardstop" then
 		cfg.ts_backend = raw.ts_backend
 	end
 	if type(raw.ts_auto_fallback) == "boolean" then
 		cfg.ts_auto_fallback = raw.ts_auto_fallback
+	end
+	cfg.ts_mask = clamp_int(raw.ts_mask, 1, 31, DEFAULTS.ts_mask)
+	if type(raw.ts_freeze_fc) == "boolean" then
+		cfg.ts_freeze_fc = raw.ts_freeze_fc
 	end
 
 	-- UI mode (config-only: "vicemenu" | "native"; alias "vice" -> "vicemenu")
