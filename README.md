@@ -1,8 +1,12 @@
 # RewindVI
 
+![RewindVI cover](assets/cover/rewind_vi_cover.png)
+
 Rewind, stop, and slow down time in GTA VI story mode.
 
 Unofficial mod for GTA VI running on PC through VODKA or any other layer that has a `mods` folder. Offline story mode only.
+
+Also available on [LibertyCity](https://libertycity.ru/files/gta-6/250866-rewindvi.html).
 
 ## Requirements
 
