@@ -1,12 +1,13 @@
 <#
 .SYNOPSIS
   Deploy flat ViceLuau scripts from src\ and optional build\RewindVI_INI.asi
-  and build\RewindVI_Rewind.asi into VODKA\mods\. Avoids ViceLuau Host::reload()
-  package (@/) drop bug. Runs check_luau.ps1 first!
+  and build\RewindVI_Rewind.asi into detected launcher mods folders
+  (VODKA\mods and Tequila\mods). Avoids ViceLuau Host::reload() package (@/)
+  drop bug. Runs check_luau.ps1 first!
 .PARAMETER Source
   Source directory (relative to repo root or absolute). Defaults to "src".
 .PARAMETER ModsFolder
-  Optional explicit target mods folder (useful for isolated tests).
+  Optional explicit target mods folder (deploys only there; useful for isolated tests).
 .PARAMETER SkipCheck
   Skip running check_luau.ps1 before deploy (not recommended).
 .PARAMETER Clean
@@ -29,7 +30,8 @@ $SrcDir = if ([System.IO.Path]::IsPathRooted($Source)) { $Source } else { Join-P
 
 $KnownGameProcessNames = @(
   'vodka', 'vodka-launcher', 'gta6', 'gtavi',
-  'playgtavi', 'playgta6', 'larp', 'victory', 'darner'
+  'playgtavi', 'playgta6', 'larp', 'victory', 'darner',
+  'tequila', 'tequila-native'
 )
 
 function Get-Sha256([string]$Path) {
@@ -102,26 +104,85 @@ function Copy-FileAtomic([string]$Src, [string]$Dst) {
   }
 }
 
-# Derive mods folder dynamically: explicit -ModsFolder, sibling of repo, else %LOCALAPPDATA%\VODKA\mods
-$Mods = $null
+function Resolve-TequilaModsFolder {
+  $candidates = @()
+
+  if ($env:APPDATA) {
+    $cfgPath = Join-Path $env:APPDATA "app.tequila.launcher\launcher-config.json"
+    if (Test-Path -LiteralPath $cfgPath -PathType Leaf) {
+      try {
+        $cfg = Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $larpExe = $cfg.paths.larpExe
+        if ($larpExe -and (Test-Path -LiteralPath $larpExe -PathType Leaf)) {
+          $candidates += (Split-Path -Parent $larpExe)
+        }
+      } catch {}
+    }
+  }
+
+  if ($env:USERPROFILE) {
+    $lnkPath = Join-Path $env:USERPROFILE "Desktop\Tequila.lnk"
+    if (Test-Path -LiteralPath $lnkPath -PathType Leaf) {
+      try {
+        $sh = New-Object -ComObject WScript.Shell
+        $target = $sh.CreateShortcut($lnkPath).TargetPath
+        if ($target -and (Test-Path -LiteralPath $target -PathType Leaf)) {
+          $candidates += (Split-Path -Parent $target)
+        }
+      } catch {}
+    }
+  }
+
+  if ($env:LOCALAPPDATA) {
+    $candidates += (Join-Path $env:LOCALAPPDATA "tequila")
+    $candidates += (Join-Path $env:LOCALAPPDATA "teqila")
+  }
+
+  foreach ($dir in $candidates) {
+    if (-not $dir -or -not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
+    $hasExe = (Test-Path -LiteralPath (Join-Path $dir "tequila.exe") -PathType Leaf) -or
+              (Test-Path -LiteralPath (Join-Path $dir "tequila-launcher.exe") -PathType Leaf)
+    if ($hasExe) {
+      return [IO.Path]::GetFullPath((Join-Path $dir "mods")).TrimEnd('\')
+    }
+  }
+  return $null
+}
+
+# Derive target mods folders: explicit -ModsFolder (single target), else auto-detect VODKA + Tequila
+$Targets = @()
+$SeenTargets = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+
+function Add-DeployTarget([string]$Name, [string]$Path) {
+  if (-not $Path) { return }
+  $full = [IO.Path]::GetFullPath($Path).TrimEnd('\')
+  if ($SeenTargets.Add($full)) {
+    $script:Targets += [PSCustomObject]@{ Name = $Name; Path = $full }
+  }
+}
+
 if ($ModsFolder) {
   if (-not (Test-Path -LiteralPath $ModsFolder -PathType Container)) {
     throw "Target mods folder not found: $ModsFolder"
   }
-  $Mods = (Get-Item -LiteralPath $ModsFolder).FullName
+  Add-DeployTarget "Custom" (Get-Item -LiteralPath $ModsFolder).FullName
 } else {
   $ParentMods = Split-Path -Parent $Root
   if (Test-Path -LiteralPath (Join-Path $ParentMods "ViceLuau.asi") -PathType Leaf) {
-    $Mods = $ParentMods
+    Add-DeployTarget "VODKA" $ParentMods
   } elseif ($env:LOCALAPPDATA -and (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA "VODKA\mods\ViceLuau.asi") -PathType Leaf)) {
-    $Mods = Join-Path $env:LOCALAPPDATA "VODKA\mods"
-  } else {
-    throw "ViceLuau.asi not found next to $Root or in %LOCALAPPDATA%\VODKA\mods"
+    Add-DeployTarget "VODKA" (Join-Path $env:LOCALAPPDATA "VODKA\mods")
+  }
+
+  $TequilaMods = Resolve-TequilaModsFolder
+  if ($TequilaMods) {
+    Add-DeployTarget "Tequila" $TequilaMods
+  }
+
+  if ($Targets.Count -eq 0) {
+    throw "No supported launcher found (checked ViceLuau.asi next to $Root, %LOCALAPPDATA%\VODKA\mods, and Tequila install paths)"
   }
 }
-
-$DstScripts = Join-Path $Mods "scripts"
-$DstLib = Join-Path $DstScripts "lib"
 
 if (-not (Test-Path -LiteralPath $SrcDir -PathType Container)) {
   throw "Source folder not found: $SrcDir"
@@ -132,102 +193,138 @@ if (-not $SkipCheck) {
   if ($LASTEXITCODE -ne 0) { throw "check_luau.ps1 failed; refusing to deploy broken script." }
 }
 
-$OptionalAsis = @(
+$OptionalAsiDefs = @(
   @{
     Name = "RewindVI_INI.asi"
     Src = (Join-Path $Root "build\RewindVI_INI.asi")
-    Dst = (Join-Path $Mods "RewindVI_INI.asi")
     MissingMsg = "INFO: build\RewindVI_INI.asi not found (optional INI bridge not deployed; using scripts\.data\RewindVI.json)."
-    Present = $false
-    NeedsCopy = $false
-    Deployed = $false
   },
   @{
     Name = "RewindVI_Rewind.asi"
     Src = (Join-Path $Root "build\RewindVI_Rewind.asi")
-    Dst = (Join-Path $Mods "RewindVI_Rewind.asi")
     MissingMsg = "INFO: build\RewindVI_Rewind.asi not found (optional native rewind engine not deployed; using Luau rewind fallback)."
-    Present = $false
-    NeedsCopy = $false
-    Deployed = $false
   }
 )
 
-# Preflight all optional ASIs before copying any script or binary.
-foreach ($asi in $OptionalAsis) {
-  $asi.Present = Test-Path -LiteralPath $asi.Src -PathType Leaf
-  if ($asi.Present) {
-    $srcHash = Get-Sha256 $asi.Src
-    $dstSame = $false
-    if (Test-Path -LiteralPath $asi.Dst -PathType Leaf) {
-      try {
-        $dstSame = ((Get-Sha256 $asi.Dst) -eq $srcHash)
-      } catch {
-        $dstSame = $false
+foreach ($def in $OptionalAsiDefs) {
+  $def.Present = Test-Path -LiteralPath $def.Src -PathType Leaf
+  $def.SrcHash = if ($def.Present) { Get-Sha256 $def.Src } else { $null }
+}
+
+# Preflight all optional ASIs across ALL targets before copying any script or binary.
+$TargetPlan = @()
+foreach ($t in $Targets) {
+  $asis = @()
+  foreach ($def in $OptionalAsiDefs) {
+    $dst = Join-Path $t.Path $def.Name
+    $needsCopy = $false
+    if ($def.Present) {
+      $dstSame = $false
+      if (Test-Path -LiteralPath $dst -PathType Leaf) {
+        try {
+          $dstSame = ((Get-Sha256 $dst) -eq $def.SrcHash)
+        } catch {
+          $dstSame = $false
+        }
+      }
+      if (-not $dstSame) {
+        $needsCopy = $true
+        $lockReason = Test-AsiLockedOrGameRunning $t.Path $dst
+        if ($lockReason) {
+          throw "Cannot overwrite $($def.Name) in $($t.Name) ($($t.Path)) while game/file is busy ($lockReason). Close the game and retry."
+        }
       }
     }
-    if (-not $dstSame) {
-      $asi.NeedsCopy = $true
-      $lockReason = Test-AsiLockedOrGameRunning $Mods $asi.Dst
-      if ($lockReason) {
-        throw "Cannot overwrite $($asi.Name) while game/file is busy ($lockReason). Close the game and retry."
-      }
+    $asis += [PSCustomObject]@{
+      Name = $def.Name
+      Src = $def.Src
+      Dst = $dst
+      MissingMsg = $def.MissingMsg
+      Present = $def.Present
+      NeedsCopy = $needsCopy
+      Deployed = $false
     }
+  }
+  $TargetPlan += [PSCustomObject]@{
+    Name = $t.Name
+    Path = $t.Path
+    Asis = $asis
   }
 }
 
-[IO.Directory]::CreateDirectory($DstLib) | Out-Null
+foreach ($def in $OptionalAsiDefs) {
+  if (-not $def.Present) {
+    Write-Host $def.MissingMsg -ForegroundColor Yellow
+  }
+}
+
 $Entry = Join-Path $SrcDir "RewindVI.luau"
 $LibDir = Join-Path $SrcDir "lib"
-$CopiedLibs = @()
+$LibFiles = if (Test-Path -LiteralPath $LibDir -PathType Container) {
+  @(Get-ChildItem -LiteralPath $LibDir -Filter "*.luau" -File)
+} else {
+  @()
+}
 
-if (Test-Path -LiteralPath $LibDir -PathType Container) {
-  $libFiles = @(Get-ChildItem -LiteralPath $LibDir -Filter "*.luau" -File)
-  foreach ($lf in $libFiles) {
-    if ($lf.Name -notmatch '^rewindvi_') {
-      Write-Warning "Module '$($lf.Name)' lacks 'rewindvi_' prefix; consider prefixing to avoid colliding with other ViceLuau mods in scripts\lib\."
-    }
+foreach ($lf in $LibFiles) {
+  if ($lf.Name -notmatch '^rewindvi_') {
+    Write-Warning "Module '$($lf.Name)' lacks 'rewindvi_' prefix; consider prefixing to avoid colliding with other ViceLuau mods in scripts\lib\."
+  }
+}
+
+foreach ($plan in $TargetPlan) {
+  $Mods = $plan.Path
+  $DstScripts = Join-Path $Mods "scripts"
+  $DstLib = Join-Path $DstScripts "lib"
+  [IO.Directory]::CreateDirectory($DstLib) | Out-Null
+
+  $CopiedLibs = @()
+  foreach ($lf in $LibFiles) {
     Copy-FileAtomic $lf.FullName (Join-Path $DstLib $lf.Name)
     $CopiedLibs += $lf.Name
   }
-}
 
-if ($Clean) {
-  Get-ChildItem -LiteralPath $DstLib -Filter "rewindvi_*.luau" -File -ErrorAction SilentlyContinue | ForEach-Object {
-    if ($CopiedLibs -notcontains $_.Name) {
-      Remove-Item -LiteralPath $_.FullName -Force
-      Write-Host "PRUNED stale module: $($_.Name)" -ForegroundColor Yellow
+  if ($Clean) {
+    Get-ChildItem -LiteralPath $DstLib -Filter "rewindvi_*.luau" -File -ErrorAction SilentlyContinue | ForEach-Object {
+      if ($CopiedLibs -notcontains $_.Name) {
+        Remove-Item -LiteralPath $_.FullName -Force
+        Write-Host "PRUNED stale module ($($plan.Name)): $($_.Name)" -ForegroundColor Yellow
+      }
     }
   }
-}
 
-if (Test-Path -LiteralPath $Entry -PathType Leaf) {
-  # Copy entry LAST so ViceLuau's 500 ms watcher reloads after all lib modules are in place!
-  Copy-FileAtomic $Entry (Join-Path $DstScripts "RewindVI.luau")
-}
+  if (Test-Path -LiteralPath $Entry -PathType Leaf) {
+    # Copy entry LAST so ViceLuau's 500 ms watcher reloads after all lib modules are in place!
+    Copy-FileAtomic $Entry (Join-Path $DstScripts "RewindVI.luau")
+  }
 
-foreach ($asi in $OptionalAsis) {
-  if ($asi.Present) {
-    if ($asi.NeedsCopy) {
-      Copy-FileAtomic $asi.Src $asi.Dst
-      $asi.Deployed = $true
-    } else {
-      Write-Host "INFO: $($asi.Name) already up to date (skipped overwrite; hot-reload safe)." -ForegroundColor Cyan
+  foreach ($asi in $plan.Asis) {
+    if ($asi.Present) {
+      if ($asi.NeedsCopy) {
+        Copy-FileAtomic $asi.Src $asi.Dst
+        $asi.Deployed = $true
+      } else {
+        Write-Host "INFO: [$($plan.Name)] $($asi.Name) already up to date (skipped overwrite; hot-reload safe)." -ForegroundColor Cyan
+      }
     }
-  } else {
-    Write-Host $asi.MissingMsg -ForegroundColor Yellow
   }
-}
 
-Write-Host "Deployed RewindVI -> $DstScripts" -ForegroundColor Green
-$AsiSummary = @()
-foreach ($asi in $OptionalAsis) {
-  if ($asi.Deployed -or (Test-Path -LiteralPath $asi.Dst -PathType Leaf)) {
-    $AsiSummary += Get-Item -LiteralPath $asi.Dst
+  $HasLuauHost = (Test-Path -LiteralPath (Join-Path $Mods "ViceLuau.asi") -PathType Leaf) -or
+                 (Test-Path -LiteralPath (Join-Path $Mods "vise-luau.asi") -PathType Leaf)
+  if (-not $HasLuauHost) {
+    Write-Warning "[$($plan.Name)] No Luau script host (ViceLuau.asi or vise-luau.asi) found in '$Mods'. Install ViceHook or enable VISE Runner so scripts\RewindVI.luau loads."
   }
+
+  Write-Host "Deployed RewindVI [$($plan.Name)] -> $DstScripts" -ForegroundColor Green
+  $AsiSummary = @()
+  foreach ($asi in $plan.Asis) {
+    if ($asi.Deployed -or (Test-Path -LiteralPath $asi.Dst -PathType Leaf)) {
+      $AsiSummary += Get-Item -LiteralPath $asi.Dst
+    }
+  }
+  if ($AsiSummary.Count -gt 0) {
+    $AsiSummary | Select-Object Name, Length, LastWriteTime | Format-Table -AutoSize
+  }
+  Get-ChildItem -LiteralPath $DstScripts -Filter "RewindVI*.luau" -File -ErrorAction SilentlyContinue | Select-Object Name, Length, LastWriteTime | Format-Table -AutoSize
+  Get-ChildItem -LiteralPath $DstLib -Filter "*.luau" -File -ErrorAction SilentlyContinue | Select-Object Name, Length, LastWriteTime | Format-Table -AutoSize
 }
-if ($AsiSummary.Count -gt 0) {
-  $AsiSummary | Select-Object Name, Length, LastWriteTime | Format-Table -AutoSize
-}
-Get-ChildItem -LiteralPath $DstScripts -Filter "RewindVI*.luau" -File -ErrorAction SilentlyContinue | Select-Object Name, Length, LastWriteTime | Format-Table -AutoSize
-Get-ChildItem -LiteralPath $DstLib -Filter "*.luau" -File -ErrorAction SilentlyContinue | Select-Object Name, Length, LastWriteTime | Format-Table -AutoSize
