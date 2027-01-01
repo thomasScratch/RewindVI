@@ -39,6 +39,9 @@ struct BulletSeg {
 // Installs/removes bullet-dtor, detached-fragment, stand-in fade, speaker guard, and cloth VEH filter.
 bool install();
 void uninstall();
+// Disables world hooks/capture and frees tracking & scratch buffers (or re-arms them).
+void setEnabled(bool enabled) noexcept;
+bool isEnabled() noexcept;
 
 // Scans ped/vehicle/object pools around `here` (falls back to vh::worldGetAll when build/pool unavailable).
 // Only vehicles allocate new script handles (budgeted to preserve handle-pool headroom). Script thread.

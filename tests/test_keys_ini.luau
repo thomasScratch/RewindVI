@@ -77,7 +77,7 @@ local function make_default_cfg(): any
 		rewind_speeds = { 0.5, 1.0, 2.0, 4.0 },
 		rewind_speed_idx = 2,
 		rewind_horizon_s = 15.0,
-		rewind_anim_mode = "kinematic_vel",
+		rewind_enabled = true,
 		bookmark_slot = 0,
 		bookmark_in_veh_policy = "teleport_vehicle",
 		bookmark_distant_m = 120.0,
@@ -439,6 +439,8 @@ local function test_ini_schema_and_roundtrip()
 	assert_true(string.find(text, "speed = 0.30", 1, true) ~= nil, "speed = 0.30 line")
 	assert_true(string.find(text, "speeds = 0.5, 1.0, 2.0, 4.0", 1, true) ~= nil, "speeds line")
 	assert_true(string.find(text, "horizon_s = 15.0", 1, true) ~= nil, "horizon_s line")
+	assert_true(string.find(text, "enabled = true", 1, true) ~= nil, "[Rewind] enabled = true line")
+	assert_eq(string.find(text, "anim_mode", 1, true), nil, "anim_mode not serialized")
 	assert_eq(string.find(text, "world_stream_enabled", 1, true), nil, "world_stream_enabled not serialized")
 	assert_eq(string.find(text, "mode = world", 1, true), nil, "[Rewind].mode not serialized")
 	assert_true(string.find(text, "menu = Backslash", 1, true) ~= nil, "key menu line")
@@ -467,7 +469,7 @@ local function test_ini_schema_and_roundtrip()
 		rewind_speeds = { 0.25, 0.75, 1.5, 3.0, 6.0 },
 		rewind_speed_idx = 5,
 		rewind_horizon_s = 30.5,
-		rewind_anim_mode = "frozen",
+		rewind_enabled = false,
 		bookmark_slot = 7,
 		bookmark_in_veh_policy = "exit_vehicle",
 		bookmark_distant_m = 250.25,
@@ -533,7 +535,7 @@ local function test_ini_schema_and_roundtrip()
 	assert_arr_eq(roundtrip.rewind_speeds, { 0.25, 0.75, 1.5, 3.0, 6.0 }, "rt rewind_speeds")
 	assert_eq(roundtrip.rewind_speed_idx, 5, "rt rewind_speed_idx")
 	assert_near(roundtrip.rewind_horizon_s, 30.5, 1e-6, "rt rewind_horizon_s")
-	assert_eq(roundtrip.rewind_anim_mode, "frozen", "rt rewind_anim_mode")
+	assert_eq(roundtrip.rewind_enabled, false, "rt rewind_enabled")
 	assert_eq(roundtrip.bookmark_slot, 7, "rt bookmark_slot")
 	assert_eq(roundtrip.bookmark_in_veh_policy, "exit_vehicle", "rt bookmark_in_veh_policy")
 	assert_near(roundtrip.bookmark_distant_m, 250.25, 1e-6, "rt bookmark_distant_m")
@@ -685,8 +687,8 @@ foo = bar
 	end
 	assert_true(saw_lockout_warn, "anti-lockout warning emitted when both KB+Pad unbound")
 
-	-- Legacy keys world_stream_enabled and [Rewind].mode/rewind_mode are silently dropped (0 warnings, 0 extras)
-	local leg_raw = "[General]\nworld_stream_enabled = false\n[Rewind]\nmode = player\nrewind_mode = world\nhorizon_s = 1.0\n"
+	-- Legacy keys world_stream_enabled, [Rewind].mode/rewind_mode, and anim_mode/rewind_anim_mode are silently dropped (0 warnings, 0 extras)
+	local leg_raw = "[General]\nworld_stream_enabled = false\n[Rewind]\nmode = player\nrewind_mode = world\nanim_mode = frozen\nrewind_anim_mode = kinematic_vel\nhorizon_s = 1.0\n"
 	local leg_cfg, leg_w, leg_extras = Ini.apply_to_config(leg_raw, base, Keys)
 	assert_eq(#leg_w, 1, "only horizon_s clamp warning emitted (legacy keys silent)")
 	assert_near(leg_cfg.rewind_horizon_s, 2.0, 1e-6, "horizon_s clamped min 2.0")
@@ -695,6 +697,7 @@ foo = bar
 	assert_eq(string.find(leg_ser, "world_stream_enabled", 1, true), nil, "world_stream_enabled not re-serialized")
 	assert_eq(string.find(leg_ser, "mode = player", 1, true), nil, "legacy mode not re-serialized")
 	assert_eq(string.find(leg_ser, "rewind_mode", 1, true), nil, "legacy rewind_mode not re-serialized")
+	assert_eq(string.find(leg_ser, "anim_mode", 1, true), nil, "legacy anim_mode not re-serialized")
 end
 
 local function test_alt_tap_guard()
@@ -783,6 +786,162 @@ local function test_alt_tap_guard()
 	assert_eq(Keys.step_alt_tap_guard(st, 9.90, kd, kp), false, "backward clock jump cancels Alt tap")
 end
 
+local function test_kb_combos_and_live_capture()
+	-- Parse & format single keys and modifier+key combos
+	local vk, mods, err = Keys.parse_key_bind("Shift+Home")
+	assert_eq(err, nil, "parse Shift+Home err nil")
+	assert_eq(vk, 0x24, "parse Shift+Home vk=Home")
+	assert_eq(mods, Keys.KB_MOD_SHIFT, "parse Shift+Home mods=SHIFT")
+	assert_eq(Keys.format_key_bind(vk, mods), "Shift+Home", "format Shift+Home")
+
+	vk, mods, err = Keys.parse_key_bind("Ctrl+T")
+	assert_eq(err, nil, "parse Ctrl+T err nil")
+	assert_eq(vk, 0x54, "parse Ctrl+T vk=T")
+	assert_eq(mods, Keys.KB_MOD_CTRL, "parse Ctrl+T mods=CTRL")
+	assert_eq(Keys.format_key_bind(vk, mods), "Ctrl+T", "format Ctrl+T")
+
+	vk, mods, err = Keys.parse_key_bind("Alt+Z")
+	assert_eq(err, nil, "parse Alt+Z err nil")
+	assert_eq(vk, 0x5A, "parse Alt+Z vk=Z")
+	assert_eq(mods, Keys.KB_MOD_ALT, "parse Alt+Z mods=ALT")
+	assert_eq(Keys.format_key_bind(vk, mods), "Alt+Z", "format Alt+Z")
+
+	vk, mods, err = Keys.parse_key_bind("LShift + LCtrl + T")
+	assert_eq(err, nil, "parse LShift+LCtrl+T err nil")
+	assert_eq(vk, 0x54, "parse LShift+LCtrl+T vk=T")
+	assert_eq(Keys.format_key_bind(vk, mods), "Ctrl+Shift+T", "canonical Ctrl+Shift+T order")
+
+	vk, mods, err = Keys.parse_key_bind("None")
+	assert_eq(err, nil, "parse None err nil")
+	assert_eq(vk, 0, "parse None vk=0")
+	assert_eq(mods, 0, "parse None mods=0")
+	assert_eq(Keys.format_key_bind(0, 3), "None", "format vk=0 ignores mods")
+
+	vk, mods, err = Keys.parse_key_bind("Shift+UnknownKey")
+	assert_eq(vk, nil, "reject invalid combo key")
+	assert_true(err ~= nil, "invalid combo returns error")
+
+	vk, mods, err = Keys.parse_key_bind("Z+T")
+	assert_eq(vk, nil, "reject non-modifier combo prefix")
+	assert_true(err ~= nil, "non-modifier prefix returns error")
+
+	-- Conflicts distinguish Z vs Alt+Z, while flagging duplicate Shift+Home
+	local c_ok = {
+		key_freeze = 0x5A,
+		key_slowmo = 0x5A,
+		key_mods = { slowmo = Keys.KB_MOD_ALT },
+	}
+	assert_eq(Keys.find_key_conflicts(c_ok).freeze, nil, "Z and Alt+Z do not conflict")
+	local c_dup = {
+		key_bm_save = 0x24,
+		key_vel_toggle = 0x24,
+		key_mods = { bm_save = Keys.KB_MOD_SHIFT, vel_toggle = Keys.KB_MOD_SHIFT },
+	}
+	assert_true(Keys.find_key_conflicts(c_dup).bm_save ~= nil, "duplicate Shift+Home conflicts")
+
+	-- Live INI round-trip preserves keyboard combos verbatim
+	local ini_in = "[Keybinds]\nfreeze = Shift+Home\nrewind = Ctrl+T\nslowmo = Alt+Z\npanic = Delete\n"
+	local cfg_rt, warnings = Ini.apply_to_config(ini_in, { key_mods = {} }, Keys)
+	assert_eq(#warnings, 0, "INI combo parse zero warnings")
+	assert_eq(cfg_rt.key_freeze, 0x24, "INI freeze vk=Home")
+	assert_eq(cfg_rt.key_mods.freeze, Keys.KB_MOD_SHIFT, "INI freeze mods=SHIFT")
+	assert_eq(cfg_rt.key_rewind, 0x54, "INI rewind vk=T")
+	assert_eq(cfg_rt.key_mods.rewind, Keys.KB_MOD_CTRL, "INI rewind mods=CTRL")
+	assert_eq(cfg_rt.key_slowmo, 0x5A, "INI slowmo vk=Z")
+	assert_eq(cfg_rt.key_mods.slowmo, Keys.KB_MOD_ALT, "INI slowmo mods=ALT")
+	assert_eq(cfg_rt.key_panic, 0x2E, "INI panic vk=Delete")
+	assert_eq(cfg_rt.key_mods.panic, nil, "INI panic plain single key has nil mods")
+	local ser = Ini.serialize(cfg_rt, Keys)
+	assert_true(string.find(ser, "freeze = Shift+Home", 1, true) ~= nil, "serialize freeze = Shift+Home")
+	assert_true(string.find(ser, "rewind = Ctrl+T", 1, true) ~= nil, "serialize rewind = Ctrl+T")
+	assert_true(string.find(ser, "slowmo = Alt+Z", 1, true) ~= nil, "serialize slowmo = Alt+Z")
+	assert_true(string.find(ser, "panic = Delete", 1, true) ~= nil, "serialize panic = Delete")
+
+	-- Live keyboard capture state machine tests
+	local down: { [number]: boolean } = {}
+	local pressed: { [number]: boolean } = {}
+	local function kd(k: number): boolean return down[k] == true end
+	local function kp(k: number): boolean return pressed[k] == true end
+	local function new_cap(t0: number)
+		return { start_s = t0, deadline_s = t0 + 5.0, wait_release = true, pending_mod_vk = 0, pending_mods = 0 }
+	end
+
+	-- 1. wait_release ignores Enter used to trigger capture, then binds single key Delete (for Panic!)
+	local cap = new_cap(1.0)
+	down[0x0D] = true
+	local st, bvk, bmod = Keys.step_kb_capture(cap, 1.01, kd, kp)
+	assert_eq(st, "pending", "wait_release ignores held Enter")
+	down[0x0D] = false
+	st = Keys.step_kb_capture(cap, 1.05, kd, kp)
+	assert_eq(st, "pending", "armed after Enter released")
+	down[0x2E] = true; pressed[0x2E] = true
+	st, bvk, bmod = Keys.step_kb_capture(cap, 1.10, kd, kp)
+	assert_eq(st, "bound", "Delete binds immediately")
+	assert_eq(bvk, 0x2E, "bound vk is Delete")
+	assert_eq(bmod, 0, "Delete has zero mods")
+	down[0x2E] = false; pressed[0x2E] = false
+
+	-- 2. Combo Shift+Home binds immediately
+	cap = new_cap(2.0)
+	Keys.step_kb_capture(cap, 2.01, kd, kp)
+	down[0xA0] = true -- LShift held
+	st = Keys.step_kb_capture(cap, 2.05, kd, kp)
+	assert_eq(st, "pending", "holding Shift stays pending for combo")
+	down[0x24] = true; pressed[0x24] = true
+	st, bvk, bmod = Keys.step_kb_capture(cap, 2.10, kd, kp)
+	assert_eq(st, "bound", "Shift+Home binds immediately")
+	assert_eq(bvk, 0x24, "Shift+Home vk=Home")
+	assert_eq(bmod, Keys.KB_MOD_SHIFT, "Shift+Home mods=SHIFT")
+	down[0xA0] = false; down[0x24] = false; pressed[0x24] = false
+
+	-- 3. Single modifier Alt tap-release binds Alt with mods=0
+	cap = new_cap(3.0)
+	Keys.step_kb_capture(cap, 3.01, kd, kp)
+	down[0xA4] = true
+	assert_eq(Keys.step_kb_capture(cap, 3.05, kd, kp), "pending", "Alt held pending")
+	down[0xA4] = false
+	st, bvk, bmod = Keys.step_kb_capture(cap, 3.10, kd, kp)
+	assert_eq(st, "bound", "Alt release binds Alt")
+	assert_eq(bvk, 0x12, "Alt vk=0x12")
+	assert_eq(bmod, 0, "Alt single-key mods=0")
+
+	-- 4. Esc cancels immediately
+	cap = new_cap(4.0)
+	pressed[0x1B] = true
+	assert_eq(Keys.step_kb_capture(cap, 4.05, kd, kp), "cancel", "Esc cancels capture")
+	pressed[0x1B] = false
+
+	-- 5. Timeout after 5.0s
+	cap = new_cap(5.0)
+	assert_eq(Keys.step_kb_capture(cap, 10.0, kd, kp), "timeout", "5s timeout cancels capture")
+
+	-- 6. wait_release drains stale just_pressed(Enter) even when key_down(Enter) is false
+	cap = new_cap(11.0)
+	pressed[0x0D] = true
+	st = Keys.step_kb_capture(cap, 11.02, kd, kp)
+	assert_eq(st, "pending", "stale just_pressed(Enter) keeps wait_release active")
+	assert_eq(cap.wait_release, true, "wait_release stays true while just_pressed latched")
+	pressed[0x0D] = false
+	st = Keys.step_kb_capture(cap, 11.05, kd, kp)
+	assert_eq(st, "pending", "wait_release clears once down & pressed both false")
+	assert_eq(cap.wait_release, false, "wait_release cleared")
+
+	-- 7. min_arm_s suppresses quick bounce/re-tap while Esc still cancels immediately
+	cap = new_cap(12.0)
+	cap.min_arm_s = 12.25
+	cap.wait_release = false
+	down[0x0D] = true; pressed[0x0D] = true
+	assert_eq(Keys.step_kb_capture(cap, 12.10, kd, kp), "pending", "min_arm_s blocks premature Enter capture")
+	pressed[0x1B] = true
+	assert_eq(Keys.step_kb_capture(cap, 12.12, kd, kp), "cancel", "Esc cancels during min_arm_s")
+	pressed[0x1B] = false
+	st, bvk, bmod = Keys.step_kb_capture(cap, 12.30, kd, kp)
+	assert_eq(st, "bound", "key binds cleanly after min_arm_s")
+	assert_eq(bvk, 0x0D, "Enter binds after min_arm_s when caller allows it")
+	assert_eq(bmod, 0, "Enter has zero mods")
+	down[0x0D] = false; pressed[0x0D] = false
+end
+
 test_vk_bidirectional_and_modifiers()
 test_capturable_vk_filter()
 test_pad_buttons_combos_and_modifiers()
@@ -791,5 +950,6 @@ test_ini_parse_edge_cases()
 test_ini_schema_and_roundtrip()
 test_ini_validation_warnings_and_aliases()
 test_alt_tap_guard()
+test_kb_combos_and_live_capture()
 
 print(string.format("test_keys_ini PASS (%d assertions passed, %d failed)", passed, failed))

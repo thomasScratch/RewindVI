@@ -134,6 +134,7 @@ mem::Hook g_clothJobHook{};
 mem::SrwLock g_lock;
 Table g_next;
 Table g_shown;
+std::atomic<bool> g_enabled{true};
 std::atomic<bool> g_any{false};
 
 mem::CritSec g_ownersLock;
@@ -779,7 +780,7 @@ uint8_t* skeletonOfWheelsRaw(uint8_t* wheels) noexcept {
 // ---- Hook detours ----
 
 uint8_t onPoseJob(uint8_t* job) {
-    if (g_any.load(std::memory_order_acquire)) {
+    if (g_enabled.load(std::memory_order_acquire) && g_any.load(std::memory_order_acquire)) {
         uint8_t* skeleton = nullptr;
         const uint16_t* places = nullptr;
         void* frame = nullptr;
@@ -791,9 +792,11 @@ uint8_t onPoseJob(uint8_t* job) {
                 ownerPtr = loadPod<void*>(job + kPoseJobOwnerOff);
             }) && skeleton != nullptr && isHeldPed(skeleton)) {
             mem::CritGuard lock(g_ownersLock);
-            FrameOwner& fo = g_owners[ownerPtr];
-            const uint32_t keepBytes = (fo.skeleton == skeleton) ? fo.bytes : 0u;
-            fo = FrameOwner{skeleton, places, frame, keepBytes};
+            if (g_any.load(std::memory_order_acquire)) {
+                FrameOwner& fo = g_owners[ownerPtr];
+                const uint32_t keepBytes = (fo.skeleton == skeleton) ? fo.bytes : 0u;
+                fo = FrameOwner{skeleton, places, frame, keepBytes};
+            }
         }
     }
     auto orig = reinterpret_cast<JobFn>(g_poseJobHook.orig);
@@ -803,7 +806,7 @@ uint8_t onPoseJob(uint8_t* job) {
 uint8_t onCopyJob(uint8_t* job) {
     auto orig = reinterpret_cast<JobFn>(g_copyJobHook.orig);
     if (orig == nullptr) return 0;
-    if (!g_any.load(std::memory_order_acquire)) {
+    if (!g_enabled.load(std::memory_order_acquire) || !g_any.load(std::memory_order_acquire)) {
         return orig(job);
     }
 
@@ -845,6 +848,9 @@ uint8_t onCopyJob(uint8_t* job) {
 uint8_t onClothJob(uint8_t* job) {
     auto orig = reinterpret_cast<JobFn>(g_clothJobHook.orig);
     if (orig == nullptr) return 0;
+    if (!g_enabled.load(std::memory_order_acquire)) {
+        return orig(job);
+    }
     if (g_any.load(std::memory_order_acquire)) {
         dressCloth(job);
     }
@@ -873,6 +879,7 @@ void onPass(uint8_t* skeleton, void* frame, void* places) {
     if (orig != nullptr) {
         orig(skeleton, frame, places);
     }
+    if (!g_enabled.load(std::memory_order_acquire)) return;
     g_passes.fetch_add(1, std::memory_order_relaxed);
     if (!g_any.load(std::memory_order_acquire)) return;
 
@@ -903,7 +910,7 @@ void onPostPass(void* animComp, float dt, void* ctx) {
     if (orig != nullptr) {
         orig(animComp, dt, ctx);
     }
-    if (skel == nullptr || !g_any.load(std::memory_order_acquire)) return;
+    if (skel == nullptr || !g_enabled.load(std::memory_order_acquire) || !g_any.load(std::memory_order_acquire)) return;
 
     Held held;
     {
@@ -922,7 +929,7 @@ void onWheels(uint8_t* wheels) {
     if (orig != nullptr) {
         orig(wheels);
     }
-    if (!g_any.load(std::memory_order_acquire)) return;
+    if (!g_enabled.load(std::memory_order_acquire) || !g_any.load(std::memory_order_acquire)) return;
 
     uint8_t* skel = skeletonOfWheelsRaw(wheels);
     if (skel == nullptr) return;
@@ -976,6 +983,27 @@ bool install() {
     return true;
 }
 
+void releaseBuffers() noexcept {
+    g_any.store(false, std::memory_order_release);
+    t_lastSkeleton = nullptr;
+    {
+        mem::UniqueLock lock(g_lock);
+        Table().swap(g_shown);
+        Table().swap(g_next);
+    }
+    {
+        mem::CritGuard lock(g_ownersLock);
+        std::unordered_map<const void*, FrameOwner>().swap(g_owners);
+    }
+    {
+        mem::CritGuard lock(g_cacheLock);
+        std::unordered_map<uint64_t, std::shared_ptr<const std::vector<uint16_t>>>().swap(g_boneIdCache);
+        std::unordered_map<uint64_t, std::shared_ptr<const std::vector<PartRef>>>().swap(g_partCache);
+    }
+    g_clothSpeed.store(1.0f, std::memory_order_release);
+    g_drift = DriftReport{};
+}
+
 void uninstall() {
     g_any.store(false, std::memory_order_release);
     g_clothJobHook.remove();
@@ -985,32 +1013,29 @@ void uninstall() {
     g_postPassHook.remove();
     g_passHook.remove();
     g_gameBase.store(0, std::memory_order_release);
-    t_lastSkeleton = nullptr;
+    releaseBuffers();
+}
 
-    {
-        mem::UniqueLock lock(g_lock);
-        g_shown.clear();
-        g_next.clear();
+void setEnabled(bool enabled) noexcept {
+    if (enabled) {
+        g_enabled.store(true, std::memory_order_release);
+        return;
     }
-    {
-        mem::CritGuard lock(g_ownersLock);
-        g_owners.clear();
-    }
-    {
-        mem::CritGuard lock(g_cacheLock);
-        g_boneIdCache.clear();
-        g_partCache.clear();
-    }
-    g_clothSpeed.store(1.0f, std::memory_order_release);
-    g_drift = DriftReport{};
+    g_enabled.store(false, std::memory_order_release);
+    releaseBuffers();
+}
+
+bool isEnabled() noexcept {
+    return g_enabled.load(std::memory_order_acquire);
 }
 
 void clothTime(float speed) {
+    if (!g_enabled.load(std::memory_order_acquire)) return;
     g_clothSpeed.store(speed, std::memory_order_release);
 }
 
 std::shared_ptr<const Pose> read(const Entity& e) {
-    if (!g_passHook.active) return nullptr;
+    if (!g_passHook.active || !g_enabled.load(std::memory_order_acquire)) return nullptr;
     static thread_local Bone objBones[kMaxBones];
     static thread_local Bone locBones[kMaxBones];
     static thread_local uint16_t rowToBone[kMaxBones];
@@ -1051,7 +1076,7 @@ std::shared_ptr<const Pose> read(const Entity& e) {
 }
 
 void hold(const Entity& e, std::shared_ptr<const Pose> pose, float weight) {
-    if (!g_passHook.active || !pose) return;
+    if (!g_passHook.active || !g_enabled.load(std::memory_order_acquire) || !pose) return;
     bool ped = false;
     uint8_t* skel = skeletonGuarded(e, &ped);
     if (skel != nullptr) {
@@ -1066,7 +1091,7 @@ void hold(const Entity& e, std::shared_ptr<const Pose> pose, float weight) {
 }
 
 void applyDirect(const Entity& e, const std::shared_ptr<const Pose>& pose) {
-    if (!g_passHook.active || !pose) return;
+    if (!g_passHook.active || !g_enabled.load(std::memory_order_acquire) || !pose) return;
     uint8_t* skel = skeletonGuarded(e);
     if (skel == nullptr) return;
     const Pose* rawPose = pose.get();
@@ -1076,6 +1101,7 @@ void applyDirect(const Entity& e, const std::shared_ptr<const Pose>& pose) {
 }
 
 void show() {
+    if (!g_enabled.load(std::memory_order_acquire)) return;
     bool any = false;
     {
         mem::UniqueLock lock(g_lock);

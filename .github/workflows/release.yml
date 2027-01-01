@@ -92,7 +92,7 @@ jobs:
           }
           if (-not (Test-X64MinGW)) { throw 'x86_64 MinGW-w64 gcc/g++/objdump still unavailable' }
           & ./tools/build_ini_bridge.ps1
-          & gcc -std=c11 -O2 -Wall -Wextra -Werror -o build/test_ini_bridge.exe tests/test_ini_bridge.c -lkernel32
+          & gcc -std=c11 -O2 -Wall -Wextra -Werror -o build/test_ini_bridge.exe tests/test_ini_bridge.c src/bridge/rewindvi_splitclock.c -lkernel32
           if ($LASTEXITCODE -ne 0) { throw "test_ini_bridge compile failed (exit $LASTEXITCODE)" }
           & ./build/test_ini_bridge.exe
           if ($LASTEXITCODE -ne 0) { throw "test_ini_bridge failed (exit $LASTEXITCODE)" }

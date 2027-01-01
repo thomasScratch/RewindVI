@@ -636,13 +636,13 @@ function M.new(deps: any)
 	end
 
 	local self = {
+		enabled = (cfg.rewind_enabled ~= false),
 		rewinding = false,
 		active = false,
 		t_cursor = 0.0,
 		t_clock = 0.0,
 		t_began = 0.0,
 		speed_idx = speed_idx,
-		anim_mode = (cfg.rewind_anim_mode == "frozen") and "frozen" or "kinematic_vel",
 		self_ped = nil :: any,
 		self_mover = nil :: any,
 		self_is_veh = false,
@@ -1952,6 +1952,12 @@ function M.new(deps: any)
 	-- ---- Public API ----
 
 	function self:reset_history(reason: string?)
+		if not self.enabled then
+			if type(timeline.release) == "function" then
+				timeline:release()
+			end
+			return
+		end
 		local _, _, total = timeline:counts()
 		local had_data = (total > 0) or (#tracked_list > 0)
 		if reason ~= nil and #reason > 0 and had_data then
@@ -2004,16 +2010,100 @@ function M.new(deps: any)
 		return speeds[self.speed_idx]
 	end
 
-	function self:get_anim_mode(): string
-		return self.anim_mode
+	function self:is_enabled(): boolean
+		return self.enabled == true
 	end
 
-	function self:set_anim_mode(mode: string): string
-		if mode == "kinematic_vel" or mode == "frozen" then
-			self.anim_mode = mode
-			cfg.rewind_anim_mode = mode
+	function self:set_enabled(on: boolean): boolean
+		local want = (on == true)
+		local prev = (self.enabled == true)
+		cfg.rewind_enabled = want
+		if want == prev then
+			if not want and type(timeline.release) == "function" then
+				local _, _, tot = timeline:counts()
+				local bytes = if type(timeline.memory_bytes) == "function" then timeline:memory_bytes() else 0
+				if tot > 0 or bytes > 0 then
+					timeline:release()
+				end
+			end
+			return self.enabled
 		end
-		return self.anim_mode
+		if not want then
+			if self.rewinding then
+				pcall(self.force_cleanup, self)
+			else
+				pcall(give_view_back, true)
+				pcall(restore_wanted_calm, self.self_ped or self.player_ped)
+				pcall(release_deaf_peds)
+				clear_ephemeral()
+			end
+			self.enabled = false
+			-- Drop transient tracking maps and release packed ringbuf slabs so GC frees everything.
+			tracked = {}
+			tracked_list = {}
+			wheels_protected = {}
+			dmg_cache = {}
+			active_list = {}
+			whole = {}
+			put_out = {}
+			deaf = {}
+			push_queue = {}
+			start_queue = {}
+			table.clear(pinned_keys)
+			table.clear(pass_objs)
+			table.clear(pass_close)
+			table.clear(pass_far)
+			table.clear(pass_stale)
+			table.clear(prune_stale)
+			table.clear(ingest_pool)
+			table.clear(ingest_cands)
+			table.clear(enter_veh_entries)
+			table.clear(enter_obj_entries)
+			table.clear(enter_ped_entries)
+			table.clear(exit_veh_entries)
+			table.clear(apply_player_out)
+			table.clear(apply_ent_out)
+			table.clear(apply_veh_out)
+			table.clear(exit_ped_out)
+			table.clear(exit_veh_out)
+			table.clear(exit_obj_out)
+			table.clear(look_back_out)
+			table.clear(shot_out)
+			if lo_out.ammo ~= nil then
+				table.clear(lo_out.ammo)
+			end
+			table.clear(mom_out)
+			has_last_pos = false
+			self.self_ped = nil
+			self.self_mover = nil
+			self.self_is_veh = false
+			self.self_model = 0
+			self.player_ped = nil
+			self.player_model = 0
+			self.seat_now = nil
+			last_player_veh = nil
+			self.t_began = self.t_clock
+			last_loadout_t = -1e9
+			last_moment_t = -1e9
+			last_scan_t = -1e9
+			last_trim_t = -1e9
+			far_turn = 1
+			if type(timeline.release) == "function" then
+				timeline:release()
+			elseif type(timeline.reset) == "function" then
+				timeline:reset()
+			end
+		else
+			self.enabled = true
+			has_last_pos = false
+			self.t_began = self.t_clock
+			last_loadout_t = -1e9
+			last_moment_t = -1e9
+			last_scan_t = -1e9
+			last_trim_t = -1e9
+			far_turn = 1
+		end
+		return self.enabled
 	end
 
 	function self:is_rewinding(): boolean
@@ -2057,7 +2147,7 @@ function M.new(deps: any)
 	end
 
 	function self:on_world_entities(veh_list: any, ped_list: any, obj_list: any, seq: number?, player_ped: any?): number
-		if self.rewinding then
+		if (not self.enabled) or self.rewinding then
 			return 0
 		end
 		if is_finite(seq) and seq > 0 then
@@ -2096,7 +2186,7 @@ function M.new(deps: any)
 		bm_jump: boolean?,
 		_frozen_bound: boolean?
 	): boolean
-		if self.rewinding then
+		if (not self.enabled) or self.rewinding then
 			return false
 		end
 		local safe_dt = is_finite(dt) and m_clamp(dt, 0.0, K_MAX_DT) or 0.0
@@ -2250,6 +2340,9 @@ function M.new(deps: any)
 	end
 
 	function self:enter(_segment_id: number?, player_ped: any, mover: any?, is_veh: boolean?): (boolean, string?)
+		if not self.enabled then
+			return false, "rewind_disabled"
+		end
 		if self.rewinding then
 			return false, "already_rewinding"
 		end
@@ -2373,7 +2466,7 @@ function M.new(deps: any)
 	end
 
 	function self:tick(dt: number, speed_mult: number?): (boolean, string?)
-		if not self.rewinding then
+		if (not self.enabled) or (not self.rewinding) then
 			return false, "not_rewinding"
 		end
 		local ped = self.self_ped
@@ -2657,7 +2750,7 @@ function M.new(deps: any)
 	end
 
 	function self:post_exit_step(dt: number)
-		if self.rewinding then
+		if (not self.enabled) or self.rewinding then
 			return
 		end
 		local safe_dt = (is_finite(dt) and dt > 0.0) and dt or 0.0
@@ -2721,6 +2814,10 @@ function M.new(deps: any)
 		clear_ephemeral()
 		self.rewinding = false
 		self.active = false
+	end
+
+	if (not self.enabled) and type(timeline.release) == "function" then
+		timeline:release()
 	end
 
 	return self

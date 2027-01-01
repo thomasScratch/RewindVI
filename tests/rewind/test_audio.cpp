@@ -166,6 +166,56 @@ int main() {
         const Stats st = stats();
         check("processChannelForTest records callbacks/channels/streams",
               st.callbacks == 1 && st.channels >= 1 && st.streams >= 1 && st.secondsRecorded > 0.01);
+        check("allocatedBytes reflects active 48 kHz 16 s ring",
+              allocatedBytes() == static_cast<size_t>(kSampleRate * kRingSeconds) * sizeof(float));
+
+        // Disabling releases ring storage and turns callbacks into no-op pass-throughs.
+        setEnabled(false);
+        check("setEnabled(false) frees audio ring storage",
+              !isEnabled() && allocatedBytes() == 0 && stats().secondsRecorded == 0.0 && stats().callbacks == 0);
+        std::vector<float> pass(128, 3.25f);
+        processChannelForTest(&s0, pass.data(), static_cast<uint32_t>(pass.size() * sizeof(float)), 0);
+        check("disabled processChannelForTest passes through without realloc",
+              pass[0] == 3.25f && pass[127] == 3.25f && allocatedBytes() == 0 && stats().callbacks == 0);
+
+        // Re-enabling lazily allocates again on fresh history.
+        setEnabled(true);
+        check("setEnabled(true) re-enables cleanly", isEnabled() && allocatedBytes() == 0);
+        processChannelForTest(&s0, ch.data(), static_cast<uint32_t>(ch.size() * sizeof(float)), 0);
+        check("re-enabled audio lazily reallocates and records",
+              allocatedBytes() == static_cast<size_t>(kSampleRate * kRingSeconds) * sizeof(float) &&
+              stats().secondsRecorded > 0.01);
+
+        // Concurrent audio-thread writes vs disable/enable toggles (Win32 CreateThread avoids winpthread).
+        struct ThreadCtx {
+            std::atomic<bool> stop{false};
+            int streamToken = 0;
+        } ctx;
+        auto threadProc = [](LPVOID param) -> DWORD {
+            auto* c = static_cast<ThreadCtx*>(param);
+            float buf[64]{};
+            for (int i = 0; i < 64; ++i) buf[i] = 1.0f;
+            while (!c->stop.load(std::memory_order_acquire)) {
+                processChannelForTest(&c->streamToken, buf, sizeof(buf), 0);
+            }
+            return 0;
+        };
+        HANDLE worker = CreateThread(nullptr, 0, threadProc, &ctx, 0, nullptr);
+        check("concurrent stress worker started", worker != nullptr);
+        if (worker != nullptr) {
+            for (int i = 0; i < 25; ++i) {
+                setEnabled(false);
+                setEnabled(true);
+            }
+            setEnabled(false);
+            ctx.stop.store(true, std::memory_order_release);
+            WaitForSingleObject(worker, 5000);
+            CloseHandle(worker);
+        }
+        check("post-stress disabled state stays freed with zero leak",
+              !isEnabled() && allocatedBytes() == 0 && stats().callbacks == 0);
+
+        setEnabled(true);
         uninstall();
     }
 

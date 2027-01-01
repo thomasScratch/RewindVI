@@ -758,16 +758,21 @@ static void test_menu_lock_and_world_scan_helpers(void) {
 
 /* ---- Mock ViceHook ViceMenu host for offline unit testing ---- */
 typedef struct mock_vm_item {
+    int            page;
     int            kind;
     char           label[128];
+    const char    *label_ptr;
     char           options[256];
     int            value, min, max, step;
+    int            link;
     VhMenuCallback callback;
     void          *ctx;
 } mock_vm_item;
 
 static struct {
     int          page_add_calls;
+    int          page_ids[8];
+    char         page_titles[8][128];
     int          item_add_calls;
     int          item_set_calls;
     int          page_open_calls;
@@ -775,7 +780,7 @@ static struct {
     int          emit_calls;
     int          last_page_id;
     char         page_title[128];
-    mock_vm_item items[64];
+    mock_vm_item items[128];
     char         last_evt_name[64];
     char         last_evt_json[512];
     bool         sync_fire_loopback;
@@ -789,25 +794,42 @@ static void mock_vm_reset(void) {
 
 static int mock_menuPageAdd(HMODULE mod, const char *title) {
     (void)mod;
-    g_mock_vm.page_add_calls++;
-    g_mock_vm.last_page_id = 7;
-    if (title) {
+    int idx = g_mock_vm.page_add_calls++;
+    int pid = 7 + idx;
+    g_mock_vm.last_page_id = pid;
+    if (idx < 8) {
+        g_mock_vm.page_ids[idx] = pid;
+        if (title) {
+            size_t n = strlen(title);
+            if (n >= sizeof(g_mock_vm.page_titles[idx])) n = sizeof(g_mock_vm.page_titles[idx]) - 1u;
+            memcpy(g_mock_vm.page_titles[idx], title, n);
+            g_mock_vm.page_titles[idx][n] = '\0';
+        }
+    }
+    if (idx == 0 && title) {
         size_t n = strlen(title);
         if (n >= sizeof(g_mock_vm.page_title)) n = sizeof(g_mock_vm.page_title) - 1u;
         memcpy(g_mock_vm.page_title, title, n);
         g_mock_vm.page_title[n] = '\0';
     }
-    return g_mock_vm.last_page_id;
+    return pid;
 }
 
 static int mock_menuItemAdd(int page, const VhMenuItem *item) {
-    if (page != g_mock_vm.last_page_id || !item || item->size != sizeof(VhMenuItem)) {
+    bool valid_page = false;
+    for (int i = 0; i < g_mock_vm.page_add_calls && i < 8; ++i) {
+        if (g_mock_vm.page_ids[i] == page) { valid_page = true; break; }
+    }
+    if (!valid_page || !item || item->size != sizeof(VhMenuItem)) {
         return -1;
     }
     int idx = g_mock_vm.item_add_calls++;
-    if (idx >= 64) return -1;
+    if (idx >= 96) return -1;
     mock_vm_item *dst = &g_mock_vm.items[idx];
+    dst->page = page;
     dst->kind = item->kind;
+    dst->label_ptr = item->label;
+    dst->link = item->link;
     if (item->label) {
         size_t n = strlen(item->label);
         if (n >= sizeof(dst->label)) n = sizeof(dst->label) - 1u;
@@ -830,7 +852,7 @@ static int mock_menuItemAdd(int page, const VhMenuItem *item) {
 }
 
 static BOOL mock_menuItemSet(int page, int item, int value) {
-    if (page != g_mock_vm.last_page_id || item < 0 || item >= g_mock_vm.item_add_calls) {
+    if (item < 0 || item >= g_mock_vm.item_add_calls || g_mock_vm.items[item].page != page) {
         return FALSE;
     }
     g_mock_vm.item_set_calls++;
@@ -913,6 +935,17 @@ static int find_mock_item_by_label(const char *label) {
     return -1;
 }
 
+static int find_mock_item_on_page_prefix(int page, const char *prefix) {
+    size_t plen = strlen(prefix);
+    for (int i = 0; i < g_mock_vm.item_add_calls; ++i) {
+        if (g_mock_vm.items[i].page == page &&
+            strncmp(g_mock_vm.items[i].label, prefix, plen) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
 static void test_vicemenu_registration_sync_and_callbacks(void) {
     rvi_vm_state st;
     rvi_vm_ops ops = {
@@ -948,11 +981,11 @@ static void test_vicemenu_registration_sync_and_callbacks(void) {
     CHECK(!rvi_vm_should_subscribe_events(RVI_UI_MODE_VICEMENU, &st),
           "vicemenu without registered page skips menu_sync/menu_open subscriptions");
 
-    /* 3. ui_mode = vicemenu registers exact page & items (and NO ui_mode item!) */
+    /* 3. ui_mode = vicemenu registers 3 pages: RewindVI + Keyboard Binds + Gamepad Binds (NO flat dropdowns!) */
     mock_vm_reset();
     g_mock_vm.ops = ops;
     g_mock_vm.active_state = &st;
-    CHECK(rvi_vm_register_page(NULL, RVI_UI_MODE_VICEMENU, &ops, &st, NULL), "vicemenu registers page");
+    CHECK(rvi_vm_register_page(NULL, RVI_UI_MODE_VICEMENU, &ops, &st, NULL), "vicemenu registers pages");
     CHECK(rvi_vm_should_subscribe_events(RVI_UI_MODE_VICEMENU, &st),
           "vicemenu with registered page subscribes to menu_sync/menu_open");
     {
@@ -961,10 +994,40 @@ static void test_vicemenu_registration_sync_and_callbacks(void) {
               strcmp(ready_buf, "{\"ok\":true,\"frame_guard\":true,\"pad_nav\":true,\"key_block\":true,\"world_scan\":true,\"vm_page\":true}") == 0,
               "menu_lock_ready reports exact JSON with vm_page=true when page registered");
     }
-    CHECK(g_mock_vm.page_add_calls == 1 && strcmp(g_mock_vm.page_title, "RewindVI") == 0, "page title is RewindVI");
-    CHECK(g_mock_vm.item_add_calls == (int)RVI_VM_ITEM_COUNT, "all expected items registered");
+    CHECK(g_mock_vm.page_add_calls == 3, "registers 3 pages (main + kb + gp)");
+    CHECK(strcmp(g_mock_vm.page_titles[0], "RewindVI") == 0, "main page title is RewindVI");
+    CHECK(strcmp(g_mock_vm.page_titles[1], "RewindVI - Keyboard Binds") == 0, "kb subpage title exact");
+    CHECK(strcmp(g_mock_vm.page_titles[2], "RewindVI - Gamepad Binds") == 0, "gp subpage title exact");
+    CHECK(st.page_id == 7 && st.kb_page_id == 8 && st.gp_page_id == 9, "3 distinct positive page IDs");
+
+    /* Main page has Keyboard Binds & Gamepad Binds links, and ZERO old dropdown/selector rows! */
     CHECK(find_mock_item_by_label("UI Mode") == -1 && find_mock_item_by_label("ui_mode") == -1,
           "no ui_mode toggle exposed on ViceMenu page");
+    CHECK(find_mock_item_by_label("Rewind Anim") == -1 &&
+          rvi_vm_find_def_by_key("rewind_anim_mode", 16u) == RVI_VM_ITEM_COUNT,
+          "Rewind Anim / rewind_anim_mode absent");
+    CHECK(find_mock_item_by_label("Key: Menu") == -1 && find_mock_item_by_label("Key: Time Stop") == -1,
+          "no flat key_* dropdown rows on main page");
+    CHECK(find_mock_item_by_label("Pad Action Target") == -1 &&
+          find_mock_item_by_label("Capture Pad Combo (5s)") == -1 &&
+          find_mock_item_by_label("Clear Pad Combo") == -1,
+          "no old pad_target/capture_pad/clear_pad selector on main page");
+    {
+        int idx_rw_spd = find_mock_item_by_label("Rewind Speed");
+        int idx_rw_en  = find_mock_item_by_label("Rewind Enabled");
+        CHECK(idx_rw_spd >= 0 && idx_rw_en == idx_rw_spd + 1 &&
+              g_mock_vm.items[idx_rw_en].kind == VH_ITEM_TOGGLE &&
+              g_mock_vm.items[idx_rw_en].value == 1,
+              "Rewind Enabled toggle intact in former Rewind Anim slot defaulting to 1");
+    }
+    int idx_kb_link = find_mock_item_by_label("Keyboard Binds");
+    int idx_gp_link = find_mock_item_by_label("Gamepad Binds");
+    CHECK(idx_kb_link >= 0 && g_mock_vm.items[idx_kb_link].kind == VH_ITEM_LINK &&
+          g_mock_vm.items[idx_kb_link].link == st.kb_page_id && g_mock_vm.items[idx_kb_link].page == st.page_id,
+          "Keyboard Binds link points to kb_page_id");
+    CHECK(idx_gp_link >= 0 && g_mock_vm.items[idx_gp_link].kind == VH_ITEM_LINK &&
+          g_mock_vm.items[idx_gp_link].link == st.gp_page_id && g_mock_vm.items[idx_gp_link].page == st.page_id,
+          "Gamepad Binds link points to gp_page_id");
     CHECK(find_mock_item_by_label("Dev HUD") >= 0, "Dev HUD item present");
     CHECK(find_mock_item_by_label("Slow-Mo Speed") >= 0, "Slow-Mo Speed item present");
     CHECK(find_mock_item_by_label("Return Velocity") >= 0, "Return Velocity item present");
@@ -975,90 +1038,119 @@ static void test_vicemenu_registration_sync_and_callbacks(void) {
     CHECK(find_mock_item_by_label("Time Stop Mode") == -1 && find_mock_item_by_label("Freeze World On Stop") == -1,
           "legacy Time Stop Mode / Freeze World On Stop items removed");
     CHECK(find_mock_item_by_label("Repair Vehicle Fully") >= 0, "bm_post_repair_vehicle item present");
-    CHECK(find_mock_item_by_label("Restore Player Health") >= 0, "bm_post_heal_player item present");
-    CHECK(find_mock_item_by_label("Clear Wanted Level") >= 0, "bm_post_clear_wanted item present");
-    CHECK(find_mock_item_by_label("Refill Stamina") >= 0, "bm_post_refill_stamina item present");
-    CHECK(find_mock_item_by_label("Refill Focus") >= 0, "bm_post_refill_focus item present");
-    CHECK(find_mock_item_by_label("Extinguish Fire") >= 0, "bm_post_extinguish_fire item present");
     CHECK(find_mock_item_by_label("Flip Vehicle Upright") >= 0, "bm_post_flip_upright item present");
+    CHECK(find_mock_item_by_label("Keybinds") >= 0, "Keybinds header present");
     CHECK(find_mock_item_by_label("Save Config") >= 0, "save action present");
     CHECK(find_mock_item_by_label("Reload Config") >= 0, "reload action present");
     CHECK(find_mock_item_by_label("Reset Defaults") >= 0, "reset action present");
-    CHECK(find_mock_item_by_label("Keybinds") >= 0, "Keybinds header present");
-    CHECK(find_mock_item_by_label("Key: Menu") >= 0, "Key: Menu present");
-    CHECK(find_mock_item_by_label("Key: Time Stop") >= 0, "Key: Time Stop present");
-    CHECK(find_mock_item_by_label("Key: Shift Modifier") >= 0, "Key: Shift Modifier present");
-    CHECK(find_mock_item_by_label("Pad Action Target") >= 0, "Pad Action Target present");
-    CHECK(find_mock_item_by_label("Capture Pad Combo (5s)") >= 0, "Capture Pad Combo present");
-    CHECK(find_mock_item_by_label("Clear Pad Combo") >= 0, "Clear Pad Combo present");
-    CHECK(strcmp(RVI_VM_KEY_NAMES[0], "None") == 0 && strcmp(RVI_VM_KEY_NAMES[1], "A") == 0 &&
-          strcmp(RVI_VM_KEY_NAMES[26], "Z") == 0 && strcmp(RVI_VM_KEY_NAMES[27], "0") == 0 &&
-          strcmp(RVI_VM_KEY_NAMES[36], "9") == 0 && strcmp(RVI_VM_KEY_NAMES[37], "F1") == 0 &&
-          strcmp(RVI_VM_KEY_NAMES[60], "F24") == 0 && strcmp(RVI_VM_KEY_NAMES[61], "Left") == 0 &&
-          strcmp(RVI_VM_KEY_NAMES[76], "Alt") == 0 && strcmp(RVI_VM_KEY_NAMES[82], "Backslash") == 0 &&
-          strcmp(RVI_VM_KEY_NAMES[104], "NumpadDiv") == 0,
-          "105-entry key choice table spot-checked");
-    {
-        /* Verify RVI_VM_KEY_OPTIONS matches RVI_VM_KEY_NAMES joined by '\n' exactly. */
-        const char *p = RVI_VM_KEY_OPTIONS;
-        int n = 0;
-        bool opt_ok = true;
-        while (n < RVI_VM_KEY_OPT_COUNT) {
-            size_t elen = strlen(RVI_VM_KEY_NAMES[n]);
-            if (strncmp(p, RVI_VM_KEY_NAMES[n], elen) != 0) { opt_ok = false; break; }
-            p += elen;
-            if (n + 1 < RVI_VM_KEY_OPT_COUNT) {
-                if (*p != '\n') { opt_ok = false; break; }
-                p++;
-            } else if (*p != '\0') {
-                opt_ok = false;
-            }
-            n++;
-        }
-        CHECK(opt_ok && n == 105, "RVI_VM_KEY_OPTIONS matches 105 RVI_VM_KEY_NAMES");
-    }
 
-    /* 3b. Seed ViceMenu from RewindVI.ini before register */
+    /* Verify exact item counts per page: main=26, kb=1+14*2+3=32, gp=1+13*2+3=30 -> 88 total. */
     {
-        int seeded[RVI_VM_ITEM_COUNT];
+        int n_main = 0, n_kb = 0, n_gp = 0;
+        for (int i = 0; i < g_mock_vm.item_add_calls; ++i) {
+            if (g_mock_vm.items[i].page == st.page_id) n_main++;
+            else if (g_mock_vm.items[i].page == st.kb_page_id) n_kb++;
+            else if (g_mock_vm.items[i].page == st.gp_page_id) n_gp++;
+        }
+        CHECK(n_main == (int)RVI_VM_ITEM_COUNT && n_kb == (int)(RVI_VM_KB_COUNT * 2u + 4u) && n_gp == (int)(RVI_VM_GP_COUNT * 2u + 4u),
+              "exact item counts on main, keyboard, and gamepad pages");
+    }
+    CHECK(find_mock_item_on_page_prefix(st.kb_page_id, "Back") >= 0, "KB page has Back button");
+    CHECK(st.kb_val_ids[0] >= 0 && g_mock_vm.items[st.kb_val_ids[0]].kind == VH_ITEM_CHOICE &&
+          g_mock_vm.items[st.kb_val_ids[0]].value == rvi_vm_kb_str_to_idx("Backslash", 9u),
+          "KB Menu live choice defaults to Backslash");
+    CHECK(find_mock_item_on_page_prefix(st.kb_page_id, "  Set Menu") >= 0, "KB page has Set Menu button");
+    CHECK(find_mock_item_on_page_prefix(st.kb_page_id, "  Set Time Stop") >= 0, "KB page has Set Time Stop button");
+    CHECK(find_mock_item_on_page_prefix(st.kb_page_id, "  Set Shift Modifier") >= 0, "KB page has Set Shift Modifier button");
+    CHECK(find_mock_item_on_page_prefix(st.kb_page_id, "Clear Key Target") >= 0, "KB page has Clear Key Target");
+    CHECK(find_mock_item_on_page_prefix(st.kb_page_id, "Clear Selected Key") >= 0, "KB page has Clear Selected Key");
+
+    CHECK(find_mock_item_on_page_prefix(st.gp_page_id, "Back") >= 0, "GP page has Back button");
+    CHECK(st.gp_val_ids[0] >= 0 && g_mock_vm.items[st.gp_val_ids[0]].kind == VH_ITEM_CHOICE &&
+          g_mock_vm.items[st.gp_val_ids[0]].value == rvi_vm_gp_str_to_idx("LB+RS", 5u),
+          "GP Menu live choice defaults to LB+RS");
+    CHECK(st.gp_val_ids[12] >= 0 && g_mock_vm.items[st.gp_val_ids[12]].value == rvi_vm_gp_str_to_idx("LB+RB+BACK", 10u),
+          "GP order-independent match RB+LB+BACK == LB+RB+BACK");
+    CHECK(find_mock_item_on_page_prefix(st.gp_page_id, "  Set Menu") >= 0, "GP page has Set Menu button");
+    CHECK(find_mock_item_on_page_prefix(st.gp_page_id, "  Set Time Stop") >= 0, "GP page has Set Time Stop button");
+    CHECK(find_mock_item_on_page_prefix(st.gp_page_id, "  Set Panic Reset") >= 0, "GP page has Set Panic Reset button");
+    CHECK(find_mock_item_on_page_prefix(st.gp_page_id, "Clear Pad Target") >= 0, "GP page has Clear Pad Target");
+    CHECK(find_mock_item_on_page_prefix(st.gp_page_id, "Clear Selected Pad") >= 0, "GP page has Clear Selected Pad");
+
+    /* 3b. Seed ViceMenu from RewindVI.ini incl. keyboard combo + gamepad combo + legacy anim_mode */
+    {
+        rvi_vm_seed seed;
+        size_t rw_en_def = rvi_vm_find_def_by_key("rewind_enabled", 14u);
+        CHECK(rw_en_def < RVI_VM_ITEM_COUNT && RVI_VM_ITEMS[rw_en_def].def_val == 1,
+              "rewind_enabled def present with default 1");
+        rvi_vm_seed_from_ini_full(NULL, 0u, &seed);
+        CHECK(seed.vals[rw_en_def] == 1, "seed default rewind_enabled=1");
+
         const char *ini_sample =
             "[General]\ndev_hud_visible=false\npreserve_velocity=false\n"
             "[SlowMo]\nbackend=focus\nspeed=0.55\n"
             "[TimeStop]\nbackend=hardstop\nauto_fallback=false\n"
-            "[Rewind]\nspeed_idx=4\nanim_mode=frozen\n"
+            "[Rewind]\nspeed_idx=4\nanim_mode=frozen\nenabled=false\n"
             "[Bookmark]\nslot=8\nin_veh_policy=exit_vehicle\npost_clear_wanted=true\n"
-            "[Keybinds]\nfreeze=PageUp\nslowmo=PageDown\nrewind_down=LBracket\nrewind_up=RBracket\npanic=Del\n";
-        rvi_vm_seed_from_ini(ini_sample, strlen(ini_sample), seeded);
-        CHECK(seeded[rvi_vm_find_def_by_key("dev_hud_visible", 15u)] == 0, "seed dev_hud_visible=false");
-        CHECK(seeded[rvi_vm_find_def_by_key("slowmo_speed", 12u)] == 55, "seed slowmo_speed=55");
-        CHECK(seeded[rvi_vm_find_def_by_key("slowmo_backend", 14u)] == 1, "seed slowmo_backend=focus");
-        CHECK(seeded[rvi_vm_find_def_by_key("preserve_velocity", 17u)] == 0, "seed preserve_velocity=false");
-        CHECK(seeded[rvi_vm_find_def_by_key("rewind_speed_idx", 16u)] == 3, "seed rewind_speed_idx=4 -> 3");
-        CHECK(seeded[rvi_vm_find_def_by_key("rewind_anim_mode", 16u)] == 1, "seed rewind_anim_mode=frozen");
-        CHECK(seeded[rvi_vm_find_def_by_key("ts_backend", 10u)] == 1, "seed ts_backend=hardstop");
-        CHECK(seeded[rvi_vm_find_def_by_key("ts_auto_fallback", 16u)] == 0, "seed ts_auto_fallback=false");
-        CHECK(seeded[rvi_vm_find_def_by_key("bookmark_slot", 13u)] == 8, "seed bookmark_slot=8");
-        CHECK(seeded[rvi_vm_find_def_by_key("bookmark_in_veh_policy", 22u)] == 1, "seed bookmark_in_veh_policy=exit_vehicle");
-        CHECK(seeded[rvi_vm_find_def_by_key("bm_post_clear_wanted", 20u)] == 1, "seed bm_post_clear_wanted=true");
-        CHECK(seeded[rvi_vm_find_def_by_key("key_freeze", 10u)] == 65, "seed key_freeze=PageUp(65)");
-        CHECK(seeded[rvi_vm_find_def_by_key("key_slowmo", 10u)] == 66, "seed key_slowmo=PageDown(66)");
-        CHECK(seeded[rvi_vm_find_def_by_key("key_speed_down", 14u)] == 81, "seed key_speed_down=LBracket(81)");
-        CHECK(seeded[rvi_vm_find_def_by_key("key_speed_up", 12u)] == 83, "seed key_speed_up=RBracket(83)");
-        CHECK(seeded[rvi_vm_find_def_by_key("key_panic", 9u)] == 69, "seed key_panic alias Del -> Delete(69)");
-        bool all_keys_ok = true;
-        for (int ki = 0; ki < RVI_VM_KEY_OPT_COUNT; ++ki) {
-            if (rvi_vm_key_name_to_idx(RVI_VM_KEY_NAMES[ki], strlen(RVI_VM_KEY_NAMES[ki])) != ki) {
-                all_keys_ok = false;
-            }
-        }
-        CHECK(all_keys_ok, "rvi_vm_key_name_to_idx round-trips all 105 mixed-case key names");
+            "[Keybinds]\nfreeze=Shift+Home\nslowmo=Alt+Z\nrewind_down=LBracket\nrewind_up=RBracket\npanic=Del\ndev_hud=Unbound\n"
+            "[Gamepad]\nfreeze=RB+X\nslowmo=LB+Y\npanic=None\n";
+        rvi_vm_seed_from_ini_full(ini_sample, strlen(ini_sample), &seed);
+        CHECK(seed.vals[rvi_vm_find_def_by_key("dev_hud_visible", 15u)] == 0, "seed dev_hud_visible=false");
+        CHECK(seed.vals[rvi_vm_find_def_by_key("slowmo_speed", 12u)] == 55, "seed slowmo_speed=55");
+        CHECK(seed.vals[rvi_vm_find_def_by_key("slowmo_backend", 14u)] == 1, "seed slowmo_backend=focus");
+        CHECK(seed.vals[rvi_vm_find_def_by_key("preserve_velocity", 17u)] == 0, "seed preserve_velocity=false");
+        CHECK(seed.vals[rvi_vm_find_def_by_key("rewind_speed_idx", 16u)] == 3, "seed rewind_speed_idx=4 -> 3");
+        CHECK(seed.vals[rw_en_def] == 0, "seed [Rewind] enabled=false -> rewind_enabled=0 (anim_mode ignored)");
+        CHECK(seed.vals[rvi_vm_find_def_by_key("ts_backend", 10u)] == 1, "seed ts_backend=hardstop");
+        CHECK(seed.vals[rvi_vm_find_def_by_key("ts_auto_fallback", 16u)] == 0, "seed ts_auto_fallback=false");
+        CHECK(seed.vals[rvi_vm_find_def_by_key("bookmark_slot", 13u)] == 8, "seed bookmark_slot=8");
+        CHECK(seed.vals[rvi_vm_find_def_by_key("bookmark_in_veh_policy", 22u)] == 1, "seed bookmark_in_veh_policy=exit_vehicle");
+        CHECK(seed.vals[rvi_vm_find_def_by_key("bm_post_clear_wanted", 20u)] == 1, "seed bm_post_clear_wanted=true");
+        CHECK(strcmp(seed.kb_vals[rvi_vm_find_bind_by_action(RVI_VM_KB_BINDS, RVI_VM_KB_COUNT, "freeze", 6u)], "Shift+Home") == 0,
+              "seed KB combo freeze=Shift+Home");
+        CHECK(strcmp(seed.kb_vals[rvi_vm_find_bind_by_action(RVI_VM_KB_BINDS, RVI_VM_KB_COUNT, "slowmo", 6u)], "Alt+Z") == 0,
+              "seed KB combo slowmo=Alt+Z");
+        CHECK(strcmp(seed.kb_vals[rvi_vm_find_bind_by_action(RVI_VM_KB_BINDS, RVI_VM_KB_COUNT, "rewind_down", 11u)], "LBracket") == 0,
+              "seed KB rewind_down=LBracket");
+        CHECK(strcmp(seed.kb_vals[rvi_vm_find_bind_by_action(RVI_VM_KB_BINDS, RVI_VM_KB_COUNT, "dev_hud", 7u)], "None") == 0,
+              "seed KB Unbound -> None");
+        CHECK(strcmp(seed.gp_vals[rvi_vm_find_bind_by_action(RVI_VM_GP_BINDS, RVI_VM_GP_COUNT, "freeze", 6u)], "RB+X") == 0,
+              "seed GP combo freeze=RB+X");
+        CHECK(strcmp(seed.gp_vals[rvi_vm_find_bind_by_action(RVI_VM_GP_BINDS, RVI_VM_GP_COUNT, "panic", 5u)], "None") == 0,
+              "seed GP panic=None");
+
+        /* Confirm seeded page registration sets live VH_ITEM_CHOICE values straight into menuItemAdd! */
+        rvi_vm_state seeded_st;
+        mock_vm_reset();
+        CHECK(rvi_vm_register_page_seeded(NULL, RVI_UI_MODE_VICEMENU, &ops, &seeded_st, NULL, &seed),
+              "seeded register succeeds");
+        CHECK(g_mock_vm.items[seeded_st.kb_val_ids[1]].value == RVI_VM_KB_IDX_SHIFT_COMBO,
+              "seeded KB Time Stop choice shows Shift+Key");
+        CHECK(g_mock_vm.items[seeded_st.gp_val_ids[1]].value == rvi_vm_gp_str_to_idx("RB+X", 4u),
+              "seeded GP Time Stop choice shows RB+X");
+        CHECK(g_mock_vm.items[seeded_st.gp_val_ids[12]].value == 0,
+              "seeded GP Panic Reset choice shows None");
     }
 
-    /* 4. menu_open calls menuPageOpen(pageId) */
-    CHECK(rvi_vm_open_page(&ops, &st) && g_mock_vm.page_open_calls == 1 && g_mock_vm.last_opened_page == 7,
-          "menu_open calls menuPageOpen with registered pageId");
+    /* Restore default unseeded registration for callback tests below. */
+    mock_vm_reset();
+    g_mock_vm.ops = ops;
+    g_mock_vm.active_state = &st;
+    CHECK(rvi_vm_register_page(NULL, RVI_UI_MODE_VICEMENU, &ops, &st, NULL), "re-register default 3 pages");
+    idx_kb_link = find_mock_item_by_label("Keyboard Binds");
+    idx_gp_link = find_mock_item_by_label("Gamepad Binds");
 
-    /* 5. rewindvi:menu_sync updates items via menuItemSet WITHOUT loopback menu_action */
+    /* 4. menu_open calls menuPageOpen with main/keyboard/gamepad */
+    CHECK(rvi_vm_open_page(&ops, &st) && g_mock_vm.page_open_calls == 1 && g_mock_vm.last_opened_page == st.page_id,
+          "menu_open calls menuPageOpen with main pageId");
+    CHECK(rvi_vm_open_page_by_json(&ops, &st, "{\"page\":\"keyboard\"}") && g_mock_vm.last_opened_page == st.kb_page_id,
+          "menu_open page=keyboard opens kb_page_id");
+    CHECK(rvi_vm_open_page_by_json(&ops, &st, "{\"page\":\"gamepad\"}") && g_mock_vm.last_opened_page == st.gp_page_id,
+          "menu_open page=gamepad opens gp_page_id");
+    CHECK(rvi_vm_open_page_by_json(&ops, &st, "{}") && g_mock_vm.last_opened_page == st.page_id,
+          "menu_open empty JSON opens main pageId");
+
+    /* 5. rewindvi:menu_sync updates main settings + live KB/GP label buffers WITHOUT loopback */
     g_mock_vm.sync_fire_loopback = true;
     int updated = 0;
     const char *sync_json =
@@ -1072,6 +1164,7 @@ static void test_vicemenu_registration_sync_and_callbacks(void) {
         "\"preserve_velocity\":false,"
         "\"rewind_speed_idx\":4,"
         "\"rewind_anim_mode\":\"frozen\","
+        "\"rewind_enabled\":false,"
         "\"ts_backend\":\"hardstop\","
         "\"ts_auto_fallback\":false,"
         "\"bookmark_slot\":7,"
@@ -1083,38 +1176,141 @@ static void test_vicemenu_registration_sync_and_callbacks(void) {
         "\"bm_post_refill_focus\":true,"
         "\"bm_post_extinguish_fire\":true,"
         "\"bm_post_flip_upright\":true,"
-        "\"key_freeze\":65,"
-        "\"key_slowmo\":66"
+        "\"kb_freeze\":\"Ctrl+T\","
+        "\"kb_dev_hud\":\"None\","
+        "\"gp_freeze\":\"RB+LB+Y\","
+        "\"gp_slowmo\":\"A\""
         "}";
-    CHECK(rvi_vm_apply_sync_json(sync_json, &ops, &st, &updated) && updated == 20,
-          "menu_sync parsed and applied 18 settings + 2 key_* choices");
+    CHECK(rvi_vm_apply_sync_json(sync_json, &ops, &st, &updated) && updated == 22,
+          "menu_sync parsed and applied 18 settings + 2 kb_* + 2 gp_* labels");
     CHECK(g_mock_vm.emit_calls == 0, "menu_sync emits zero loopback events even if mock fires callback");
     CHECK(g_mock_vm.items[find_mock_item_by_label("Dev HUD")].value == 0, "synced dev_hud_visible=false");
     CHECK(g_mock_vm.items[find_mock_item_by_label("Slow-Mo Speed")].value == 55, "synced slowmo_speed=0.55 -> 55");
     CHECK(g_mock_vm.items[find_mock_item_by_label("Slow-Mo Backend")].value == 1, "synced slowmo_backend=focus -> 1");
     CHECK(g_mock_vm.items[find_mock_item_by_label("Return Velocity")].value == 0, "synced preserve_velocity=false -> ZERO");
     CHECK(g_mock_vm.items[find_mock_item_by_label("Rewind Speed")].value == 3, "synced rewind_speed_idx=4 -> 3");
-    CHECK(g_mock_vm.items[find_mock_item_by_label("Rewind Anim")].value == 1, "synced rewind_anim_mode=frozen -> 1");
+    CHECK(g_mock_vm.items[find_mock_item_by_label("Rewind Enabled")].value == 0, "synced rewind_enabled=false -> 0");
     CHECK(g_mock_vm.items[find_mock_item_by_label("Time Stop Backend")].value == 1, "synced ts_backend=hardstop -> 1");
     CHECK(g_mock_vm.items[find_mock_item_by_label("Auto Fallback")].value == 0, "synced ts_auto_fallback=false -> 0");
     CHECK(g_mock_vm.items[find_mock_item_by_label("Bookmark Slot")].value == 7, "synced bookmark_slot=7");
     CHECK(g_mock_vm.items[find_mock_item_by_label("Bookmark Veh Policy")].value == 1, "synced exit_vehicle -> 1");
     CHECK(g_mock_vm.items[find_mock_item_by_label("Flip Vehicle Upright")].value == 1, "synced bm_post_flip_upright=true");
-    CHECK(g_mock_vm.items[find_mock_item_by_label("Key: Time Stop")].value == 65, "synced key_freeze=PageUp(65)");
-    CHECK(g_mock_vm.items[find_mock_item_by_label("Key: Slow-Mo")].value == 66, "synced key_slowmo=PageDown(66)");
+    CHECK(strcmp(st.kb_labels[1], "Time Stop: Ctrl+T") == 0, "kb_freeze label updated dynamically to Ctrl+T");
+    CHECK(g_mock_vm.items[st.kb_val_ids[1]].value == RVI_VM_KB_IDX_CTRL_COMBO,
+          "kb_freeze live VH_ITEM_CHOICE updated via menuItemSet to Ctrl+Key");
+    CHECK(strcmp(st.kb_labels[11], "Dev HUD Toggle: None") == 0, "kb_dev_hud label updated dynamically to None");
+    CHECK(g_mock_vm.items[st.kb_val_ids[11]].value == 0,
+          "kb_dev_hud live VH_ITEM_CHOICE updated via menuItemSet to None");
+    CHECK(strcmp(st.gp_labels[1], "Time Stop: RB+LB+Y") == 0, "gp_freeze label updated dynamically to RB+LB+Y");
+    CHECK(g_mock_vm.items[st.gp_val_ids[1]].value == rvi_vm_gp_str_to_idx("RB+LB+Y", 7u),
+          "gp_freeze live VH_ITEM_CHOICE updated via menuItemSet to RB+LB+Y");
+    CHECK(strcmp(st.gp_labels[2], "Slow-Mo: A") == 0, "gp_slowmo label updated dynamically to A");
+    CHECK(g_mock_vm.items[st.gp_val_ids[2]].value == rvi_vm_gp_str_to_idx("A", 1u),
+          "gp_slowmo live VH_ITEM_CHOICE updated via menuItemSet to A");
+    CHECK(g_mock_vm.items[st.kb_item_ids[1]].label_ptr == st.kb_act_labels[1], "KB Set item points to static Set label buffer");
+    CHECK(g_mock_vm.items[st.gp_item_ids[1]].label_ptr == st.gp_act_labels[1], "GP Set item points to static Set label buffer");
+
+    CHECK(rvi_vm_apply_sync_json("{\"rewind_enabled\":true}", &ops, &st, &updated) &&
+          updated == 1 &&
+          g_mock_vm.items[find_mock_item_by_label("Rewind Enabled")].value == 1,
+          "synced rewind_enabled=true -> 1");
 
     /* Redundant sync does not churn menuItemSet */
     int prev_sets = g_mock_vm.item_set_calls;
-    CHECK(rvi_vm_apply_sync_json("{\"bookmark_slot\":7,\"slowmo_speed\":0.55}", &ops, &st, &updated) &&
+    CHECK(rvi_vm_apply_sync_json("{\"bookmark_slot\":7,\"slowmo_speed\":0.55,\"rewind_enabled\":true}", &ops, &st, &updated) &&
           g_mock_vm.item_set_calls == prev_sets,
           "unchanged sync skips redundant menuItemSet");
 
     /* Invalid sync JSON rejected cleanly */
     CHECK(!rvi_vm_apply_sync_json("{\"slowmo_speed\":", &ops, &st, &updated), "reject malformed menu_sync JSON");
 
-    /* 6. Item callbacks emit exact rewindvi:menu_action JSON */
+    /* 6. Main page links & subpage Back / live capture / Clear callbacks */
     g_mock_vm.sync_fire_loopback = false;
     char evt[256];
+    CHECK(rvi_vm_handle_callback(&ops, &st, st.page_id, 0, g_mock_vm.items[idx_kb_link].ctx, evt, sizeof(evt)) &&
+          g_mock_vm.last_opened_page == st.kb_page_id,
+          "Keyboard Binds link callback opens kb_page_id");
+    CHECK(rvi_vm_handle_callback(&ops, &st, st.page_id, 0, g_mock_vm.items[idx_gp_link].ctx, evt, sizeof(evt)) &&
+          g_mock_vm.last_opened_page == st.gp_page_id,
+          "Gamepad Binds link callback opens gp_page_id");
+
+    int idx_kb_back = st.kb_back_item_id;
+    CHECK(rvi_vm_handle_callback(&ops, &st, st.kb_page_id, 0, g_mock_vm.items[idx_kb_back].ctx, evt, sizeof(evt)) &&
+          g_mock_vm.last_opened_page == st.page_id,
+          "KB Back button returns to main page_id");
+    int idx_gp_back = st.gp_back_item_id;
+    CHECK(rvi_vm_handle_callback(&ops, &st, st.gp_page_id, 0, g_mock_vm.items[idx_gp_back].ctx, evt, sizeof(evt)) &&
+          g_mock_vm.last_opened_page == st.page_id,
+          "GP Back button returns to main page_id");
+
+    /* Direct live capture on Keyboard Binds Set row updates VH_ITEM_CHOICE via menuItemSet & emits capture_kb */
+    int idx_kb_frz = st.kb_item_ids[1];
+    CHECK(rvi_vm_handle_callback_at(&ops, &st, st.kb_page_id, 0, g_mock_vm.items[idx_kb_frz].ctx, 1000u, evt, sizeof(evt)) &&
+          g_mock_vm.items[st.kb_val_ids[1]].value == RVI_VM_KB_IDX_CAPTURING &&
+          strcmp(g_mock_vm.last_evt_json, "{\"kind\":\"action\",\"id\":\"capture_kb\",\"target\":\"freeze\"}") == 0,
+          "KB Set Time Stop row flips live choice to Press key... + emits capture_kb");
+    CHECK(rvi_vm_apply_sync_json("{\"kb_freeze\":\"Slash\"}", &ops, &st, &updated) &&
+          g_mock_vm.items[st.kb_val_ids[1]].value == rvi_vm_kb_str_to_idx("Slash", 5u) &&
+          g_mock_vm.items[st.kb_val_ids[1]].value > 0 &&
+          g_mock_vm.items[st.kb_val_ids[1]].value < (int)RVI_VM_KB_KEY_COUNT,
+          "KB Time Stop live choice updates via menuItemSet to Slash");
+    CHECK(rvi_vm_apply_sync_json("{\"kb_freeze\":\"Shift+Home\"}", &ops, &st, &updated) &&
+          g_mock_vm.items[st.kb_val_ids[1]].value == RVI_VM_KB_IDX_SHIFT_COMBO,
+          "KB Time Stop live choice updates to Shift+Key");
+    /* Left/Right on KB choice row emits set key_freeze; sentinel index rejected */
+    CHECK(rvi_vm_handle_callback_at(&ops, &st, st.kb_page_id, 11, g_mock_vm.items[st.kb_val_ids[1]].ctx, 1000u, evt, sizeof(evt)) &&
+          strcmp(g_mock_vm.last_evt_json, "{\"kind\":\"set\",\"key\":\"key_freeze\",\"value\":11}") == 0,
+          "KB choice row emits set key_freeze with index");
+    CHECK(!rvi_vm_handle_callback_at(&ops, &st, st.kb_page_id, RVI_VM_KB_IDX_CAPTURING, g_mock_vm.items[st.kb_val_ids[1]].ctx, 1000u, evt, sizeof(evt)),
+          "KB sentinel index rejected");
+
+    /* KB Clear Target + Clear Selected Key */
+    int emits_before_kct = g_mock_vm.emit_calls;
+    CHECK(rvi_vm_handle_callback_at(&ops, &st, st.kb_page_id, 12, g_mock_vm.items[st.kb_clear_target_item_id].ctx, 1000u, evt, sizeof(evt)) &&
+          g_mock_vm.emit_calls == emits_before_kct,
+          "KB clear target updates locally without emitting");
+    CHECK(rvi_vm_handle_callback_at(&ops, &st, st.kb_page_id, 0, g_mock_vm.items[st.kb_clear_btn_item_id].ctx, 1000u, evt, sizeof(evt)) &&
+          strcmp(g_mock_vm.last_evt_json, "{\"kind\":\"action\",\"id\":\"clear_kb\",\"target\":\"panic\"}") == 0,
+          "KB clear button emits clear_kb with selected target panic");
+
+    /* Direct live capture on Gamepad Binds Set row updates VH_ITEM_CHOICE via menuItemSet & emits capture_pad */
+    int idx_gp_frz = st.gp_item_ids[1];
+    CHECK(rvi_vm_handle_callback_at(&ops, &st, st.gp_page_id, 0, g_mock_vm.items[idx_gp_frz].ctx, 1000u, evt, sizeof(evt)) &&
+          g_mock_vm.items[st.gp_val_ids[1]].value == RVI_VM_GP_IDX_CAPTURING &&
+          strcmp(g_mock_vm.last_evt_json, "{\"kind\":\"action\",\"id\":\"capture_pad\",\"target\":\"freeze\"}") == 0,
+          "GP Set Time Stop row flips live choice to Press buttons... + emits capture_pad");
+    CHECK(rvi_vm_apply_sync_json("{\"gp_freeze\":\"RB+Y\"}", &ops, &st, &updated) &&
+          g_mock_vm.items[st.gp_val_ids[1]].value == rvi_vm_gp_str_to_idx("RB+Y", 4u) &&
+          g_mock_vm.items[st.gp_val_ids[1]].value > 0 &&
+          g_mock_vm.items[st.gp_val_ids[1]].value < (int)RVI_VM_GP_PRESET_COUNT,
+          "GP Time Stop live choice updates via menuItemSet to RB+Y");
+    CHECK(rvi_vm_apply_sync_json("{\"gp_freeze\":\"Y+RB\"}", &ops, &st, &updated) &&
+          g_mock_vm.items[st.gp_val_ids[1]].value == rvi_vm_gp_str_to_idx("RB+Y", 4u),
+          "GP combo matching is order-independent (Y+RB == RB+Y)");
+    CHECK(rvi_vm_apply_sync_json("{\"gp_freeze\":\"A+X+START\"}", &ops, &st, &updated) &&
+          g_mock_vm.items[st.gp_val_ids[1]].value == RVI_VM_GP_IDX_CUSTOM,
+          "GP unknown exotic combo shows Custom Combo");
+    /* Left/Right on GP choice row emits set_pad; sentinel index rejected */
+    {
+        int rbx = rvi_vm_gp_str_to_idx("RB+X", 4u);
+        CHECK(rbx > 0 && rbx < (int)RVI_VM_GP_PRESET_COUNT, "rbx resolves to real preset index");
+        CHECK(rvi_vm_handle_callback_at(&ops, &st, st.gp_page_id, rbx, g_mock_vm.items[st.gp_val_ids[1]].ctx, 1000u, evt, sizeof(evt)) &&
+              strcmp(g_mock_vm.last_evt_json, "{\"kind\":\"set_pad\",\"target\":\"freeze\",\"value\":\"RB+X\"}") == 0,
+              "GP choice row emits set_pad JSON");
+        CHECK(!rvi_vm_handle_callback_at(&ops, &st, st.gp_page_id, RVI_VM_GP_IDX_CUSTOM, g_mock_vm.items[st.gp_val_ids[1]].ctx, 1000u, evt, sizeof(evt)),
+              "GP sentinel index rejected");
+    }
+
+    /* GP Clear Target + Clear Selected Pad */
+    int emits_before_gct = g_mock_vm.emit_calls;
+    CHECK(rvi_vm_handle_callback_at(&ops, &st, st.gp_page_id, 2, g_mock_vm.items[st.gp_clear_target_item_id].ctx, 1000u, evt, sizeof(evt)) &&
+          g_mock_vm.emit_calls == emits_before_gct,
+          "GP clear target updates locally without emitting");
+    CHECK(rvi_vm_handle_callback_at(&ops, &st, st.gp_page_id, 0, g_mock_vm.items[st.gp_clear_btn_item_id].ctx, 1000u, evt, sizeof(evt)) &&
+          strcmp(g_mock_vm.last_evt_json, "{\"kind\":\"action\",\"id\":\"clear_pad\",\"target\":\"slowmo\"}") == 0,
+          "GP clear button emits clear_pad with selected target slowmo");
+
+    /* Standard main page item callbacks */
     int idx_speed = find_mock_item_by_label("Slow-Mo Speed");
     CHECK(rvi_vm_handle_callback(&ops, &st, st.page_id, 30, g_mock_vm.items[idx_speed].ctx, evt, sizeof(evt)) &&
           strcmp(g_mock_vm.last_evt_name, "rewindvi:menu_action") == 0 &&
@@ -1135,10 +1331,13 @@ static void test_vicemenu_registration_sync_and_callbacks(void) {
     CHECK(rvi_vm_handle_callback(&ops, &st, st.page_id, 0, g_mock_vm.items[idx_rw].ctx, evt, sizeof(evt)) &&
           strcmp(g_mock_vm.last_evt_json, "{\"kind\":\"set\",\"key\":\"rewind_speed_idx\",\"value\":1}") == 0,
           "rewind_speed_idx 0 -> 1-based JSON 1");
-    int idx_rwa = find_mock_item_by_label("Rewind Anim");
-    CHECK(rvi_vm_handle_callback(&ops, &st, st.page_id, 1, g_mock_vm.items[idx_rwa].ctx, evt, sizeof(evt)) &&
-          strcmp(g_mock_vm.last_evt_json, "{\"kind\":\"set\",\"key\":\"rewind_anim_mode\",\"value\":\"frozen\"}") == 0,
-          "rewind_anim_mode choice emits exact string JSON");
+    int idx_rwe = find_mock_item_by_label("Rewind Enabled");
+    CHECK(rvi_vm_handle_callback(&ops, &st, st.page_id, 0, g_mock_vm.items[idx_rwe].ctx, evt, sizeof(evt)) &&
+          strcmp(g_mock_vm.last_evt_json, "{\"kind\":\"set\",\"key\":\"rewind_enabled\",\"value\":false}") == 0,
+          "rewind_enabled toggle emits exact bool false JSON");
+    CHECK(rvi_vm_handle_callback(&ops, &st, st.page_id, 1, g_mock_vm.items[idx_rwe].ctx, evt, sizeof(evt)) &&
+          strcmp(g_mock_vm.last_evt_json, "{\"kind\":\"set\",\"key\":\"rewind_enabled\",\"value\":true}") == 0,
+          "rewind_enabled toggle emits exact bool true JSON");
 
     int idx_ts = find_mock_item_by_label("Time Stop Backend");
     CHECK(rvi_vm_handle_callback(&ops, &st, st.page_id, 1, g_mock_vm.items[idx_ts].ctx, evt, sizeof(evt)) &&
@@ -1165,29 +1364,6 @@ static void test_vicemenu_registration_sync_and_callbacks(void) {
           strcmp(g_mock_vm.last_evt_json, "{\"kind\":\"action\",\"id\":\"reload\"}") == 0,
           "reload action emits exact action JSON");
 
-    int idx_kfrz = find_mock_item_by_label("Key: Time Stop");
-    CHECK(rvi_vm_handle_callback_at(&ops, &st, st.page_id, 65, g_mock_vm.items[idx_kfrz].ctx, 1000u, evt, sizeof(evt)) &&
-          strcmp(g_mock_vm.last_evt_json, "{\"kind\":\"set\",\"key\":\"key_freeze\",\"value\":65}") == 0,
-          "key_freeze choice callback emits exact 0-based index JSON");
-    CHECK(!rvi_vm_handle_callback_at(&ops, &st, st.page_id, 105, g_mock_vm.items[idx_kfrz].ctx, 1000u, evt, sizeof(evt)),
-          "key_freeze rejects index 105");
-    CHECK(!rvi_vm_handle_callback_at(&ops, &st, st.page_id, -1, g_mock_vm.items[idx_kfrz].ctx, 1000u, evt, sizeof(evt)),
-          "key_freeze rejects index -1");
-
-    int idx_ptgt = find_mock_item_by_label("Pad Action Target");
-    int idx_cpad = find_mock_item_by_label("Capture Pad Combo (5s)");
-    int idx_clr  = find_mock_item_by_label("Clear Pad Combo");
-    int emits_before_ptgt = g_mock_vm.emit_calls;
-    CHECK(rvi_vm_handle_callback_at(&ops, &st, st.page_id, 2, g_mock_vm.items[idx_ptgt].ctx, 1000u, evt, sizeof(evt)) &&
-          g_mock_vm.emit_calls == emits_before_ptgt,
-          "pad_target selector updates locally with zero emitted event");
-    CHECK(rvi_vm_handle_callback_at(&ops, &st, st.page_id, 0, g_mock_vm.items[idx_cpad].ctx, 1000u, evt, sizeof(evt)) &&
-          strcmp(g_mock_vm.last_evt_json, "{\"kind\":\"action\",\"id\":\"capture_pad\",\"target\":\"slowmo\"}") == 0,
-          "capture_pad emits exact action + target JSON");
-    CHECK(rvi_vm_handle_callback_at(&ops, &st, st.page_id, 0, g_mock_vm.items[idx_clr].ctx, 1000u, evt, sizeof(evt)) &&
-          strcmp(g_mock_vm.last_evt_json, "{\"kind\":\"action\",\"id\":\"clear_pad\",\"target\":\"slowmo\"}") == 0,
-          "clear_pad emits exact action + target JSON");
-
     int idx_reset = find_mock_item_by_label("Reset Defaults");
     CHECK(rvi_vm_handle_callback_at(&ops, &st, st.page_id, 0, g_mock_vm.items[idx_reset].ctx, 10000u, evt, sizeof(evt)) &&
           strcmp(g_mock_vm.last_evt_json, "{\"kind\":\"action\",\"id\":\"reset_arm\"}") == 0,
@@ -1205,12 +1381,16 @@ static void test_vicemenu_registration_sync_and_callbacks(void) {
           strcmp(g_mock_vm.last_evt_json, "{\"kind\":\"action\",\"id\":\"reset_arm\"}") == 0,
           "reset disarms after confirm");
 
-    /* Out-of-range choice and wrong page rejected */
+    /* Out-of-range choice, wrong page, and cross-page tag mismatch rejected */
     int prev_emits = g_mock_vm.emit_calls;
     CHECK(!rvi_vm_handle_callback(&ops, &st, st.page_id, 99, g_mock_vm.items[idx_ts].ctx, evt, sizeof(evt)),
           "out-of-range choice rejected");
     CHECK(!rvi_vm_handle_callback(&ops, &st, 999, 1, g_mock_vm.items[idx_hud].ctx, evt, sizeof(evt)),
           "wrong page id rejected");
+    CHECK(!rvi_vm_handle_callback(&ops, &st, st.page_id, 0, g_mock_vm.items[idx_kb_frz].ctx, evt, sizeof(evt)),
+          "KB item tag rejected on main page");
+    CHECK(!rvi_vm_handle_callback(&ops, &st, st.kb_page_id, 0, g_mock_vm.items[idx_gp_frz].ctx, evt, sizeof(evt)),
+          "GP item tag rejected on KB page");
     CHECK(g_mock_vm.emit_calls == prev_emits, "rejected callbacks do not emit events");
 
     /* Re-syncing authoritative value reverts UI after callback changed local cache */

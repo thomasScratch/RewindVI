@@ -1986,15 +1986,15 @@ static unsigned char rvi_ascii_lower(unsigned char c) {
     return c;
 }
 
-static bool rvi_ascii_ieq_span(const char *s, size_t len, const char *lit_lower) {
+static bool rvi_ascii_ieq_span(const char *s, size_t len, const char *lit) {
     size_t i = 0;
-    while (i < len && lit_lower[i] != '\0') {
-        if (rvi_ascii_lower((unsigned char)s[i]) != (unsigned char)lit_lower[i]) {
+    while (i < len && lit[i] != '\0') {
+        if (rvi_ascii_lower((unsigned char)s[i]) != rvi_ascii_lower((unsigned char)lit[i])) {
             return false;
         }
         ++i;
     }
-    return (i == len) && (lit_lower[i] == '\0');
+    return (i == len) && (lit[i] == '\0');
 }
 
 static void rvi_trim_span(const char *s, size_t *io_start, size_t *io_end) {
@@ -2157,9 +2157,8 @@ typedef enum rvi_vm_vtype {
     RVI_VM_INT,           /* VH_ITEM_SLIDER (min..max step 1) <-> JSON int */
     RVI_VM_STR_CHOICE,    /* VH_ITEM_CHOICE <-> JSON string from opt_vals[] */
     RVI_VM_ACTION,        /* VH_ITEM_ACTION -> {"kind":"action","id":"<key>"} */
-    RVI_VM_KEY_CHOICE,    /* VH_ITEM_CHOICE (0..104) <-> JSON 0-based Keys.VICEMENU_KEY_CHOICES index */
-    RVI_VM_LOCAL_CHOICE,  /* VH_ITEM_CHOICE local selector (e.g. pad target), emits nothing */
-    RVI_VM_PAD_ACTION     /* VH_ITEM_ACTION -> {"kind":"action","id":"<key>","target":"<pad_target>"} */
+    RVI_VM_OPEN_KB_PAGE,  /* VH_ITEM_LINK -> opens Keyboard Binds subpage */
+    RVI_VM_OPEN_GP_PAGE   /* VH_ITEM_LINK -> opens Gamepad Binds subpage */
 } rvi_vm_vtype;
 
 typedef struct rvi_vm_item_def {
@@ -2176,103 +2175,202 @@ typedef struct rvi_vm_item_def {
     int                opt_count;
 } rvi_vm_item_def;
 
+typedef struct rvi_vm_bind_def {
+    const char *action;
+    const char *cfg_key;
+    const char *ini_key;
+    const char *alias_key;
+    const char *label;
+    const char *def_text;
+} rvi_vm_bind_def;
+
+#define RVI_VM_BIND_VAL_CAP    40u
+#define RVI_VM_BIND_LABEL_CAP  64u
+#define RVI_VM_TAG_KB_BASE     0x100u
+#define RVI_VM_TAG_KB_BACK     0x100u
+#define RVI_VM_TAG_KB_FIRST    0x101u
+#define RVI_VM_TAG_KB_VAL0     0x140u
+#define RVI_VM_TAG_KB_TARGET   0x180u
+#define RVI_VM_TAG_KB_CLEAR    0x181u
+#define RVI_VM_TAG_GP_BASE     0x200u
+#define RVI_VM_TAG_GP_BACK     0x200u
+#define RVI_VM_TAG_GP_FIRST    0x201u
+#define RVI_VM_TAG_GP_VAL0     0x240u
+#define RVI_VM_TAG_GP_TARGET   0x280u
+#define RVI_VM_TAG_GP_CLEAR    0x281u
+
 static const char *const RVI_VM_OPTS_BACKEND[]    = { "timescale", "focus" };
-static const char *const RVI_VM_OPTS_RW_ANIM[]    = { "kinematic_vel", "frozen" };
 static const char *const RVI_VM_OPTS_TS_BACKEND[] = { "splitclock", "hardstop" };
 static const char *const RVI_VM_OPTS_VEH_POLICY[] = { "teleport_vehicle", "exit_vehicle" };
 
-/* Exact 105-entry order matching Keys.VICEMENU_KEY_CHOICES in src/lib/rewindvi_keys.luau. */
-static const char RVI_VM_KEY_OPTIONS[] =
+/* Canonical 105 keyboard choices matching Keys.VICEMENU_KEY_CHOICES (0..104) + 5 live status sentinels. */
+static const char *const RVI_VM_KB_KEY_NAMES[] = {
+    "None",
+    "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
+    "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+    "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
+    "F13", "F14", "F15", "F16", "F17", "F18", "F19", "F20", "F21", "F22", "F23", "F24",
+    "Left", "Up", "Right", "Down",
+    "PageUp", "PageDown", "Home", "End",
+    "Delete", "Tab", "Space", "Enter", "Backspace", "Shift", "Ctrl", "Alt",
+    "Pause", "CapsLock", "ScrollLock", "PrintScreen",
+    "LBracket", "Backslash", "RBracket", "Semicolon", "Apostrophe",
+    "Comma", "Period", "Slash", "Minus", "Equals",
+    "Numpad0", "Numpad1", "Numpad2", "Numpad3", "Numpad4",
+    "Numpad5", "Numpad6", "Numpad7", "Numpad8", "Numpad9",
+    "NumpadMul", "NumpadAdd", "NumpadSub", "NumpadDiv"
+};
+#define RVI_VM_KB_KEY_COUNT       (sizeof(RVI_VM_KB_KEY_NAMES) / sizeof(RVI_VM_KB_KEY_NAMES[0]))
+#define RVI_VM_KB_IDX_CTRL_COMBO  ((int)RVI_VM_KB_KEY_COUNT + 0)
+#define RVI_VM_KB_IDX_SHIFT_COMBO ((int)RVI_VM_KB_KEY_COUNT + 1)
+#define RVI_VM_KB_IDX_ALT_COMBO   ((int)RVI_VM_KB_KEY_COUNT + 2)
+#define RVI_VM_KB_IDX_COMBO       ((int)RVI_VM_KB_KEY_COUNT + 3)
+#define RVI_VM_KB_IDX_CAPTURING   ((int)RVI_VM_KB_KEY_COUNT + 4)
+#define RVI_VM_KB_OPT_MAX         ((int)RVI_VM_KB_KEY_COUNT + 4)
+
+static const char RVI_VM_KB_KEY_OPTIONS[] =
     "None\n"
-    "A\nB\nC\nD\nE\nF\nG\nH\nI\nJ\nK\nL\nM\nN\nO\nP\nQ\nR\nS\nT\nU\nV\nW\nX\nY\nZ\n"
+    "A\nB\nC\nD\nE\nF\nG\nH\nI\nJ\nK\nL\nM\n"
+    "N\nO\nP\nQ\nR\nS\nT\nU\nV\nW\nX\nY\nZ\n"
     "0\n1\n2\n3\n4\n5\n6\n7\n8\n9\n"
     "F1\nF2\nF3\nF4\nF5\nF6\nF7\nF8\nF9\nF10\nF11\nF12\n"
     "F13\nF14\nF15\nF16\nF17\nF18\nF19\nF20\nF21\nF22\nF23\nF24\n"
     "Left\nUp\nRight\nDown\n"
     "PageUp\nPageDown\nHome\nEnd\n"
-    "Delete\nTab\nSpace\nEnter\n"
-    "Backspace\nShift\nCtrl\nAlt\n"
+    "Delete\nTab\nSpace\nEnter\nBackspace\nShift\nCtrl\nAlt\n"
     "Pause\nCapsLock\nScrollLock\nPrintScreen\n"
-    "LBracket\nBackslash\nRBracket\n"
-    "Semicolon\nApostrophe\nComma\n"
-    "Period\nSlash\nMinus\nEquals\n"
-    "Numpad0\nNumpad1\nNumpad2\nNumpad3\nNumpad4\nNumpad5\nNumpad6\nNumpad7\n"
-    "Numpad8\nNumpad9\nNumpadMul\nNumpadAdd\nNumpadSub\nNumpadDiv";
+    "LBracket\nBackslash\nRBracket\nSemicolon\nApostrophe\n"
+    "Comma\nPeriod\nSlash\nMinus\nEquals\n"
+    "Numpad0\nNumpad1\nNumpad2\nNumpad3\nNumpad4\n"
+    "Numpad5\nNumpad6\nNumpad7\nNumpad8\nNumpad9\n"
+    "NumpadMul\nNumpadAdd\nNumpadSub\nNumpadDiv\n"
+    "Ctrl+Key\nShift+Key\nAlt+Key\nCombo\nPress key...";
 
-#define RVI_VM_KEY_OPT_COUNT 105
+/* Exact 16 gamepad button names matching Keys.PAD_BUTTONS (bit index = 0..15). */
+static const char *const RVI_VM_GP_BTN_NAMES[] = {
+    "A", "B", "X", "Y",
+    "LB", "RB", "LT", "RT",
+    "LS", "RS", "BACK", "START",
+    "UP", "DOWN", "LEFT", "RIGHT"
+};
+#define RVI_VM_GP_BTN_COUNT (sizeof(RVI_VM_GP_BTN_NAMES) / sizeof(RVI_VM_GP_BTN_NAMES[0]))
 
-static const char *const RVI_VM_KEY_NAMES[RVI_VM_KEY_OPT_COUNT] = {
+/* Common gamepad binds shown live via menuItemSet (+ Custom Combo + Press buttons...). */
+static const char *const RVI_VM_GP_PRESETS[] = {
     "None",
-    "A","B","C","D","E","F","G","H","I","J","K","L","M","N","O","P","Q","R","S","T","U","V","W","X","Y","Z",
-    "0","1","2","3","4","5","6","7","8","9",
-    "F1","F2","F3","F4","F5","F6","F7","F8","F9","F10","F11","F12",
-    "F13","F14","F15","F16","F17","F18","F19","F20","F21","F22","F23","F24",
-    "Left","Up","Right","Down",
-    "PageUp","PageDown","Home","End",
-    "Delete","Tab","Space","Enter",
-    "Backspace","Shift","Ctrl","Alt",
-    "Pause","CapsLock","ScrollLock","PrintScreen",
-    "LBracket","Backslash","RBracket",
-    "Semicolon","Apostrophe","Comma",
-    "Period","Slash","Minus","Equals",
-    "Numpad0","Numpad1","Numpad2","Numpad3","Numpad4","Numpad5","Numpad6","Numpad7",
-    "Numpad8","Numpad9","NumpadMul","NumpadAdd","NumpadSub","NumpadDiv"
+    "A", "B", "X", "Y", "LB", "RB", "LT", "RT",
+    "LS", "RS", "BACK", "START", "UP", "DOWN", "LEFT", "RIGHT",
+    "LB+A", "LB+B", "LB+X", "LB+Y", "LB+LS", "LB+RS", "LB+BACK", "LB+START",
+    "LB+UP", "LB+DOWN", "LB+LEFT", "LB+RIGHT", "LB+LT", "LB+RT", "LB+RB",
+    "RB+A", "RB+B", "RB+X", "RB+Y", "RB+LS", "RB+RS", "RB+BACK", "RB+START",
+    "RB+UP", "RB+DOWN", "RB+LEFT", "RB+RIGHT", "RB+LT", "RB+RT",
+    "LT+A", "LT+B", "LT+X", "LT+Y", "LT+LS", "LT+RS", "LT+UP", "LT+DOWN", "LT+LEFT", "LT+RIGHT", "LT+RT",
+    "RT+A", "RT+B", "RT+X", "RT+Y", "RT+LS", "RT+RS", "RT+UP", "RT+DOWN", "RT+LEFT", "RT+RIGHT",
+    "RB+LB+BACK", "LB+RB+START", "RB+LB+A", "RB+LB+B", "RB+LB+X", "RB+LB+Y"
 };
+#define RVI_VM_GP_PRESET_COUNT  (sizeof(RVI_VM_GP_PRESETS) / sizeof(RVI_VM_GP_PRESETS[0]))
+#define RVI_VM_GP_IDX_CUSTOM    ((int)RVI_VM_GP_PRESET_COUNT + 0)
+#define RVI_VM_GP_IDX_CAPTURING ((int)RVI_VM_GP_PRESET_COUNT + 1)
+#define RVI_VM_GP_OPT_MAX       ((int)RVI_VM_GP_PRESET_COUNT + 1)
 
-/* Exact 13 gamepad actions matching Keys.PAD_ACTIONS. */
-static const char *const RVI_VM_OPTS_PAD_TARGETS[] = {
-    "menu", "freeze", "slowmo", "slowmo_down", "slowmo_up",
-    "rewind", "rewind_down", "rewind_up", "bm_save", "bm_restore",
-    "vel_toggle", "dev_hud", "panic"
+static const char RVI_VM_GP_PRESET_OPTIONS[] =
+    "None\n"
+    "A\nB\nX\nY\nLB\nRB\nLT\nRT\n"
+    "LS\nRS\nBACK\nSTART\nUP\nDOWN\nLEFT\nRIGHT\n"
+    "LB+A\nLB+B\nLB+X\nLB+Y\nLB+LS\nLB+RS\nLB+BACK\nLB+START\n"
+    "LB+UP\nLB+DOWN\nLB+LEFT\nLB+RIGHT\nLB+LT\nLB+RT\nLB+RB\n"
+    "RB+A\nRB+B\nRB+X\nRB+Y\nRB+LS\nRB+RS\nRB+BACK\nRB+START\n"
+    "RB+UP\nRB+DOWN\nRB+LEFT\nRB+RIGHT\nRB+LT\nRB+RT\n"
+    "LT+A\nLT+B\nLT+X\nLT+Y\nLT+LS\nLT+RS\nLT+UP\nLT+DOWN\nLT+LEFT\nLT+RIGHT\nLT+RT\n"
+    "RT+A\nRT+B\nRT+X\nRT+Y\nRT+LS\nRT+RS\nRT+UP\nRT+DOWN\nRT+LEFT\nRT+RIGHT\n"
+    "RB+LB+BACK\nLB+RB+START\nRB+LB+A\nRB+LB+B\nRB+LB+X\nRB+LB+Y\n"
+    "Custom Combo\nPress buttons...";
+
+/* Exact 14 keyboard actions matching Keys.KEY_ACTIONS and RewindVI.ini [Keybinds]. */
+static const rvi_vm_bind_def RVI_VM_KB_BINDS[] = {
+    { "menu",        "key_menu",        "menu",        NULL,         "Menu",             "Backslash" },
+    { "freeze",      "key_freeze",      "freeze",      NULL,         "Time Stop",        "Z" },
+    { "slowmo",      "key_slowmo",      "slowmo",      NULL,         "Slow-Mo",          "Alt" },
+    { "slowmo_down", "key_slowmo_down", "slowmo_down", NULL,         "Slow-Mo Slower",   "Left" },
+    { "slowmo_up",   "key_slowmo_up",   "slowmo_up",   NULL,         "Slow-Mo Faster",   "Right" },
+    { "rewind",      "key_rewind",      "rewind",      NULL,         "Rewind",           "T" },
+    { "rewind_down", "key_speed_down",  "rewind_down", "speed_down", "Rewind -",         "Minus" },
+    { "rewind_up",   "key_speed_up",    "rewind_up",   "speed_up",   "Rewind +",         "Equals" },
+    { "bm_save",     "key_bm_save",     "bm_save",     NULL,         "Bookmark Save",    "Home" },
+    { "bm_restore",  "key_bm_restore",  "bm_restore",  NULL,         "Bookmark Restore", "End" },
+    { "vel_toggle",  "key_vel_toggle",  "vel_toggle",  NULL,         "Velocity Toggle",  "None" },
+    { "dev_hud",     "key_dev_hud",     "dev_hud",     NULL,         "Dev HUD Toggle",   "None" },
+    { "panic",       "key_panic",       "panic",       NULL,         "Panic Reset",      "Delete" },
+    { "shift",       "key_shift",       "shift",       NULL,         "Shift Modifier",   "Shift" }
 };
-#define RVI_VM_PAD_TARGET_COUNT 13
+#define RVI_VM_KB_COUNT (sizeof(RVI_VM_KB_BINDS) / sizeof(RVI_VM_KB_BINDS[0]))
 
-/* Authoritative ViceMenu page definition (NO ui_mode toggle: config-only!). */
+static const char RVI_VM_KB_TARGET_OPTIONS[] =
+    "Menu\nTime Stop\nSlow-Mo\nSlow-Mo Slower\nSlow-Mo Faster\n"
+    "Rewind\nRewind -\nRewind +\nBookmark Save\nBookmark Restore\n"
+    "Velocity Toggle\nDev HUD Toggle\nPanic Reset\nShift Modifier";
+
+/* Exact 13 gamepad actions matching Keys.PAD_ACTIONS and RewindVI.ini [Gamepad]. */
+static const rvi_vm_bind_def RVI_VM_GP_BINDS[] = {
+    { "menu",        "pad_menu",        "menu",        NULL,         "Menu",             "LB+RS" },
+    { "freeze",      "pad_freeze",      "freeze",      NULL,         "Time Stop",        "RB+Y" },
+    { "slowmo",      "pad_slowmo",      "slowmo",      NULL,         "Slow-Mo",          "RB+X" },
+    { "slowmo_down", "pad_slowmo_down", "slowmo_down", NULL,         "Slow-Mo Slower",   "DOWN" },
+    { "slowmo_up",   "pad_slowmo_up",   "slowmo_up",   NULL,         "Slow-Mo Faster",   "UP" },
+    { "rewind",      "pad_rewind",      "rewind",      NULL,         "Rewind",           "RB+A" },
+    { "rewind_down", "pad_speed_down",  "rewind_down", "speed_down", "Rewind -",         "DOWN" },
+    { "rewind_up",   "pad_speed_up",    "rewind_up",   "speed_up",   "Rewind +",         "UP" },
+    { "bm_save",     "pad_bm_save",     "bm_save",     NULL,         "Bookmark Save",    "RB+LS" },
+    { "bm_restore",  "pad_bm_restore",  "bm_restore",  NULL,         "Bookmark Restore", "RB+RS" },
+    { "vel_toggle",  "pad_vel_toggle",  "vel_toggle",  NULL,         "Velocity Toggle",  "RB+B" },
+    { "dev_hud",     "pad_dev_hud",     "dev_hud",     NULL,         "Dev HUD Toggle",   "LB+LS" },
+    { "panic",       "pad_panic",       "panic",       NULL,         "Panic Reset",      "RB+LB+BACK" }
+};
+#define RVI_VM_GP_COUNT (sizeof(RVI_VM_GP_BINDS) / sizeof(RVI_VM_GP_BINDS[0]))
+
+static const char RVI_VM_GP_TARGET_OPTIONS[] =
+    "Menu\nTime Stop\nSlow-Mo\nSlow-Mo Slower\nSlow-Mo Faster\n"
+    "Rewind\nRewind -\nRewind +\nBookmark Save\nBookmark Restore\n"
+    "Velocity Toggle\nDev HUD Toggle\nPanic Reset";
+
+/* Authoritative main ViceMenu page definition (NO ui_mode toggle: config-only!). */
 static const rvi_vm_item_def RVI_VM_ITEMS[] = {
-    { "dev_hud_visible",        "Dev HUD",                  NULL,                             VH_ITEM_TOGGLE, RVI_VM_BOOL,        1, 0,   1, 1, NULL, 0 },
-    { "slowmo_speed",           "Slow-Mo Speed",            NULL,                             VH_ITEM_SLIDER, RVI_VM_SPEED_PCT,  30, 5, 100, 5, NULL, 0 },
-    { "slowmo_backend",         "Slow-Mo Backend",          "timescale\nfocus",               VH_ITEM_CHOICE, RVI_VM_STR_CHOICE,  0, 0,   1, 1, RVI_VM_OPTS_BACKEND, 2 },
-    { "slowmo_keep_on_action",  "Keep Slow-Mo On Action",   NULL,                             VH_ITEM_TOGGLE, RVI_VM_BOOL,        1, 0,   1, 1, NULL, 0 },
-    { "preserve_velocity",      "Return Velocity",          "ZERO\nKEEP",                     VH_ITEM_CHOICE, RVI_VM_BOOL_CHOICE, 1, 0,   1, 1, NULL, 2 },
-    { "rewind_speed_idx",       "Rewind Speed",             "0.5x\n1.0x\n2.0x\n4.0x",         VH_ITEM_CHOICE, RVI_VM_IDX1_CHOICE, 1, 0,   3, 1, NULL, 4 },
-    { "rewind_anim_mode",       "Rewind Anim",              "kinematic_vel\nfrozen",          VH_ITEM_CHOICE, RVI_VM_STR_CHOICE,  0, 0,   1, 1, RVI_VM_OPTS_RW_ANIM, 2 },
-    { "ts_backend",             "Time Stop Backend",        "splitclock\nhardstop",           VH_ITEM_CHOICE, RVI_VM_STR_CHOICE,  0, 0,   1, 1, RVI_VM_OPTS_TS_BACKEND, 2 },
-    { "ts_auto_fallback",       "Auto Fallback",            NULL,                             VH_ITEM_TOGGLE, RVI_VM_BOOL,        1, 0,   1, 1, NULL, 0 },
-    { "bookmark_slot",          "Bookmark Slot",            NULL,                             VH_ITEM_SLIDER, RVI_VM_INT,         0, 0,   9, 1, NULL, 0 },
-    { "bookmark_in_veh_policy", "Bookmark Veh Policy",      "teleport_vehicle\nexit_vehicle", VH_ITEM_CHOICE, RVI_VM_STR_CHOICE,  0, 0,   1, 1, RVI_VM_OPTS_VEH_POLICY, 2 },
-    { NULL,                     "Post-Restore Actions",     NULL,                             VH_ITEM_INFO,   RVI_VM_NONE,        0, 0,   0, 0, NULL, 0 },
-    { "bm_post_repair_vehicle", "Repair Vehicle Fully",     NULL,                             VH_ITEM_TOGGLE, RVI_VM_BOOL,        1, 0,   1, 1, NULL, 0 },
-    { "bm_post_heal_player",    "Restore Player Health",    NULL,                             VH_ITEM_TOGGLE, RVI_VM_BOOL,        1, 0,   1, 1, NULL, 0 },
-    { "bm_post_clear_wanted",   "Clear Wanted Level",       NULL,                             VH_ITEM_TOGGLE, RVI_VM_BOOL,        0, 0,   1, 1, NULL, 0 },
-    { "bm_post_refill_stamina", "Refill Stamina",           NULL,                             VH_ITEM_TOGGLE, RVI_VM_BOOL,        0, 0,   1, 1, NULL, 0 },
-    { "bm_post_refill_focus",   "Refill Focus",             NULL,                             VH_ITEM_TOGGLE, RVI_VM_BOOL,        0, 0,   1, 1, NULL, 0 },
-    { "bm_post_extinguish_fire","Extinguish Fire",          NULL,                             VH_ITEM_TOGGLE, RVI_VM_BOOL,        0, 0,   1, 1, NULL, 0 },
-    { "bm_post_flip_upright",   "Flip Vehicle Upright",     NULL,                             VH_ITEM_TOGGLE, RVI_VM_BOOL,        0, 0,   1, 1, NULL, 0 },
-    { NULL,                     "Keybinds",                 NULL,                             VH_ITEM_INFO,   RVI_VM_NONE,        0, 0,   0, 0, NULL, 0 },
-    { "key_menu",               "Key: Menu",                RVI_VM_KEY_OPTIONS,               VH_ITEM_CHOICE, RVI_VM_KEY_CHOICE, 82, 0, 104, 1, NULL, RVI_VM_KEY_OPT_COUNT },
-    { "key_freeze",             "Key: Time Stop",           RVI_VM_KEY_OPTIONS,               VH_ITEM_CHOICE, RVI_VM_KEY_CHOICE, 26, 0, 104, 1, NULL, RVI_VM_KEY_OPT_COUNT },
-    { "key_slowmo",             "Key: Slow-Mo",             RVI_VM_KEY_OPTIONS,               VH_ITEM_CHOICE, RVI_VM_KEY_CHOICE, 76, 0, 104, 1, NULL, RVI_VM_KEY_OPT_COUNT },
-    { "key_slowmo_down",        "Key: Slow-Mo Slower",      RVI_VM_KEY_OPTIONS,               VH_ITEM_CHOICE, RVI_VM_KEY_CHOICE, 61, 0, 104, 1, NULL, RVI_VM_KEY_OPT_COUNT },
-    { "key_slowmo_up",          "Key: Slow-Mo Faster",      RVI_VM_KEY_OPTIONS,               VH_ITEM_CHOICE, RVI_VM_KEY_CHOICE, 63, 0, 104, 1, NULL, RVI_VM_KEY_OPT_COUNT },
-    { "key_rewind",             "Key: Rewind",              RVI_VM_KEY_OPTIONS,               VH_ITEM_CHOICE, RVI_VM_KEY_CHOICE, 20, 0, 104, 1, NULL, RVI_VM_KEY_OPT_COUNT },
-    { "key_speed_down",         "Key: Rewind -",            RVI_VM_KEY_OPTIONS,               VH_ITEM_CHOICE, RVI_VM_KEY_CHOICE, 89, 0, 104, 1, NULL, RVI_VM_KEY_OPT_COUNT },
-    { "key_speed_up",           "Key: Rewind +",            RVI_VM_KEY_OPTIONS,               VH_ITEM_CHOICE, RVI_VM_KEY_CHOICE, 90, 0, 104, 1, NULL, RVI_VM_KEY_OPT_COUNT },
-    { "key_bm_save",            "Key: Bookmark Save",       RVI_VM_KEY_OPTIONS,               VH_ITEM_CHOICE, RVI_VM_KEY_CHOICE, 67, 0, 104, 1, NULL, RVI_VM_KEY_OPT_COUNT },
-    { "key_bm_restore",         "Key: Bookmark Restore",    RVI_VM_KEY_OPTIONS,               VH_ITEM_CHOICE, RVI_VM_KEY_CHOICE, 68, 0, 104, 1, NULL, RVI_VM_KEY_OPT_COUNT },
-    { "key_vel_toggle",         "Key: Velocity Toggle",     RVI_VM_KEY_OPTIONS,               VH_ITEM_CHOICE, RVI_VM_KEY_CHOICE,  0, 0, 104, 1, NULL, RVI_VM_KEY_OPT_COUNT },
-    { "key_dev_hud",            "Key: Dev HUD Toggle",      RVI_VM_KEY_OPTIONS,               VH_ITEM_CHOICE, RVI_VM_KEY_CHOICE,  0, 0, 104, 1, NULL, RVI_VM_KEY_OPT_COUNT },
-    { "key_panic",              "Key: Panic Reset",         RVI_VM_KEY_OPTIONS,               VH_ITEM_CHOICE, RVI_VM_KEY_CHOICE, 69, 0, 104, 1, NULL, RVI_VM_KEY_OPT_COUNT },
-    { "key_shift",              "Key: Shift Modifier",      RVI_VM_KEY_OPTIONS,               VH_ITEM_CHOICE, RVI_VM_KEY_CHOICE, 74, 0, 104, 1, NULL, RVI_VM_KEY_OPT_COUNT },
-    { "pad_target",             "Pad Action Target",        "menu\nfreeze\nslowmo\nslowmo_down\nslowmo_up\nrewind\nrewind_down\nrewind_up\nbm_save\nbm_restore\nvel_toggle\ndev_hud\npanic", VH_ITEM_CHOICE, RVI_VM_LOCAL_CHOICE, 0, 0, 12, 1, RVI_VM_OPTS_PAD_TARGETS, RVI_VM_PAD_TARGET_COUNT },
-    { "capture_pad",            "Capture Pad Combo (5s)",   NULL,                             VH_ITEM_ACTION, RVI_VM_PAD_ACTION,  0, 0,   0, 0, NULL, 0 },
-    { "clear_pad",              "Clear Pad Combo",          NULL,                             VH_ITEM_ACTION, RVI_VM_PAD_ACTION,  0, 0,   0, 0, NULL, 0 },
-    { NULL,                     "Config",                   NULL,                             VH_ITEM_INFO,   RVI_VM_NONE,        0, 0,   0, 0, NULL, 0 },
-    { "save",                   "Save Config",              NULL,                             VH_ITEM_ACTION, RVI_VM_ACTION,      0, 0,   0, 0, NULL, 0 },
-    { "reload",                 "Reload Config",            NULL,                             VH_ITEM_ACTION, RVI_VM_ACTION,      0, 0,   0, 0, NULL, 0 },
-    { "reset",                  "Reset Defaults",           NULL,                             VH_ITEM_ACTION, RVI_VM_ACTION,      0, 0,   0, 0, NULL, 0 }
+    { "dev_hud_visible",        "Dev HUD",                  NULL,                             VH_ITEM_TOGGLE, RVI_VM_BOOL,         1, 0, 1, 1, NULL, 0 },
+    { "slowmo_speed",           "Slow-Mo Speed",            NULL,                             VH_ITEM_SLIDER, RVI_VM_SPEED_PCT,   30, 5, 100, 5, NULL, 0 },
+    { "slowmo_backend",         "Slow-Mo Backend",          "timescale\nfocus",               VH_ITEM_CHOICE, RVI_VM_STR_CHOICE,   0, 0, 1, 1, RVI_VM_OPTS_BACKEND, 2 },
+    { "slowmo_keep_on_action",  "Keep Slow-Mo On Action",   NULL,                             VH_ITEM_TOGGLE, RVI_VM_BOOL,         1, 0, 1, 1, NULL, 0 },
+    { "preserve_velocity",      "Return Velocity",          "ZERO\nKEEP",                     VH_ITEM_CHOICE, RVI_VM_BOOL_CHOICE,  1, 0, 1, 1, NULL, 2 },
+    { "rewind_speed_idx",       "Rewind Speed",             "0.5x\n1.0x\n2.0x\n4.0x",         VH_ITEM_CHOICE, RVI_VM_IDX1_CHOICE,  1, 0, 3, 1, NULL, 4 },
+    { "rewind_enabled",         "Rewind Enabled",           NULL,                             VH_ITEM_TOGGLE, RVI_VM_BOOL,         1, 0, 1, 1, NULL, 0 },
+    { "ts_backend",             "Time Stop Backend",        "splitclock\nhardstop",           VH_ITEM_CHOICE, RVI_VM_STR_CHOICE,   0, 0, 1, 1, RVI_VM_OPTS_TS_BACKEND, 2 },
+    { "ts_auto_fallback",       "Auto Fallback",            NULL,                             VH_ITEM_TOGGLE, RVI_VM_BOOL,         1, 0, 1, 1, NULL, 0 },
+    { "bookmark_slot",          "Bookmark Slot",            NULL,                             VH_ITEM_SLIDER, RVI_VM_INT,          0, 0, 9, 1, NULL, 0 },
+    { "bookmark_in_veh_policy", "Bookmark Veh Policy",      "teleport_vehicle\nexit_vehicle", VH_ITEM_CHOICE, RVI_VM_STR_CHOICE,   0, 0, 1, 1, RVI_VM_OPTS_VEH_POLICY, 2 },
+    { NULL,                     "Post-Restore Actions",     NULL,                             VH_ITEM_INFO,   RVI_VM_NONE,         0, 0, 0, 0, NULL, 0 },
+    { "bm_post_repair_vehicle", "Repair Vehicle Fully",     NULL,                             VH_ITEM_TOGGLE, RVI_VM_BOOL,         1, 0, 1, 1, NULL, 0 },
+    { "bm_post_heal_player",    "Restore Player Health",    NULL,                             VH_ITEM_TOGGLE, RVI_VM_BOOL,         1, 0, 1, 1, NULL, 0 },
+    { "bm_post_clear_wanted",   "Clear Wanted Level",       NULL,                             VH_ITEM_TOGGLE, RVI_VM_BOOL,         0, 0, 1, 1, NULL, 0 },
+    { "bm_post_refill_stamina", "Refill Stamina",           NULL,                             VH_ITEM_TOGGLE, RVI_VM_BOOL,         0, 0, 1, 1, NULL, 0 },
+    { "bm_post_refill_focus",   "Refill Focus",             NULL,                             VH_ITEM_TOGGLE, RVI_VM_BOOL,         0, 0, 1, 1, NULL, 0 },
+    { "bm_post_extinguish_fire","Extinguish Fire",          NULL,                             VH_ITEM_TOGGLE, RVI_VM_BOOL,         0, 0, 1, 1, NULL, 0 },
+    { "bm_post_flip_upright",   "Flip Vehicle Upright",     NULL,                             VH_ITEM_TOGGLE, RVI_VM_BOOL,         0, 0, 1, 1, NULL, 0 },
+    { NULL,                     "Keybinds",                 NULL,                             VH_ITEM_INFO,   RVI_VM_NONE,         0, 0, 0, 0, NULL, 0 },
+    { "open_kb_binds",          "Keyboard Binds",           NULL,                             VH_ITEM_LINK,   RVI_VM_OPEN_KB_PAGE, 0, 0, 0, 0, NULL, 0 },
+    { "open_gp_binds",          "Gamepad Binds",            NULL,                             VH_ITEM_LINK,   RVI_VM_OPEN_GP_PAGE, 0, 0, 0, 0, NULL, 0 },
+    { NULL,                     "Config",                   NULL,                             VH_ITEM_INFO,   RVI_VM_NONE,         0, 0, 0, 0, NULL, 0 },
+    { "save",                   "Save Config",              NULL,                             VH_ITEM_ACTION, RVI_VM_ACTION,       0, 0, 0, 0, NULL, 0 },
+    { "reload",                 "Reload Config",            NULL,                             VH_ITEM_ACTION, RVI_VM_ACTION,       0, 0, 0, 0, NULL, 0 },
+    { "reset",                  "Reset Defaults",           NULL,                             VH_ITEM_ACTION, RVI_VM_ACTION,       0, 0, 0, 0, NULL, 0 }
 };
 
 #define RVI_VM_ITEM_COUNT (sizeof(RVI_VM_ITEMS) / sizeof(RVI_VM_ITEMS[0]))
+
+typedef struct rvi_vm_seed {
+    int  vals[RVI_VM_ITEM_COUNT];
+    char kb_vals[RVI_VM_KB_COUNT][RVI_VM_BIND_VAL_CAP];
+    char gp_vals[RVI_VM_GP_COUNT][RVI_VM_BIND_VAL_CAP];
+} rvi_vm_seed;
 
 typedef struct rvi_vm_ops {
     PFN_menuPageAdd  menuPageAdd;
@@ -2284,62 +2382,280 @@ typedef struct rvi_vm_ops {
 
 typedef struct rvi_vm_state {
     int      page_id;
+    int      kb_page_id;
+    int      gp_page_id;
     int      item_ids[RVI_VM_ITEM_COUNT];
     int      cur_vals[RVI_VM_ITEM_COUNT];
     bool     has_val[RVI_VM_ITEM_COUNT];
-    int      pad_target_idx;
+    int      kb_back_item_id;
+    int      kb_item_ids[RVI_VM_KB_COUNT];
+    int      kb_val_ids[RVI_VM_KB_COUNT];
+    int      kb_cur_vals[RVI_VM_KB_COUNT];
+    bool     kb_has_val[RVI_VM_KB_COUNT];
+    int      kb_clear_target_item_id;
+    int      kb_clear_btn_item_id;
+    int      kb_clear_target_idx;
+    char     kb_labels[RVI_VM_KB_COUNT][RVI_VM_BIND_LABEL_CAP];
+    char     kb_act_labels[RVI_VM_KB_COUNT][RVI_VM_BIND_LABEL_CAP];
+    int      gp_back_item_id;
+    int      gp_item_ids[RVI_VM_GP_COUNT];
+    int      gp_val_ids[RVI_VM_GP_COUNT];
+    int      gp_cur_vals[RVI_VM_GP_COUNT];
+    bool     gp_has_val[RVI_VM_GP_COUNT];
+    int      gp_clear_target_item_id;
+    int      gp_clear_btn_item_id;
+    int      gp_clear_target_idx;
+    char     gp_labels[RVI_VM_GP_COUNT][RVI_VM_BIND_LABEL_CAP];
+    char     gp_act_labels[RVI_VM_GP_COUNT][RVI_VM_BIND_LABEL_CAP];
     uint64_t reset_armed_ms;
     LONG     syncing;
 } rvi_vm_state;
+
+static void rvi_vm_format_set_label(char dst[RVI_VM_BIND_LABEL_CAP], const char *base_label) {
+    size_t pos = 0u;
+    dst[0] = '\0';
+    (void)rvi_buf_append_cstr(dst, RVI_VM_BIND_LABEL_CAP, &pos, "  Set ");
+    (void)rvi_buf_append_cstr(dst, RVI_VM_BIND_LABEL_CAP, &pos, base_label ? base_label : "");
+}
+
+static int rvi_vm_kb_str_to_idx(const char *s, size_t len) {
+    size_t a = 0u, b = len;
+    if (!s) return 0;
+    rvi_trim_span(s, &a, &b);
+    if (a >= b) return 0;
+    const char *p = s + a;
+    size_t n = b - a;
+    if (rvi_ascii_ieq_span(p, n, "none") || rvi_ascii_ieq_span(p, n, "unbound")) return 0;
+    if (rvi_ascii_ieq_span(p, n, "press key...")) return RVI_VM_KB_IDX_CAPTURING;
+    if (n >= 3u && p[n - 3u] == '.' && p[n - 2u] == '.' && p[n - 1u] == '.') return RVI_VM_KB_IDX_CAPTURING;
+
+    /* Detect modifier combos (e.g. "Shift+Home", "Ctrl+T", "Alt+Z", "Ctrl+Shift+T"). */
+    bool has_plus = false;
+    for (size_t i = 0u; i < n; ++i) {
+        if (p[i] == '+') { has_plus = true; break; }
+    }
+    if (has_plus) {
+        bool has_ctrl = false, has_shift = false, has_alt = false;
+        size_t pos = 0u;
+        while (pos < n) {
+            size_t tok_s = pos, tok_e = pos;
+            while (tok_e < n && p[tok_e] != '+') tok_e++;
+            rvi_trim_span(p, &tok_s, &tok_e);
+            if (tok_e < n) { /* modifier prefix token */
+                const char *tp = p + tok_s;
+                size_t tn = tok_e - tok_s;
+                if (rvi_ascii_ieq_span(tp, tn, "ctrl") || rvi_ascii_ieq_span(tp, tn, "lctrl") || rvi_ascii_ieq_span(tp, tn, "rctrl") || rvi_ascii_ieq_span(tp, tn, "control")) has_ctrl = true;
+                else if (rvi_ascii_ieq_span(tp, tn, "shift") || rvi_ascii_ieq_span(tp, tn, "lshift") || rvi_ascii_ieq_span(tp, tn, "rshift")) has_shift = true;
+                else if (rvi_ascii_ieq_span(tp, tn, "alt") || rvi_ascii_ieq_span(tp, tn, "lalt") || rvi_ascii_ieq_span(tp, tn, "ralt") || rvi_ascii_ieq_span(tp, tn, "menu")) has_alt = true;
+            }
+            pos = (tok_e < n) ? (tok_e + 1u) : n;
+        }
+        int mod_n = (has_ctrl ? 1 : 0) + (has_shift ? 1 : 0) + (has_alt ? 1 : 0);
+        if (mod_n == 1) {
+            if (has_ctrl) return RVI_VM_KB_IDX_CTRL_COMBO;
+            if (has_shift) return RVI_VM_KB_IDX_SHIFT_COMBO;
+            return RVI_VM_KB_IDX_ALT_COMBO;
+        }
+        return RVI_VM_KB_IDX_COMBO;
+    }
+
+    for (size_t i = 0u; i < RVI_VM_KB_KEY_COUNT; ++i) {
+        if (rvi_ascii_ieq_span(p, n, RVI_VM_KB_KEY_NAMES[i])) {
+            return (int)i;
+        }
+    }
+    /* Common INI aliases */
+    if (rvi_ascii_ieq_span(p, n, "return")) return rvi_vm_kb_str_to_idx("Enter", 5u);
+    if (rvi_ascii_ieq_span(p, n, "del"))    return rvi_vm_kb_str_to_idx("Delete", 6u);
+    if (rvi_ascii_ieq_span(p, n, "bs") || rvi_ascii_ieq_span(p, n, "back")) return rvi_vm_kb_str_to_idx("Backspace", 9u);
+    if (rvi_ascii_ieq_span(p, n, "\\"))     return rvi_vm_kb_str_to_idx("Backslash", 9u);
+    if (rvi_ascii_ieq_span(p, n, "/"))      return rvi_vm_kb_str_to_idx("Slash", 5u);
+    if (rvi_ascii_ieq_span(p, n, "-"))      return rvi_vm_kb_str_to_idx("Minus", 5u);
+    if (rvi_ascii_ieq_span(p, n, "="))      return rvi_vm_kb_str_to_idx("Equals", 6u);
+    if (rvi_ascii_ieq_span(p, n, "lshift") || rvi_ascii_ieq_span(p, n, "rshift")) return rvi_vm_kb_str_to_idx("Shift", 5u);
+    if (rvi_ascii_ieq_span(p, n, "lctrl") || rvi_ascii_ieq_span(p, n, "rctrl") || rvi_ascii_ieq_span(p, n, "control")) return rvi_vm_kb_str_to_idx("Ctrl", 4u);
+    if (rvi_ascii_ieq_span(p, n, "lalt") || rvi_ascii_ieq_span(p, n, "ralt") || rvi_ascii_ieq_span(p, n, "menu")) return rvi_vm_kb_str_to_idx("Alt", 3u);
+    return RVI_VM_KB_IDX_COMBO;
+}
+
+static uint32_t rvi_vm_gp_combo_mask(const char *s, size_t len) {
+    uint32_t mask = 0u;
+    size_t pos = 0u;
+    while (pos < len) {
+        size_t a = pos, b = pos;
+        while (b < len && s[b] != '+') b++;
+        rvi_trim_span(s, &a, &b);
+        if (a >= b) return 0u;
+        const char *tp = s + a;
+        size_t tn = b - a;
+        bool matched = false;
+        for (size_t i = 0u; i < RVI_VM_GP_BTN_COUNT; ++i) {
+            if (rvi_ascii_ieq_span(tp, tn, RVI_VM_GP_BTN_NAMES[i])) {
+                mask |= (1u << (uint32_t)i);
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) {
+            if (rvi_ascii_ieq_span(tp, tn, "l1") || rvi_ascii_ieq_span(tp, tn, "lbumper")) mask |= (1u << 4u);
+            else if (rvi_ascii_ieq_span(tp, tn, "r1") || rvi_ascii_ieq_span(tp, tn, "rbumper")) mask |= (1u << 5u);
+            else if (rvi_ascii_ieq_span(tp, tn, "l2")) mask |= (1u << 6u);
+            else if (rvi_ascii_ieq_span(tp, tn, "r2")) mask |= (1u << 7u);
+            else if (rvi_ascii_ieq_span(tp, tn, "l3")) mask |= (1u << 8u);
+            else if (rvi_ascii_ieq_span(tp, tn, "r3")) mask |= (1u << 9u);
+            else if (rvi_ascii_ieq_span(tp, tn, "select") || rvi_ascii_ieq_span(tp, tn, "view")) mask |= (1u << 10u);
+            else if (rvi_ascii_ieq_span(tp, tn, "options") || rvi_ascii_ieq_span(tp, tn, "menu")) mask |= (1u << 11u);
+            else if (rvi_ascii_ieq_span(tp, tn, "dpad_up")) mask |= (1u << 12u);
+            else if (rvi_ascii_ieq_span(tp, tn, "dpad_down")) mask |= (1u << 13u);
+            else if (rvi_ascii_ieq_span(tp, tn, "dpad_left")) mask |= (1u << 14u);
+            else if (rvi_ascii_ieq_span(tp, tn, "dpad_right")) mask |= (1u << 15u);
+            else return 0u;
+        }
+        pos = (b < len) ? (b + 1u) : len;
+    }
+    return mask;
+}
+
+static int rvi_vm_gp_str_to_idx(const char *s, size_t len) {
+    size_t a = 0u, b = len;
+    if (!s) return 0;
+    rvi_trim_span(s, &a, &b);
+    if (a >= b) return 0;
+    const char *p = s + a;
+    size_t n = b - a;
+    if (rvi_ascii_ieq_span(p, n, "none") || rvi_ascii_ieq_span(p, n, "unbound")) return 0;
+    if (rvi_ascii_ieq_span(p, n, "press buttons...")) return RVI_VM_GP_IDX_CAPTURING;
+    if (n >= 3u && p[n - 3u] == '.' && p[n - 2u] == '.' && p[n - 1u] == '.') return RVI_VM_GP_IDX_CAPTURING;
+
+    uint32_t want = rvi_vm_gp_combo_mask(p, n);
+    if (want == 0u) return RVI_VM_GP_IDX_CUSTOM;
+    for (size_t i = 1u; i < RVI_VM_GP_PRESET_COUNT; ++i) {
+        if (rvi_vm_gp_combo_mask(RVI_VM_GP_PRESETS[i], strlen(RVI_VM_GP_PRESETS[i])) == want) {
+            return (int)i;
+        }
+    }
+    return RVI_VM_GP_IDX_CUSTOM;
+}
+
+static void rvi_vm_format_bind_label(char dst[RVI_VM_BIND_LABEL_CAP], const char *base_label, const char *val_text, size_t val_len) {
+    char tmp[RVI_VM_BIND_LABEL_CAP];
+    size_t pos = 0u;
+    tmp[0] = '\0';
+    (void)rvi_buf_append_cstr(tmp, sizeof(tmp), &pos, base_label ? base_label : "");
+    (void)rvi_buf_append_cstr(tmp, sizeof(tmp), &pos, ": ");
+    if (!val_text || val_len == 0u) {
+        (void)rvi_buf_append_cstr(tmp, sizeof(tmp), &pos, "None");
+    } else {
+        size_t avail = sizeof(tmp) - 1u - pos;
+        size_t copy_n = (val_len < avail) ? val_len : avail;
+        for (size_t i = 0u; i < copy_n; ++i) {
+            unsigned char ch = (unsigned char)val_text[i];
+            if (ch < 0x20u || ch == 0x7Fu) {
+                copy_n = i;
+                break;
+            }
+        }
+        if (copy_n > 0u) {
+            memcpy(tmp + pos, val_text, copy_n);
+            pos += copy_n;
+            tmp[pos] = '\0';
+        } else {
+            (void)rvi_buf_append_cstr(tmp, sizeof(tmp), &pos, "None");
+        }
+    }
+    if (strcmp(dst, tmp) != 0) {
+        memcpy(dst, tmp, pos + 1u);
+    }
+}
+
+static void rvi_vm_copy_bind_val(char dst[RVI_VM_BIND_VAL_CAP], const char *src, size_t len) {
+    size_t n = (len < RVI_VM_BIND_VAL_CAP - 1u) ? len : (RVI_VM_BIND_VAL_CAP - 1u);
+    if (!src || n == 0u) {
+        memcpy(dst, "None", 5u);
+        return;
+    }
+    size_t out = 0u;
+    for (size_t i = 0u; i < n; ++i) {
+        unsigned char ch = (unsigned char)src[i];
+        if (ch < 0x20u || ch == 0x7Fu) {
+            break;
+        }
+        dst[out++] = (char)ch;
+    }
+    if (out == 0u) {
+        memcpy(dst, "None", 5u);
+    } else {
+        dst[out] = '\0';
+    }
+}
 
 static void rvi_vm_state_reset(rvi_vm_state *st) {
     if (!st) {
         return;
     }
     st->page_id = 0;
+    st->kb_page_id = 0;
+    st->gp_page_id = 0;
     for (size_t i = 0u; i < RVI_VM_ITEM_COUNT; ++i) {
         st->item_ids[i] = -1;
         st->cur_vals[i] = RVI_VM_ITEMS[i].def_val;
         st->has_val[i] = false;
     }
-    st->pad_target_idx = 0;
+    st->kb_back_item_id = -1;
+    st->kb_clear_target_item_id = -1;
+    st->kb_clear_btn_item_id = -1;
+    st->kb_clear_target_idx = 0;
+    for (size_t i = 0u; i < RVI_VM_KB_COUNT; ++i) {
+        st->kb_item_ids[i] = -1;
+        st->kb_val_ids[i] = -1;
+        st->kb_cur_vals[i] = rvi_vm_kb_str_to_idx(RVI_VM_KB_BINDS[i].def_text, strlen(RVI_VM_KB_BINDS[i].def_text));
+        st->kb_has_val[i] = false;
+        st->kb_labels[i][0] = '\0';
+        st->kb_act_labels[i][0] = '\0';
+        rvi_vm_format_bind_label(st->kb_labels[i], RVI_VM_KB_BINDS[i].label,
+                                 RVI_VM_KB_BINDS[i].def_text, strlen(RVI_VM_KB_BINDS[i].def_text));
+        rvi_vm_format_set_label(st->kb_act_labels[i], RVI_VM_KB_BINDS[i].label);
+    }
+    st->gp_back_item_id = -1;
+    st->gp_clear_target_item_id = -1;
+    st->gp_clear_btn_item_id = -1;
+    st->gp_clear_target_idx = 0;
+    for (size_t i = 0u; i < RVI_VM_GP_COUNT; ++i) {
+        st->gp_item_ids[i] = -1;
+        st->gp_val_ids[i] = -1;
+        st->gp_cur_vals[i] = rvi_vm_gp_str_to_idx(RVI_VM_GP_BINDS[i].def_text, strlen(RVI_VM_GP_BINDS[i].def_text));
+        st->gp_has_val[i] = false;
+        st->gp_labels[i][0] = '\0';
+        st->gp_act_labels[i][0] = '\0';
+        rvi_vm_format_bind_label(st->gp_labels[i], RVI_VM_GP_BINDS[i].label,
+                                 RVI_VM_GP_BINDS[i].def_text, strlen(RVI_VM_GP_BINDS[i].def_text));
+        rvi_vm_format_set_label(st->gp_act_labels[i], RVI_VM_GP_BINDS[i].label);
+    }
     st->reset_armed_ms = 0u;
     InterlockedExchange(&st->syncing, 0);
 }
 
 static size_t rvi_vm_find_def_by_key(const char *key, size_t klen);
 
-static bool rvi_ascii_ieq_cstr(const char *s, size_t len, const char *lit) {
-    size_t i = 0u;
-    while (i < len && lit[i] != '\0') {
-        if (rvi_ascii_lower((unsigned char)s[i]) != rvi_ascii_lower((unsigned char)lit[i])) {
-            return false;
+static size_t rvi_vm_find_bind_by_ini_key(const rvi_vm_bind_def *defs, size_t count, const char *key, size_t klen) {
+    for (size_t i = 0u; i < count; ++i) {
+        if (rvi_ascii_ieq_span(key, klen, defs[i].ini_key)) {
+            return i;
         }
-        ++i;
-    }
-    return (i == len) && (lit[i] == '\0');
-}
-
-static int rvi_vm_key_name_to_idx(const char *s, size_t len) {
-    for (int i = 0; i < RVI_VM_KEY_OPT_COUNT; ++i) {
-        if (rvi_ascii_ieq_cstr(s, len, RVI_VM_KEY_NAMES[i])) {
+        if (defs[i].alias_key && rvi_ascii_ieq_span(key, klen, defs[i].alias_key)) {
             return i;
         }
     }
-    /* Match common aliases from RewindVI.ini. */
-    if (rvi_ascii_ieq_span(s, len, "unbound")) return 0;
-    if (rvi_ascii_ieq_span(s, len, "return")) return 72;
-    if (rvi_ascii_ieq_span(s, len, "back")) return 73;
-    if (rvi_ascii_ieq_span(s, len, "pgup") || rvi_ascii_ieq_span(s, len, "prior")) return 65;
-    if (rvi_ascii_ieq_span(s, len, "pgdn") || rvi_ascii_ieq_span(s, len, "pgdown") || rvi_ascii_ieq_span(s, len, "next")) return 66;
-    if (rvi_ascii_ieq_span(s, len, "del")) return 69;
-    if (rvi_ascii_ieq_span(s, len, "lshift") || rvi_ascii_ieq_span(s, len, "rshift")) return 74;
-    if (rvi_ascii_ieq_span(s, len, "lctrl") || rvi_ascii_ieq_span(s, len, "rctrl") || rvi_ascii_ieq_span(s, len, "control")) return 75;
-    if (rvi_ascii_ieq_span(s, len, "lalt") || rvi_ascii_ieq_span(s, len, "ralt") || rvi_ascii_ieq_span(s, len, "menu")) return 76;
-    if (rvi_ascii_ieq_span(s, len, "caps") || rvi_ascii_ieq_span(s, len, "capital")) return 78;
-    if (rvi_ascii_ieq_span(s, len, "scroll")) return 79;
-    if (rvi_ascii_ieq_span(s, len, "prtsc") || rvi_ascii_ieq_span(s, len, "print")) return 80;
-    return -1;
+    return count;
+}
+
+static size_t rvi_vm_find_bind_by_action(const rvi_vm_bind_def *defs, size_t count, const char *act, size_t alen) {
+    for (size_t i = 0u; i < count; ++i) {
+        if (strlen(defs[i].action) == alen && memcmp(defs[i].action, act, alen) == 0) {
+            return i;
+        }
+    }
+    return count;
 }
 
 static bool rvi_parse_span_bool(const char *s, size_t len, int *out) {
@@ -2365,12 +2681,18 @@ static bool rvi_parse_span_double(const char *s, size_t len, double *out) {
 }
 
 /*
- * Seed ViceMenu initial values from RewindVI.ini before menuItemAdd() so UI matches
- * disk config from frame 0 (no brief flash of hardcoded defaults before menu_sync).
+ * Seed ViceMenu initial values & bind display labels from RewindVI.ini before menuItemAdd()
+ * so UI matches disk config (including keyboard combos & gamepad combos) from frame 0.
  */
-static void rvi_vm_seed_from_ini(const char *ini_text, size_t ini_len, int out_vals[RVI_VM_ITEM_COUNT]) {
+static void rvi_vm_seed_from_ini_full(const char *ini_text, size_t ini_len, rvi_vm_seed *out_seed) {
     for (size_t i = 0u; i < RVI_VM_ITEM_COUNT; ++i) {
-        out_vals[i] = RVI_VM_ITEMS[i].def_val;
+        out_seed->vals[i] = RVI_VM_ITEMS[i].def_val;
+    }
+    for (size_t i = 0u; i < RVI_VM_KB_COUNT; ++i) {
+        rvi_vm_copy_bind_val(out_seed->kb_vals[i], RVI_VM_KB_BINDS[i].def_text, strlen(RVI_VM_KB_BINDS[i].def_text));
+    }
+    for (size_t i = 0u; i < RVI_VM_GP_COUNT; ++i) {
+        rvi_vm_copy_bind_val(out_seed->gp_vals[i], RVI_VM_GP_BINDS[i].def_text, strlen(RVI_VM_GP_BINDS[i].def_text));
     }
     if (!ini_text || ini_len == 0u) {
         return;
@@ -2444,11 +2766,37 @@ static void rvi_vm_seed_from_ini(const char *ini_text, size_t ini_len, int out_v
         }
         if (vs >= ve) continue;
 
+        const char *kptr = ini_text + ks;
+        size_t klen = ke - ks;
+        const char *vptr = ini_text + vs;
+        size_t vlen = ve - vs;
+
+        if (sec_len == 8u && memcmp(section, "keybinds", 8u) == 0) {
+            size_t bi = rvi_vm_find_bind_by_ini_key(RVI_VM_KB_BINDS, RVI_VM_KB_COUNT, kptr, klen);
+            if (bi < RVI_VM_KB_COUNT) {
+                if (rvi_ascii_ieq_span(vptr, vlen, "unbound") || rvi_ascii_ieq_span(vptr, vlen, "none")) {
+                    rvi_vm_copy_bind_val(out_seed->kb_vals[bi], "None", 4u);
+                } else {
+                    rvi_vm_copy_bind_val(out_seed->kb_vals[bi], vptr, vlen);
+                }
+            }
+            continue;
+        }
+        if (sec_len == 7u && memcmp(section, "gamepad", 7u) == 0) {
+            size_t bi = rvi_vm_find_bind_by_ini_key(RVI_VM_GP_BINDS, RVI_VM_GP_COUNT, kptr, klen);
+            if (bi < RVI_VM_GP_COUNT) {
+                if (rvi_ascii_ieq_span(vptr, vlen, "unbound") || rvi_ascii_ieq_span(vptr, vlen, "none")) {
+                    rvi_vm_copy_bind_val(out_seed->gp_vals[bi], "None", 4u);
+                } else {
+                    rvi_vm_copy_bind_val(out_seed->gp_vals[bi], vptr, vlen);
+                }
+            }
+            continue;
+        }
+
         char cfg_key[40];
         size_t cklen = 0u;
         cfg_key[0] = '\0';
-        const char *kptr = ini_text + ks;
-        size_t klen = ke - ks;
         if (sec_len == 7u && memcmp(section, "general", 7u) == 0) {
             if (rvi_ascii_ieq_span(kptr, klen, "dev_hud_visible") ||
                 rvi_ascii_ieq_span(kptr, klen, "preserve_velocity")) {
@@ -2466,9 +2814,12 @@ static void rvi_vm_seed_from_ini(const char *ini_text, size_t ini_len, int out_v
             else if (rvi_ascii_ieq_span(kptr, klen, "speed")) { memcpy(cfg_key, "slowmo_speed", 13u); cklen = 12u; }
             else if (rvi_ascii_ieq_span(kptr, klen, "keep_on_action")) { memcpy(cfg_key, "slowmo_keep_on_action", 22u); cklen = 21u; }
         } else if (sec_len == 6u && memcmp(section, "rewind", 6u) == 0) {
-            if (rvi_ascii_ieq_span(kptr, klen, "speed_idx")) { memcpy(cfg_key, "rewind_speed_idx", 17u); cklen = 16u; }
-            else if (rvi_ascii_ieq_span(kptr, klen, "anim_mode") || rvi_ascii_ieq_span(kptr, klen, "rewind_anim_mode")) {
-                memcpy(cfg_key, "rewind_anim_mode", 17u); cklen = 16u;
+            if (rvi_ascii_ieq_span(kptr, klen, "enabled") || rvi_ascii_ieq_span(kptr, klen, "rewind_enabled")) {
+                memcpy(cfg_key, "rewind_enabled", 15u); cklen = 14u;
+            } else if (rvi_ascii_ieq_span(kptr, klen, "speed_idx")) {
+                memcpy(cfg_key, "rewind_speed_idx", 17u); cklen = 16u;
+            } else if (rvi_ascii_ieq_span(kptr, klen, "anim_mode") || rvi_ascii_ieq_span(kptr, klen, "rewind_anim_mode")) {
+                continue; /* legacy stub: silently ignored */
             }
         } else if (sec_len == 8u && memcmp(section, "bookmark", 8u) == 0) {
             if (rvi_ascii_ieq_span(kptr, klen, "slot")) { memcpy(cfg_key, "bookmark_slot", 14u); cklen = 13u; }
@@ -2480,27 +2831,16 @@ static void rvi_vm_seed_from_ini(const char *ini_text, size_t ini_len, int out_v
                 cklen = 3u + klen;
                 cfg_key[cklen] = '\0';
             }
-        } else if (sec_len == 8u && memcmp(section, "keybinds", 8u) == 0) {
-            if (rvi_ascii_ieq_span(kptr, klen, "rewind_down")) { memcpy(cfg_key, "key_speed_down", 15u); cklen = 14u; }
-            else if (rvi_ascii_ieq_span(kptr, klen, "rewind_up")) { memcpy(cfg_key, "key_speed_up", 13u); cklen = 12u; }
-            else if (klen + 4u < sizeof(cfg_key)) {
-                memcpy(cfg_key, "key_", 4u);
-                for (size_t i = 0u; i < klen; ++i) cfg_key[4u + i] = (char)rvi_ascii_lower((unsigned char)kptr[i]);
-                cklen = 4u + klen;
-                cfg_key[cklen] = '\0';
-            }
         }
         if (cklen == 0u) continue;
         size_t idx = rvi_vm_find_def_by_key(cfg_key, cklen);
         if (idx >= RVI_VM_ITEM_COUNT) continue;
         const rvi_vm_item_def *def = &RVI_VM_ITEMS[idx];
-        const char *vptr = ini_text + vs;
-        size_t vlen = ve - vs;
         switch (def->vtype) {
             case RVI_VM_BOOL:
             case RVI_VM_BOOL_CHOICE: {
                 int bv = 0;
-                if (rvi_parse_span_bool(vptr, vlen, &bv)) out_vals[idx] = bv;
+                if (rvi_parse_span_bool(vptr, vlen, &bv)) out_seed->vals[idx] = bv;
                 break;
             }
             case RVI_VM_SPEED_PCT: {
@@ -2510,14 +2850,14 @@ static void rvi_vm_seed_from_ini(const char *ini_text, size_t ini_len, int out_v
                               (d >= (double)def->max_val / 100.0) ? def->max_val : (int)(d * 100.0 + 0.5);
                     if (pct < def->min_val) pct = def->min_val;
                     if (pct > def->max_val) pct = def->max_val;
-                    out_vals[idx] = pct;
+                    out_seed->vals[idx] = pct;
                 }
                 break;
             }
             case RVI_VM_IDX1_CHOICE: {
                 double d = 0.0;
                 if (rvi_parse_span_double(vptr, vlen, &d) && d >= 1.0 && d <= (double)def->opt_count) {
-                    out_vals[idx] = (int)d - 1;
+                    out_seed->vals[idx] = (int)d - 1;
                 }
                 break;
             }
@@ -2526,7 +2866,7 @@ static void rvi_vm_seed_from_ini(const char *ini_text, size_t ini_len, int out_v
                 if (rvi_parse_span_double(vptr, vlen, &d)) {
                     int iv = (d <= (double)def->min_val) ? def->min_val :
                              (d >= (double)def->max_val) ? def->max_val : (int)d;
-                    out_vals[idx] = iv;
+                    out_seed->vals[idx] = iv;
                 }
                 break;
             }
@@ -2534,17 +2874,12 @@ static void rvi_vm_seed_from_ini(const char *ini_text, size_t ini_len, int out_v
                 if (def->opt_vals) {
                     for (int oi = 0; oi < def->opt_count; ++oi) {
                         if (rvi_ascii_ieq_span(vptr, vlen, def->opt_vals[oi])) {
-                            out_vals[idx] = oi;
+                            out_seed->vals[idx] = oi;
                             break;
                         }
                     }
                 }
                 break;
-            case RVI_VM_KEY_CHOICE: {
-                int ki = rvi_vm_key_name_to_idx(vptr, vlen);
-                if (ki >= 0) out_vals[idx] = ki;
-                break;
-            }
             default:
                 break;
         }
@@ -2587,7 +2922,7 @@ static bool rvi_vm_register_page_seeded(
     const rvi_vm_ops *ops,
     rvi_vm_state *st,
     VhMenuCallback cb,
-    const int *seed_vals
+    const rvi_vm_seed *seed
 ) {
     if (!st) {
         return false;
@@ -2606,9 +2941,19 @@ static bool rvi_vm_register_page_seeded(
     }
     st->page_id = page_id;
 
+    int kb_page_id = ops->menuPageAdd(mod, "RewindVI - Keyboard Binds");
+    if (kb_page_id > 0) {
+        st->kb_page_id = kb_page_id;
+    }
+    int gp_page_id = ops->menuPageAdd(mod, "RewindVI - Gamepad Binds");
+    if (gp_page_id > 0) {
+        st->gp_page_id = gp_page_id;
+    }
+
+    /* Populate main RewindVI page. */
     for (size_t i = 0u; i < RVI_VM_ITEM_COUNT; ++i) {
         const rvi_vm_item_def *def = &RVI_VM_ITEMS[i];
-        int init_val = seed_vals ? seed_vals[i] : def->def_val;
+        int init_val = seed ? seed->vals[i] : def->def_val;
         VhMenuItem item;
         memset(&item, 0, sizeof(item));
         item.size = (uint32_t)sizeof(item);
@@ -2619,7 +2964,23 @@ static bool rvi_vm_register_page_seeded(
         item.min = def->min_val;
         item.max = def->max_val;
         item.step = def->step_val;
-        if (def->kind != VH_ITEM_INFO && def->kind != VH_ITEM_LINK) {
+        if (def->vtype == RVI_VM_OPEN_KB_PAGE) {
+            if (st->kb_page_id <= 0) {
+                st->item_ids[i] = -1;
+                continue;
+            }
+            item.link = st->kb_page_id;
+            item.callback = cb;
+            item.ctx = (void *)(uintptr_t)(i + 1u);
+        } else if (def->vtype == RVI_VM_OPEN_GP_PAGE) {
+            if (st->gp_page_id <= 0) {
+                st->item_ids[i] = -1;
+                continue;
+            }
+            item.link = st->gp_page_id;
+            item.callback = cb;
+            item.ctx = (void *)(uintptr_t)(i + 1u);
+        } else if (def->kind != VH_ITEM_INFO && def->kind != VH_ITEM_LINK) {
             item.callback = cb;
             item.ctx = (void *)(uintptr_t)(i + 1u); /* 1-based def index */
         }
@@ -2630,6 +2991,153 @@ static bool rvi_vm_register_page_seeded(
             st->has_val[i] = true;
         }
     }
+
+    /* Populate Keyboard Binds subpage (all 14 actions, live-capture buttons + Back + safe Clear). */
+    if (st->kb_page_id > 0) {
+        VhMenuItem item;
+        memset(&item, 0, sizeof(item));
+        item.size = (uint32_t)sizeof(item);
+        item.kind = VH_ITEM_ACTION;
+        item.label = "Back";
+        item.callback = cb;
+        item.ctx = (void *)(uintptr_t)RVI_VM_TAG_KB_BACK;
+        st->kb_back_item_id = ops->menuItemAdd(st->kb_page_id, &item);
+
+        for (size_t i = 0u; i < RVI_VM_KB_COUNT; ++i) {
+            const char *val = seed ? seed->kb_vals[i] : RVI_VM_KB_BINDS[i].def_text;
+            size_t vlen = strlen(val);
+            int choice_idx = rvi_vm_kb_str_to_idx(val, vlen);
+            rvi_vm_format_bind_label(st->kb_labels[i], RVI_VM_KB_BINDS[i].label, val, vlen);
+            rvi_vm_format_set_label(st->kb_act_labels[i], RVI_VM_KB_BINDS[i].label);
+
+            /* Live-updating VH_ITEM_CHOICE readout (updated immediately via menuItemSet on ViceHook 0.28.1!). */
+            memset(&item, 0, sizeof(item));
+            item.size = (uint32_t)sizeof(item);
+            item.kind = VH_ITEM_CHOICE;
+            item.label = RVI_VM_KB_BINDS[i].label;
+            item.options = RVI_VM_KB_KEY_OPTIONS;
+            item.value = choice_idx;
+            item.min = 0;
+            item.max = RVI_VM_KB_OPT_MAX;
+            item.step = 1;
+            item.callback = cb;
+            item.ctx = (void *)(uintptr_t)(RVI_VM_TAG_KB_VAL0 + i);
+            st->kb_val_ids[i] = ops->menuItemAdd(st->kb_page_id, &item);
+            if (st->kb_val_ids[i] >= 0) {
+                st->kb_cur_vals[i] = choice_idx;
+                st->kb_has_val[i] = true;
+            }
+
+            memset(&item, 0, sizeof(item));
+            item.size = (uint32_t)sizeof(item);
+            item.kind = VH_ITEM_ACTION;
+            item.label = st->kb_act_labels[i];
+            item.callback = cb;
+            item.ctx = (void *)(uintptr_t)(RVI_VM_TAG_KB_FIRST + i);
+            st->kb_item_ids[i] = ops->menuItemAdd(st->kb_page_id, &item);
+        }
+
+        memset(&item, 0, sizeof(item));
+        item.size = (uint32_t)sizeof(item);
+        item.kind = VH_ITEM_INFO;
+        item.label = "Unbind";
+        (void)ops->menuItemAdd(st->kb_page_id, &item);
+
+        memset(&item, 0, sizeof(item));
+        item.size = (uint32_t)sizeof(item);
+        item.kind = VH_ITEM_CHOICE;
+        item.label = "Clear Key Target";
+        item.options = RVI_VM_KB_TARGET_OPTIONS;
+        item.value = 0;
+        item.min = 0;
+        item.max = (int)(RVI_VM_KB_COUNT - 1u);
+        item.step = 1;
+        item.callback = cb;
+        item.ctx = (void *)(uintptr_t)RVI_VM_TAG_KB_TARGET;
+        st->kb_clear_target_item_id = ops->menuItemAdd(st->kb_page_id, &item);
+
+        memset(&item, 0, sizeof(item));
+        item.size = (uint32_t)sizeof(item);
+        item.kind = VH_ITEM_ACTION;
+        item.label = "Clear Selected Key";
+        item.callback = cb;
+        item.ctx = (void *)(uintptr_t)RVI_VM_TAG_KB_CLEAR;
+        st->kb_clear_btn_item_id = ops->menuItemAdd(st->kb_page_id, &item);
+    }
+
+    /* Populate Gamepad Binds subpage (all 13 actions, live-capture buttons + Back + safe Clear). */
+    if (st->gp_page_id > 0) {
+        VhMenuItem item;
+        memset(&item, 0, sizeof(item));
+        item.size = (uint32_t)sizeof(item);
+        item.kind = VH_ITEM_ACTION;
+        item.label = "Back";
+        item.callback = cb;
+        item.ctx = (void *)(uintptr_t)RVI_VM_TAG_GP_BACK;
+        st->gp_back_item_id = ops->menuItemAdd(st->gp_page_id, &item);
+
+        for (size_t i = 0u; i < RVI_VM_GP_COUNT; ++i) {
+            const char *val = seed ? seed->gp_vals[i] : RVI_VM_GP_BINDS[i].def_text;
+            size_t vlen = strlen(val);
+            int choice_idx = rvi_vm_gp_str_to_idx(val, vlen);
+            rvi_vm_format_bind_label(st->gp_labels[i], RVI_VM_GP_BINDS[i].label, val, vlen);
+            rvi_vm_format_set_label(st->gp_act_labels[i], RVI_VM_GP_BINDS[i].label);
+
+            /* Live-updating VH_ITEM_CHOICE readout (updated immediately via menuItemSet on ViceHook 0.28.1!). */
+            memset(&item, 0, sizeof(item));
+            item.size = (uint32_t)sizeof(item);
+            item.kind = VH_ITEM_CHOICE;
+            item.label = RVI_VM_GP_BINDS[i].label;
+            item.options = RVI_VM_GP_PRESET_OPTIONS;
+            item.value = choice_idx;
+            item.min = 0;
+            item.max = RVI_VM_GP_OPT_MAX;
+            item.step = 1;
+            item.callback = cb;
+            item.ctx = (void *)(uintptr_t)(RVI_VM_TAG_GP_VAL0 + i);
+            st->gp_val_ids[i] = ops->menuItemAdd(st->gp_page_id, &item);
+            if (st->gp_val_ids[i] >= 0) {
+                st->gp_cur_vals[i] = choice_idx;
+                st->gp_has_val[i] = true;
+            }
+
+            memset(&item, 0, sizeof(item));
+            item.size = (uint32_t)sizeof(item);
+            item.kind = VH_ITEM_ACTION;
+            item.label = st->gp_act_labels[i];
+            item.callback = cb;
+            item.ctx = (void *)(uintptr_t)(RVI_VM_TAG_GP_FIRST + i);
+            st->gp_item_ids[i] = ops->menuItemAdd(st->gp_page_id, &item);
+        }
+
+        memset(&item, 0, sizeof(item));
+        item.size = (uint32_t)sizeof(item);
+        item.kind = VH_ITEM_INFO;
+        item.label = "Unbind";
+        (void)ops->menuItemAdd(st->gp_page_id, &item);
+
+        memset(&item, 0, sizeof(item));
+        item.size = (uint32_t)sizeof(item);
+        item.kind = VH_ITEM_CHOICE;
+        item.label = "Clear Pad Target";
+        item.options = RVI_VM_GP_TARGET_OPTIONS;
+        item.value = 0;
+        item.min = 0;
+        item.max = (int)(RVI_VM_GP_COUNT - 1u);
+        item.step = 1;
+        item.callback = cb;
+        item.ctx = (void *)(uintptr_t)RVI_VM_TAG_GP_TARGET;
+        st->gp_clear_target_item_id = ops->menuItemAdd(st->gp_page_id, &item);
+
+        memset(&item, 0, sizeof(item));
+        item.size = (uint32_t)sizeof(item);
+        item.kind = VH_ITEM_ACTION;
+        item.label = "Clear Selected Pad";
+        item.callback = cb;
+        item.ctx = (void *)(uintptr_t)RVI_VM_TAG_GP_CLEAR;
+        st->gp_clear_btn_item_id = ops->menuItemAdd(st->gp_page_id, &item);
+    }
+
     return true;
 }
 
@@ -2650,6 +3158,77 @@ static bool rvi_vm_open_page(const rvi_vm_ops *ops, const rvi_vm_state *st) {
         return false;
     }
     return ops->menuPageOpen(st->page_id) != FALSE;
+}
+
+static bool rvi_vm_open_kb_page(const rvi_vm_ops *ops, const rvi_vm_state *st) {
+    if (!ops || !ops->menuPageOpen || !st || st->kb_page_id <= 0) {
+        return false;
+    }
+    return ops->menuPageOpen(st->kb_page_id) != FALSE;
+}
+
+static bool rvi_vm_open_gp_page(const rvi_vm_ops *ops, const rvi_vm_state *st) {
+    if (!ops || !ops->menuPageOpen || !st || st->gp_page_id <= 0) {
+        return false;
+    }
+    return ops->menuPageOpen(st->gp_page_id) != FALSE;
+}
+
+static bool rvi_vm_open_page_by_json(const rvi_vm_ops *ops, const rvi_vm_state *st, const char *json) {
+    if (!json || json[0] == '\0') {
+        return rvi_vm_open_page(ops, st);
+    }
+    size_t len = rvi_strnlen(json, RVI_MAX_JSON_INPUT + 1u);
+    if (len == 0u || len > RVI_MAX_JSON_INPUT) {
+        return rvi_vm_open_page(ops, st);
+    }
+    rvi_jcursor c = { json, len, 0u };
+    rvi_j_skip_ws(&c);
+    if (c.pos >= c.len || c.s[c.pos] != '{') {
+        return rvi_vm_open_page(ops, st);
+    }
+    c.pos++;
+    rvi_j_skip_ws(&c);
+    if (c.pos < c.len && c.s[c.pos] == '}') {
+        return rvi_vm_open_page(ops, st);
+    }
+    for (;;) {
+        char key[16];
+        size_t klen = 0u;
+        rvi_j_skip_ws(&c);
+        size_t kstart = c.pos;
+        rvi_status kst = rvi_j_decode_string(&c, key, sizeof(key), &klen, true);
+        if (kst == RVI_ERR_TOO_LARGE) {
+            c.pos = kstart;
+            if (rvi_j_decode_string(&c, NULL, 0, NULL, false) != RVI_OK) break;
+            klen = 0u;
+        } else if (kst != RVI_OK) {
+            break;
+        }
+        rvi_j_skip_ws(&c);
+        if (c.pos >= c.len || c.s[c.pos] != ':') break;
+        c.pos++;
+        rvi_j_skip_ws(&c);
+        if (klen == 4u && memcmp(key, "page", 4u) == 0 && c.pos < c.len && c.s[c.pos] == '"') {
+            char pval[24];
+            size_t plen = 0u;
+            if (rvi_j_decode_string(&c, pval, sizeof(pval), &plen, true) == RVI_OK) {
+                if (plen == 8u && memcmp(pval, "keyboard", 8u) == 0) {
+                    return rvi_vm_open_kb_page(ops, st);
+                }
+                if (plen == 7u && memcmp(pval, "gamepad", 7u) == 0) {
+                    return rvi_vm_open_gp_page(ops, st);
+                }
+            }
+            return rvi_vm_open_page(ops, st);
+        }
+        if (rvi_j_skip_value(&c, 1) != RVI_OK) break;
+        rvi_j_skip_ws(&c);
+        if (c.pos >= c.len || c.s[c.pos] == '}') break;
+        if (c.s[c.pos] != ',') break;
+        c.pos++;
+    }
+    return rvi_vm_open_page(ops, st);
 }
 
 static bool rvi_format_menu_action(size_t def_idx, int value, char *dst, size_t dst_cap) {
@@ -2715,8 +3294,7 @@ static bool rvi_format_menu_action(size_t def_idx, int value, char *dst, size_t 
             return true;
         }
 
-        case RVI_VM_INT:
-        case RVI_VM_KEY_CHOICE: {
+        case RVI_VM_INT: {
             int v = value;
             if (v < def->min_val) v = def->min_val;
             if (v > def->max_val) v = def->max_val;
@@ -2756,7 +3334,7 @@ static size_t rvi_vm_find_def_by_key(const char *key, size_t klen) {
     for (size_t i = 0u; i < RVI_VM_ITEM_COUNT; ++i) {
         const rvi_vm_item_def *def = &RVI_VM_ITEMS[i];
         if (!def->key || def->vtype == RVI_VM_NONE || def->vtype == RVI_VM_ACTION ||
-            def->vtype == RVI_VM_LOCAL_CHOICE || def->vtype == RVI_VM_PAD_ACTION) {
+            def->vtype == RVI_VM_OPEN_KB_PAGE || def->vtype == RVI_VM_OPEN_GP_PAGE) {
             continue;
         }
         if (strlen(def->key) == klen && memcmp(def->key, key, klen) == 0) {
@@ -2789,8 +3367,61 @@ static void rvi_vm_set_item_guarded(
     st->has_val[def_idx] = true;
 }
 
+static void rvi_vm_set_kb_choice_guarded(
+    const rvi_vm_ops *ops,
+    rvi_vm_state *st,
+    size_t bi,
+    int vm_val
+) {
+    if (!ops || !ops->menuItemSet || !st || st->kb_page_id <= 0 || bi >= RVI_VM_KB_COUNT) {
+        return;
+    }
+    int item_id = st->kb_val_ids[bi];
+    if (item_id < 0) {
+        return;
+    }
+    if (vm_val < 0 || vm_val > RVI_VM_KB_OPT_MAX) {
+        return;
+    }
+    if (st->kb_has_val[bi] && st->kb_cur_vals[bi] == vm_val) {
+        return;
+    }
+    InterlockedIncrement(&st->syncing);
+    (void)ops->menuItemSet(st->kb_page_id, item_id, vm_val);
+    InterlockedDecrement(&st->syncing);
+    st->kb_cur_vals[bi] = vm_val;
+    st->kb_has_val[bi] = true;
+}
+
+static void rvi_vm_set_gp_choice_guarded(
+    const rvi_vm_ops *ops,
+    rvi_vm_state *st,
+    size_t bi,
+    int vm_val
+) {
+    if (!ops || !ops->menuItemSet || !st || st->gp_page_id <= 0 || bi >= RVI_VM_GP_COUNT) {
+        return;
+    }
+    int item_id = st->gp_val_ids[bi];
+    if (item_id < 0) {
+        return;
+    }
+    if (vm_val < 0 || vm_val > RVI_VM_GP_OPT_MAX) {
+        return;
+    }
+    if (st->gp_has_val[bi] && st->gp_cur_vals[bi] == vm_val) {
+        return;
+    }
+    InterlockedIncrement(&st->syncing);
+    (void)ops->menuItemSet(st->gp_page_id, item_id, vm_val);
+    InterlockedDecrement(&st->syncing);
+    st->gp_cur_vals[bi] = vm_val;
+    st->gp_has_val[bi] = true;
+}
+
 /*
- * Parse rewindvi:menu_sync JSON object and push validated updates via menuItemSet.
+ * Parse rewindvi:menu_sync JSON object and push validated updates via menuItemSet
+ * (and update subpage live bind label buffers for "kb_<action>" / "gp_<action>" keys).
  * Never fires loopback rewindvi:menu_action events (menuItemSet is silent and guarded by st->syncing).
  * Unknown keys (including ui_mode) are safely skipped.
  */
@@ -2843,75 +3474,121 @@ static bool rvi_vm_apply_sync_json(
         rvi_j_skip_ws(&c);
         if (c.pos >= c.len) return false;
 
-        size_t def_idx = (klen > 0u) ? rvi_vm_find_def_by_key(key, klen) : RVI_VM_ITEM_COUNT;
-        if (def_idx >= RVI_VM_ITEM_COUNT) {
-            if (rvi_j_skip_value(&c, 1) != RVI_OK) return false;
-        } else {
-            const rvi_vm_item_def *def = &RVI_VM_ITEMS[def_idx];
-            bool ok_val = false;
-            int vm_val = def->def_val;
-            switch (def->vtype) {
-                case RVI_VM_BOOL:
-                case RVI_VM_BOOL_CHOICE:
-                    if (rvi_j_match_lit(&c, "true", 4u)) {
-                        vm_val = 1;
-                        ok_val = true;
-                    } else if (rvi_j_match_lit(&c, "false", 5u)) {
-                        vm_val = 0;
-                        ok_val = true;
+        /* Subpage live bind labels: "kb_<action>" and "gp_<action>". */
+        bool handled_bind_label = false;
+        if (klen > 3u && memcmp(key, "kb_", 3u) == 0) {
+            size_t bi = rvi_vm_find_bind_by_action(RVI_VM_KB_BINDS, RVI_VM_KB_COUNT, key + 3u, klen - 3u);
+            if (bi < RVI_VM_KB_COUNT) {
+                handled_bind_label = true;
+                if (c.s[c.pos] == '"') {
+                    char sval[RVI_VM_BIND_VAL_CAP];
+                    size_t slen = 0u;
+                    size_t vstart = c.pos;
+                    rvi_status vst = rvi_j_decode_string(&c, sval, sizeof(sval), &slen, true);
+                    if (vst == RVI_ERR_TOO_LARGE) {
+                        c.pos = vstart;
+                        if (rvi_j_decode_string(&c, NULL, 0, NULL, false) != RVI_OK) return false;
+                    } else if (vst != RVI_OK) {
+                        return false;
                     } else {
-                        if (rvi_j_skip_value(&c, 1) != RVI_OK) return false;
+                        int cidx = rvi_vm_kb_str_to_idx(sval, slen);
+                        rvi_vm_format_bind_label(st->kb_labels[bi], RVI_VM_KB_BINDS[bi].label, sval, slen);
+                        rvi_vm_set_kb_choice_guarded(ops, st, bi, cidx);
+                        updated++;
                     }
-                    break;
+                } else {
+                    if (rvi_j_skip_value(&c, 1) != RVI_OK) return false;
+                }
+            }
+        } else if (klen > 3u && memcmp(key, "gp_", 3u) == 0) {
+            size_t bi = rvi_vm_find_bind_by_action(RVI_VM_GP_BINDS, RVI_VM_GP_COUNT, key + 3u, klen - 3u);
+            if (bi < RVI_VM_GP_COUNT) {
+                handled_bind_label = true;
+                if (c.s[c.pos] == '"') {
+                    char sval[RVI_VM_BIND_VAL_CAP];
+                    size_t slen = 0u;
+                    size_t vstart = c.pos;
+                    rvi_status vst = rvi_j_decode_string(&c, sval, sizeof(sval), &slen, true);
+                    if (vst == RVI_ERR_TOO_LARGE) {
+                        c.pos = vstart;
+                        if (rvi_j_decode_string(&c, NULL, 0, NULL, false) != RVI_OK) return false;
+                    } else if (vst != RVI_OK) {
+                        return false;
+                    } else {
+                        int cidx = rvi_vm_gp_str_to_idx(sval, slen);
+                        rvi_vm_format_bind_label(st->gp_labels[bi], RVI_VM_GP_BINDS[bi].label, sval, slen);
+                        rvi_vm_set_gp_choice_guarded(ops, st, bi, cidx);
+                        updated++;
+                    }
+                } else {
+                    if (rvi_j_skip_value(&c, 1) != RVI_OK) return false;
+                }
+            }
+        }
 
-                case RVI_VM_SPEED_PCT:
-                    if (c.s[c.pos] == '-' || (c.s[c.pos] >= '0' && c.s[c.pos] <= '9')) {
-                        double d = 0.0;
-                        if (!rvi_j_parse_double(&c, &d)) return false;
-                        int pct;
-                        if (d <= (double)def->min_val / 100.0) {
-                            pct = def->min_val;
-                        } else if (d >= (double)def->max_val / 100.0) {
-                            pct = def->max_val;
+        if (!handled_bind_label) {
+            size_t def_idx = (klen > 0u) ? rvi_vm_find_def_by_key(key, klen) : RVI_VM_ITEM_COUNT;
+            if (def_idx >= RVI_VM_ITEM_COUNT) {
+                if (rvi_j_skip_value(&c, 1) != RVI_OK) return false;
+            } else {
+                const rvi_vm_item_def *def = &RVI_VM_ITEMS[def_idx];
+                bool ok_val = false;
+                int vm_val = def->def_val;
+                switch (def->vtype) {
+                    case RVI_VM_BOOL:
+                    case RVI_VM_BOOL_CHOICE:
+                        if (rvi_j_match_lit(&c, "true", 4u)) {
+                            vm_val = 1;
+                            ok_val = true;
+                        } else if (rvi_j_match_lit(&c, "false", 5u)) {
+                            vm_val = 0;
+                            ok_val = true;
                         } else {
-                            pct = (int)(d * 100.0 + 0.5);
-                            if (pct < def->min_val) pct = def->min_val;
-                            if (pct > def->max_val) pct = def->max_val;
+                            if (rvi_j_skip_value(&c, 1) != RVI_OK) return false;
                         }
-                        vm_val = pct;
-                        ok_val = true;
-                    } else {
-                        if (rvi_j_skip_value(&c, 1) != RVI_OK) return false;
-                    }
-                    break;
+                        break;
 
-                case RVI_VM_IDX1_CHOICE:
-                    if (c.s[c.pos] == '-' || (c.s[c.pos] >= '0' && c.s[c.pos] <= '9')) {
-                        double d = 0.0;
-                        if (!rvi_j_parse_double(&c, &d)) return false;
-                        if (d >= 1.0 && d <= (double)def->opt_count) {
-                            int idx1 = (int)d;
-                            if (idx1 >= 1 && idx1 <= def->opt_count) {
-                                vm_val = idx1 - 1;
-                                ok_val = true;
+                    case RVI_VM_SPEED_PCT:
+                        if (c.s[c.pos] == '-' || (c.s[c.pos] >= '0' && c.s[c.pos] <= '9')) {
+                            double d = 0.0;
+                            if (!rvi_j_parse_double(&c, &d)) return false;
+                            int pct;
+                            if (d <= (double)def->min_val / 100.0) {
+                                pct = def->min_val;
+                            } else if (d >= (double)def->max_val / 100.0) {
+                                pct = def->max_val;
+                            } else {
+                                pct = (int)(d * 100.0 + 0.5);
+                                if (pct < def->min_val) pct = def->min_val;
+                                if (pct > def->max_val) pct = def->max_val;
                             }
+                            vm_val = pct;
+                            ok_val = true;
+                        } else {
+                            if (rvi_j_skip_value(&c, 1) != RVI_OK) return false;
                         }
-                    } else {
-                        if (rvi_j_skip_value(&c, 1) != RVI_OK) return false;
-                    }
-                    break;
+                        break;
 
-                case RVI_VM_INT:
-                case RVI_VM_KEY_CHOICE:
-                    if (c.s[c.pos] == '-' || (c.s[c.pos] >= '0' && c.s[c.pos] <= '9')) {
-                        double d = 0.0;
-                        if (!rvi_j_parse_double(&c, &d)) return false;
-                        if (def->vtype == RVI_VM_KEY_CHOICE) {
-                            if (d >= (double)def->min_val && d <= (double)def->max_val) {
-                                vm_val = (int)d;
-                                ok_val = true;
+                    case RVI_VM_IDX1_CHOICE:
+                        if (c.s[c.pos] == '-' || (c.s[c.pos] >= '0' && c.s[c.pos] <= '9')) {
+                            double d = 0.0;
+                            if (!rvi_j_parse_double(&c, &d)) return false;
+                            if (d >= 1.0 && d <= (double)def->opt_count) {
+                                int idx1 = (int)d;
+                                if (idx1 >= 1 && idx1 <= def->opt_count) {
+                                    vm_val = idx1 - 1;
+                                    ok_val = true;
+                                }
                             }
                         } else {
+                            if (rvi_j_skip_value(&c, 1) != RVI_OK) return false;
+                        }
+                        break;
+
+                    case RVI_VM_INT:
+                        if (c.s[c.pos] == '-' || (c.s[c.pos] >= '0' && c.s[c.pos] <= '9')) {
+                            double d = 0.0;
+                            if (!rvi_j_parse_double(&c, &d)) return false;
                             int iv;
                             if (d <= (double)def->min_val) {
                                 iv = def->min_val;
@@ -2922,45 +3599,45 @@ static bool rvi_vm_apply_sync_json(
                             }
                             vm_val = iv;
                             ok_val = true;
+                        } else {
+                            if (rvi_j_skip_value(&c, 1) != RVI_OK) return false;
                         }
-                    } else {
-                        if (rvi_j_skip_value(&c, 1) != RVI_OK) return false;
-                    }
-                    break;
+                        break;
 
-                case RVI_VM_STR_CHOICE:
-                    if (c.s[c.pos] == '"') {
-                        char sval[32];
-                        size_t slen = 0u;
-                        size_t vstart = c.pos;
-                        rvi_status vst = rvi_j_decode_string(&c, sval, sizeof(sval), &slen, true);
-                        if (vst == RVI_ERR_TOO_LARGE) {
-                            c.pos = vstart;
-                            if (rvi_j_decode_string(&c, NULL, 0, NULL, false) != RVI_OK) return false;
-                        } else if (vst != RVI_OK) {
-                            return false;
-                        } else if (def->opt_vals) {
-                            for (int oi = 0; oi < def->opt_count; ++oi) {
-                                if (strlen(def->opt_vals[oi]) == slen &&
-                                    memcmp(def->opt_vals[oi], sval, slen) == 0) {
-                                    vm_val = oi;
-                                    ok_val = true;
-                                    break;
+                    case RVI_VM_STR_CHOICE:
+                        if (c.s[c.pos] == '"') {
+                            char sval[32];
+                            size_t slen = 0u;
+                            size_t vstart = c.pos;
+                            rvi_status vst = rvi_j_decode_string(&c, sval, sizeof(sval), &slen, true);
+                            if (vst == RVI_ERR_TOO_LARGE) {
+                                c.pos = vstart;
+                                if (rvi_j_decode_string(&c, NULL, 0, NULL, false) != RVI_OK) return false;
+                            } else if (vst != RVI_OK) {
+                                return false;
+                            } else if (def->opt_vals) {
+                                for (int oi = 0; oi < def->opt_count; ++oi) {
+                                    if (strlen(def->opt_vals[oi]) == slen &&
+                                        memcmp(def->opt_vals[oi], sval, slen) == 0) {
+                                        vm_val = oi;
+                                        ok_val = true;
+                                        break;
+                                    }
                                 }
                             }
+                        } else {
+                            if (rvi_j_skip_value(&c, 1) != RVI_OK) return false;
                         }
-                    } else {
-                        if (rvi_j_skip_value(&c, 1) != RVI_OK) return false;
-                    }
-                    break;
+                        break;
 
-                default:
-                    if (rvi_j_skip_value(&c, 1) != RVI_OK) return false;
-                    break;
-            }
-            if (ok_val) {
-                rvi_vm_set_item_guarded(ops, st, def_idx, vm_val);
-                updated++;
+                    default:
+                        if (rvi_j_skip_value(&c, 1) != RVI_OK) return false;
+                        break;
+                }
+                if (ok_val) {
+                    rvi_vm_set_item_guarded(ops, st, def_idx, vm_val);
+                    updated++;
+                }
             }
         }
 
@@ -2982,6 +3659,28 @@ static bool rvi_vm_apply_sync_json(
     return true;
 }
 
+static bool rvi_vm_emit_bind_action(
+    const rvi_vm_ops *ops,
+    const char *action_id,
+    const char *target,
+    char *evt_buf,
+    size_t evt_cap
+) {
+    if (!ops || !ops->eventEmit || !action_id || !target || !evt_buf || evt_cap == 0u) {
+        return false;
+    }
+    size_t pos = 0u;
+    evt_buf[0] = '\0';
+    if (!rvi_buf_append_cstr(evt_buf, evt_cap, &pos, "{\"kind\":\"action\",\"id\":\"") ||
+        !rvi_buf_append_cstr(evt_buf, evt_cap, &pos, action_id) ||
+        !rvi_buf_append_cstr(evt_buf, evt_cap, &pos, "\",\"target\":\"") ||
+        !rvi_buf_append_cstr(evt_buf, evt_cap, &pos, target) ||
+        !rvi_buf_append_bytes(evt_buf, evt_cap, &pos, "\"}", 2u)) {
+        return false;
+    }
+    return ops->eventEmit("rewindvi:menu_action", evt_buf) != FALSE;
+}
+
 static bool rvi_vm_handle_callback_at(
     const rvi_vm_ops *ops,
     rvi_vm_state *st,
@@ -2992,45 +3691,119 @@ static bool rvi_vm_handle_callback_at(
     char *evt_buf,
     size_t evt_cap
 ) {
-    if (!ops || !ops->eventEmit || !st || st->page_id <= 0 || page != st->page_id) {
+    if (!ops || !st || st->page_id <= 0) {
         return false;
     }
     if (InterlockedCompareExchange(&st->syncing, 0, 0) != 0) {
         return false;
     }
     uintptr_t tag = (uintptr_t)ctx;
+
+    /* Keyboard Binds subpage callbacks. */
+    if (st->kb_page_id > 0 && page == st->kb_page_id) {
+        if (tag == RVI_VM_TAG_KB_BACK) {
+            return rvi_vm_open_page(ops, st);
+        }
+        if (tag >= RVI_VM_TAG_KB_FIRST && tag < RVI_VM_TAG_KB_FIRST + RVI_VM_KB_COUNT) {
+            size_t bi = (size_t)(tag - RVI_VM_TAG_KB_FIRST);
+            rvi_vm_format_bind_label(st->kb_labels[bi], RVI_VM_KB_BINDS[bi].label, "Press key...", 12u);
+            rvi_vm_set_kb_choice_guarded(ops, st, bi, RVI_VM_KB_IDX_CAPTURING);
+            return rvi_vm_emit_bind_action(ops, "capture_kb", RVI_VM_KB_BINDS[bi].action, evt_buf, evt_cap);
+        }
+        if (tag >= RVI_VM_TAG_KB_VAL0 && tag < RVI_VM_TAG_KB_VAL0 + RVI_VM_KB_COUNT) {
+            size_t bi = (size_t)(tag - RVI_VM_TAG_KB_VAL0);
+            if (!ops->eventEmit || value < 0 || value >= (int)RVI_VM_KB_KEY_COUNT) {
+                return false;
+            }
+            size_t pos = 0u;
+            evt_buf[0] = '\0';
+            if (!rvi_buf_append_cstr(evt_buf, evt_cap, &pos, "{\"kind\":\"set\",\"key\":\"") ||
+                !rvi_buf_append_cstr(evt_buf, evt_cap, &pos, RVI_VM_KB_BINDS[bi].cfg_key) ||
+                !rvi_buf_append_cstr(evt_buf, evt_cap, &pos, "\",\"value\":") ||
+                !rvi_buf_append_u32_dec(evt_buf, evt_cap, &pos, (uint32_t)value) ||
+                !rvi_buf_append_char(evt_buf, evt_cap, &pos, '}')) {
+                return false;
+            }
+            st->kb_cur_vals[bi] = value;
+            st->kb_has_val[bi] = true;
+            return ops->eventEmit("rewindvi:menu_action", evt_buf) != FALSE;
+        }
+        if (tag == RVI_VM_TAG_KB_TARGET) {
+            int clamped = value;
+            if (clamped < 0) clamped = 0;
+            if (clamped >= (int)RVI_VM_KB_COUNT) clamped = (int)(RVI_VM_KB_COUNT - 1u);
+            st->kb_clear_target_idx = clamped;
+            return true;
+        }
+        if (tag == RVI_VM_TAG_KB_CLEAR) {
+            int ti = st->kb_clear_target_idx;
+            if (ti < 0 || ti >= (int)RVI_VM_KB_COUNT) ti = 0;
+            return rvi_vm_emit_bind_action(ops, "clear_kb", RVI_VM_KB_BINDS[ti].action, evt_buf, evt_cap);
+        }
+        return false;
+    }
+
+    /* Gamepad Binds subpage callbacks. */
+    if (st->gp_page_id > 0 && page == st->gp_page_id) {
+        if (tag == RVI_VM_TAG_GP_BACK) {
+            return rvi_vm_open_page(ops, st);
+        }
+        if (tag >= RVI_VM_TAG_GP_FIRST && tag < RVI_VM_TAG_GP_FIRST + RVI_VM_GP_COUNT) {
+            size_t bi = (size_t)(tag - RVI_VM_TAG_GP_FIRST);
+            rvi_vm_format_bind_label(st->gp_labels[bi], RVI_VM_GP_BINDS[bi].label, "Press buttons...", 16u);
+            rvi_vm_set_gp_choice_guarded(ops, st, bi, RVI_VM_GP_IDX_CAPTURING);
+            return rvi_vm_emit_bind_action(ops, "capture_pad", RVI_VM_GP_BINDS[bi].action, evt_buf, evt_cap);
+        }
+        if (tag >= RVI_VM_TAG_GP_VAL0 && tag < RVI_VM_TAG_GP_VAL0 + RVI_VM_GP_COUNT) {
+            size_t bi = (size_t)(tag - RVI_VM_TAG_GP_VAL0);
+            if (!ops->eventEmit || value < 0 || value >= (int)RVI_VM_GP_PRESET_COUNT) {
+                return false;
+            }
+            size_t pos = 0u;
+            evt_buf[0] = '\0';
+            if (!rvi_buf_append_cstr(evt_buf, evt_cap, &pos, "{\"kind\":\"set_pad\",\"target\":\"") ||
+                !rvi_buf_append_cstr(evt_buf, evt_cap, &pos, RVI_VM_GP_BINDS[bi].action) ||
+                !rvi_buf_append_cstr(evt_buf, evt_cap, &pos, "\",\"value\":\"") ||
+                !rvi_buf_append_cstr(evt_buf, evt_cap, &pos, RVI_VM_GP_PRESETS[value]) ||
+                !rvi_buf_append_bytes(evt_buf, evt_cap, &pos, "\"}", 2u)) {
+                return false;
+            }
+            st->gp_cur_vals[bi] = value;
+            st->gp_has_val[bi] = true;
+            return ops->eventEmit("rewindvi:menu_action", evt_buf) != FALSE;
+        }
+        if (tag == RVI_VM_TAG_GP_TARGET) {
+            int clamped = value;
+            if (clamped < 0) clamped = 0;
+            if (clamped >= (int)RVI_VM_GP_COUNT) clamped = (int)(RVI_VM_GP_COUNT - 1u);
+            st->gp_clear_target_idx = clamped;
+            return true;
+        }
+        if (tag == RVI_VM_TAG_GP_CLEAR) {
+            int ti = st->gp_clear_target_idx;
+            if (ti < 0 || ti >= (int)RVI_VM_GP_COUNT) ti = 0;
+            return rvi_vm_emit_bind_action(ops, "clear_pad", RVI_VM_GP_BINDS[ti].action, evt_buf, evt_cap);
+        }
+        return false;
+    }
+
+    /* Main RewindVI page callbacks. */
+    if (page != st->page_id) {
+        return false;
+    }
     if (tag == 0u || tag > RVI_VM_ITEM_COUNT) {
         return false;
     }
     size_t def_idx = (size_t)(tag - 1u);
     const rvi_vm_item_def *def = &RVI_VM_ITEMS[def_idx];
-    if (def->vtype == RVI_VM_LOCAL_CHOICE) {
-        int clamped = value;
-        if (clamped < def->min_val) clamped = def->min_val;
-        if (clamped > def->max_val) clamped = def->max_val;
-        st->pad_target_idx = clamped;
-        st->cur_vals[def_idx] = clamped;
-        st->has_val[def_idx] = true;
-        return true;
+    if (def->vtype == RVI_VM_OPEN_KB_PAGE) {
+        return rvi_vm_open_kb_page(ops, st);
     }
-    if (def->vtype == RVI_VM_KEY_CHOICE) {
-        if (value < def->min_val || value > def->max_val) {
-            return false;
-        }
+    if (def->vtype == RVI_VM_OPEN_GP_PAGE) {
+        return rvi_vm_open_gp_page(ops, st);
     }
-    if (def->vtype == RVI_VM_PAD_ACTION) {
-        int ti = st->pad_target_idx;
-        if (ti < 0 || ti >= RVI_VM_PAD_TARGET_COUNT) ti = 0;
-        size_t pos = 0u;
-        evt_buf[0] = '\0';
-        if (!rvi_buf_append_cstr(evt_buf, evt_cap, &pos, "{\"kind\":\"action\",\"id\":\"") ||
-            !rvi_buf_append_cstr(evt_buf, evt_cap, &pos, def->key) ||
-            !rvi_buf_append_cstr(evt_buf, evt_cap, &pos, "\",\"target\":\"") ||
-            !rvi_buf_append_cstr(evt_buf, evt_cap, &pos, RVI_VM_OPTS_PAD_TARGETS[ti]) ||
-            !rvi_buf_append_bytes(evt_buf, evt_cap, &pos, "\"}", 2u)) {
-            return false;
-        }
-        return ops->eventEmit("rewindvi:menu_action", evt_buf) != FALSE;
+    if (!ops->eventEmit) {
+        return false;
     }
     if (def->vtype == RVI_VM_ACTION && def->key && strcmp(def->key, "reset") == 0) {
         size_t pos = 0u;
@@ -3950,7 +4723,6 @@ static void rvi_on_menu_sync(const char *name, const char *json, void *ctx) {
 
 static void rvi_on_menu_open(const char *name, const char *json, void *ctx) {
     (void)name;
-    (void)json;
     (void)ctx;
     InterlockedIncrement(&g_inflight);
     if (InterlockedCompareExchange(&g_stopping, 0, 0) == 0) {
@@ -3962,7 +4734,7 @@ static void rvi_on_menu_open(const char *name, const char *json, void *ctx) {
             rvi_vm_ops ops;
             rvi_get_vm_ops(&ops);
             rvi_lock_io();
-            (void)rvi_vm_open_page(&ops, &g_vm_state);
+            (void)rvi_vm_open_page_by_json(&ops, &g_vm_state, json);
             rvi_unlock_io();
         }
     }
@@ -4627,18 +5399,18 @@ static void rvi_script_main(void) {
         bool exists = false;
         const char *err = NULL;
         DWORD win32_err = 0u;
-        int seed_vals[RVI_VM_ITEM_COUNT];
+        rvi_vm_seed seed;
         bool has_ini = (rvi_read_ini_file_ex(g_ini_path, g_ini_buf, sizeof(g_ini_buf), &ini_len, &exists, &err, &win32_err) && exists);
         if (has_ini) {
             g_ui_mode = rvi_parse_ui_mode(g_ini_buf, ini_len);
-            rvi_vm_seed_from_ini(g_ini_buf, ini_len, seed_vals);
+            rvi_vm_seed_from_ini_full(g_ini_buf, ini_len, &seed);
         } else {
             g_ui_mode = RVI_UI_MODE_VICEMENU;
-            rvi_vm_seed_from_ini(NULL, 0u, seed_vals);
+            rvi_vm_seed_from_ini_full(NULL, 0u, &seed);
         }
         rvi_vm_ops ops;
         rvi_get_vm_ops(&ops);
-        bool vm_ok = rvi_vm_register_page_seeded(g_hMod, g_ui_mode, &ops, &g_vm_state, rvi_on_vm_item_cb, seed_vals);
+        bool vm_ok = rvi_vm_register_page_seeded(g_hMod, g_ui_mode, &ops, &g_vm_state, rvi_on_vm_item_cb, &seed);
         rvi_telem_init(&g_rwvi_telem, (uint64_t)GetTickCount64(), rvi_current_bridge_flags(), rvi_bridge_static_rss_kb());
         if (g_vh.logLine) {
             if (g_ui_mode == RVI_UI_MODE_NATIVE) {

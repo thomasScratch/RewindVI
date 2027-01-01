@@ -241,6 +241,7 @@ using BulletDtorFn = void (*)(uint8_t*);
 
 // ---- Global module state ----
 std::atomic<uintptr_t> g_gameBase{0};
+std::atomic<bool> g_enabled{true};
 std::atomic<int> g_made{0};
 std::atomic<bool> g_swapAtOnce{false};
 std::atomic<int> g_badCloth{0};
@@ -255,11 +256,39 @@ mem::Hook g_bulletHook{};
 mem::CritSec g_bulletLock;
 std::vector<BulletSeg> g_capturedBullets;
 
+struct PendingNear {
+    uint8_t* item;
+    float distSq;
+};
+
 double g_lastLooked = -1.0;
 std::vector<ObjectTrack> g_lastObjects;
 std::vector<GroundMark> g_marks;
+std::vector<uint32_t> g_slotBuf;
+std::vector<PendingNear> g_pending;
+std::vector<uint8_t*> g_parentsToEmit;
+std::vector<BulletSeg> g_drainedBullets;
 Burn g_burns[kMaxBurns]{};
 bool g_burnsKnown = false;
+
+void releaseBuffers() noexcept {
+    g_swapAtOnce.store(false, std::memory_order_release);
+    {
+        mem::CritGuard lock(g_bulletLock);
+        std::vector<BulletSeg>().swap(g_capturedBullets);
+    }
+    g_lastLooked = -1.0;
+    std::vector<ObjectTrack>().swap(g_lastObjects);
+    std::vector<GroundMark>().swap(g_marks);
+    std::vector<uint32_t>().swap(g_slotBuf);
+    std::vector<PendingNear>().swap(g_pending);
+    std::vector<uint8_t*>().swap(g_parentsToEmit);
+    std::vector<BulletSeg>().swap(g_drainedBullets);
+    for (auto& b : g_burns) {
+        b = Burn{};
+    }
+    g_burnsKnown = false;
+}
 
 // ---- Safe pod reading helpers & prologue cache ----
 template <typename T>
@@ -811,12 +840,14 @@ inline void resolveFragParentUnsafe(uintptr_t img, uint8_t* item, bool canResolv
 // ---- Hook callbacks ----
 
 void onBulletDtor(uint8_t* bullet) {
-    BulletSeg tmp[16]{};
-    const int n = extractBulletSegsRaw(bullet, tmp, 16);
-    if (n > 0) {
-        mem::CritGuard lock(g_bulletLock);
-        if (g_capturedBullets.size() < 256u) {
-            g_capturedBullets.insert(g_capturedBullets.end(), tmp, tmp + n);
+    if (g_enabled.load(std::memory_order_acquire)) {
+        BulletSeg tmp[16]{};
+        const int n = extractBulletSegsRaw(bullet, tmp, 16);
+        if (n > 0) {
+            mem::CritGuard lock(g_bulletLock);
+            if (g_enabled.load(std::memory_order_acquire) && g_capturedBullets.size() < 256u) {
+                g_capturedBullets.insert(g_capturedBullets.end(), tmp, tmp + n);
+            }
         }
     }
     auto orig = reinterpret_cast<BulletDtorFn>(g_bulletHook.orig);
@@ -864,7 +895,7 @@ uint8_t onPieceUpdate(uint8_t* entry, float dt, uint32_t flag) {
     auto orig = reinterpret_cast<PieceUpdateFn>(g_pieceHook.orig);
     if (orig == nullptr) return 0;
     const uint8_t alive = orig(entry, dt, flag);
-    if ((alive & 1u) != 0) {
+    if (g_enabled.load(std::memory_order_acquire) && (alive & 1u) != 0) {
         askForPieces(entry);
     }
     return alive;
@@ -881,7 +912,7 @@ bool onStandInFade(void* instances, float* fade) {
 void onSpeakers(void* out, const float* from) {
     auto orig = reinterpret_cast<SpeakersFn>(g_speakersHook.orig);
     if (orig == nullptr) return;
-    if (from != nullptr && isDirection(from)) {
+    if (!g_enabled.load(std::memory_order_acquire) || (from != nullptr && isDirection(from))) {
         orig(out, from);
         return;
     }
@@ -1057,18 +1088,20 @@ void uninstall() {
     g_pieceHook.remove();
     g_gameBase.store(0, std::memory_order_release);
     resetPrologueCache();
+    releaseBuffers();
+}
 
-    {
-        mem::CritGuard lock(g_bulletLock);
-        g_capturedBullets.clear();
+void setEnabled(bool enabled) noexcept {
+    if (enabled) {
+        g_enabled.store(true, std::memory_order_release);
+        return;
     }
-    g_lastLooked = -1.0;
-    g_lastObjects.clear();
-    g_marks.clear();
-    for (auto& b : g_burns) {
-        b = Burn{};
-    }
-    g_burnsKnown = false;
+    g_enabled.store(false, std::memory_order_release);
+    releaseBuffers();
+}
+
+bool isEnabled() noexcept {
+    return g_enabled.load(std::memory_order_acquire);
 }
 
 int around(int kind, const Vector3& here, float radius, Near* out, int cap) {
@@ -1080,28 +1113,22 @@ int around(int kind, const Vector3& here, float radius, Near* out, int cap) {
         return aroundFallback(kind, here, radius, out, cap);
     }
 
-    static std::vector<uint32_t> slotBuf;
     const bool direct = useDirectRead();
-    if (!direct && !readSlotsBulk(pool, slotBuf)) {
+    if (!direct && !readSlotsBulk(pool, g_slotBuf)) {
         return aroundFallback(kind, here, radius, out, cap);
     }
 
     const float radiusSq = radius * radius;
     const int allowance = (kind == vh::kWorldVehicles) ? makeAllowance(img, sz) : 0;
-    struct Pending {
-        uint8_t* item;
-        float distSq;
-    };
-    static std::vector<Pending> pending;
-    pending.clear();
+    g_pending.clear();
     if (allowance > 0) {
-        if (pending.capacity() < pool.capacity) pending.reserve(std::min<uint32_t>(pool.capacity, 512u));
-        pending.resize(pool.capacity);
+        if (g_pending.capacity() < pool.capacity) g_pending.reserve(std::min<uint32_t>(pool.capacity, 512u));
+        g_pending.resize(pool.capacity);
     }
 
-    const uint32_t* slots = direct ? pool.slots : slotBuf.data();
-    Pending* pendingData = (allowance > 0) ? pending.data() : nullptr;
-    const uint32_t pendingCap = (allowance > 0) ? static_cast<uint32_t>(pending.size()) : 0u;
+    const uint32_t* slots = direct ? pool.slots : g_slotBuf.data();
+    PendingNear* pendingData = (allowance > 0) ? g_pending.data() : nullptr;
+    const uint32_t pendingCap = (allowance > 0) ? static_cast<uint32_t>(g_pending.size()) : 0u;
     int found = 0;
     uint32_t pendingCount = 0;
     uint32_t nextIdx = 0;
@@ -1120,7 +1147,7 @@ int around(int kind, const Vector3& here, float radius, Near* out, int cap) {
                 if (handleOfUnsafe(img, item, kHandleFind, &e)) {
                     out[found++] = Near{e, d2};
                 } else if (pendingData != nullptr && pendingCount < pendingCap) {
-                    pendingData[pendingCount++] = Pending{item, d2};
+                    pendingData[pendingCount++] = PendingNear{item, d2};
                 }
             }
         });
@@ -1128,10 +1155,10 @@ int around(int kind, const Vector3& here, float radius, Near* out, int cap) {
     }
 
     if (pendingCount > 0 && found < cap) {
-        pending.resize(pendingCount);
+        g_pending.resize(pendingCount);
         const size_t want = std::min<size_t>(pendingCount, static_cast<size_t>(allowance));
-        std::partial_sort(pending.begin(), pending.begin() + static_cast<ptrdiff_t>(want), pending.end(),
-                          [](const Pending& a, const Pending& b) { return a.distSq < b.distSq; });
+        std::partial_sort(g_pending.begin(), g_pending.begin() + static_cast<ptrdiff_t>(want), g_pending.end(),
+                          [](const PendingNear& a, const PendingNear& b) { return a.distSq < b.distSq; });
         int madeDelta = 0;
         size_t pi = 0;
         while (pi < want && found < cap && madeDelta < allowance) {
@@ -1139,8 +1166,8 @@ int around(int kind, const Vector3& here, float radius, Near* out, int cap) {
                 for (; pi < want && found < cap && madeDelta < allowance; ) {
                     const size_t idx = pi++;
                     Entity e;
-                    if (!handleOfUnsafe(img, pending[idx].item, kHandleMake, &e)) continue;
-                    out[found++] = Near{e, pending[idx].distSq};
+                    if (!handleOfUnsafe(img, g_pending[idx].item, kHandleMake, &e)) continue;
+                    out[found++] = Near{e, g_pending[idx].distSq};
                     ++madeDelta;
                 }
             });
@@ -1161,9 +1188,8 @@ int movedObjects(const Vector3& here, float radius, double clock, Moved* out, in
         return 0;
     }
 
-    static std::vector<uint32_t> slotBuf;
     const bool direct = useDirectRead();
-    if (!direct && !readSlotsBulk(pool, slotBuf)) {
+    if (!direct && !readSlotsBulk(pool, g_slotBuf)) {
         return 0;
     }
 
@@ -1176,9 +1202,8 @@ int movedObjects(const Vector3& here, float radius, double clock, Moved* out, in
     g_lastLooked = clock;
     g_lastObjects.resize(pool.capacity);
 
-    static std::vector<uint8_t*> parentsToEmit;
     const int parentsCap = std::max(cap, 64);
-    parentsToEmit.resize(static_cast<size_t>(parentsCap));
+    g_parentsToEmit.resize(static_cast<size_t>(parentsCap));
 
     const bool canResolve = hasFragRefFns(img, sz);
     const bool canFix = hasFragFixFns(img, sz);
@@ -1186,9 +1211,9 @@ int movedObjects(const Vector3& here, float radius, double clock, Moved* out, in
     const float radiusSq = radius * radius;
     const float parentRadiusSq = (radius * 1.5f) * (radius * 1.5f);
 
-    const uint32_t* slots = direct ? pool.slots : slotBuf.data();
+    const uint32_t* slots = direct ? pool.slots : g_slotBuf.data();
     ObjectTrack* lastObjs = g_lastObjects.data();
-    uint8_t** parentsBuf = parentsToEmit.data();
+    uint8_t** parentsBuf = g_parentsToEmit.data();
     int found = 0;
     int made = 0;
     int madeDelta = 0;
@@ -1525,13 +1550,12 @@ int projectiles(const Vector3& here, float radius, Entity* out, int cap) {
     GamePool pool{};
     if (!readPoolAt(img, sz, kProjectilePool, &pool)) return 0;
 
-    static std::vector<uint32_t> slotBuf;
     const bool direct = useDirectRead();
-    if (!direct && !readSlotsBulk(pool, slotBuf)) return 0;
+    if (!direct && !readSlotsBulk(pool, g_slotBuf)) return 0;
 
     const float radiusSq = radius * radius;
     const int allowance = makeAllowance(img, sz);
-    const uint32_t* slots = direct ? pool.slots : slotBuf.data();
+    const uint32_t* slots = direct ? pool.slots : g_slotBuf.data();
     int found = 0;
     int madeDelta = 0;
     uint32_t nextIdx = 0;
@@ -1570,13 +1594,12 @@ int bullets(const Vector3& here, float radius, BulletSeg* out, int cap) {
     int found = 0;
 
     {
-        static std::vector<BulletSeg> drained;
-        drained.clear();
+        g_drainedBullets.clear();
         {
             mem::CritGuard lock(g_bulletLock);
-            drained.swap(g_capturedBullets);
+            g_drainedBullets.swap(g_capturedBullets);
         }
-        for (const BulletSeg& seg : drained) {
+        for (const BulletSeg& seg : g_drainedBullets) {
             if (found >= cap) break;
             const float dx = seg.start.x - here.x;
             const float dy = seg.start.y - here.y;

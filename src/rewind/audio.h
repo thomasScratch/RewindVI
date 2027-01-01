@@ -43,6 +43,7 @@ public:
     uint32_t sampleRate() const noexcept { return rate_; }
     uint32_t channels() const noexcept { return channels_; }
     uint32_t capacityFrames() const noexcept { return capFrames_; }
+    size_t allocatedBytes() const noexcept { return data_.capacity() * sizeof(float); }
     double recordedSeconds() const noexcept {
         return rate_ != 0 ? static_cast<double>(avail_) / static_cast<double>(rate_) : 0.0;
     }
@@ -73,6 +74,9 @@ struct Stats {
 bool install();
 void uninstall();
 bool isInstalled() noexcept;
+void setEnabled(bool enabled) noexcept;
+bool isEnabled() noexcept;
+size_t allocatedBytes() noexcept;
 void startRewind();
 void stopRewind();
 void clear();

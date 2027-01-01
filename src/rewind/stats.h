@@ -31,6 +31,8 @@ struct Detours {
 bool install() noexcept;
 void uninstall() noexcept;
 bool isInstalled() noexcept;
+void setEnabled(bool enabled) noexcept;
+bool isEnabled() noexcept;
 
 void clock(double now) noexcept;
 void recordWorld(double now);

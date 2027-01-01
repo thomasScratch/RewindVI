@@ -92,7 +92,15 @@ mem::CritSec g_lock{};
 std::deque<LogEntry> g_log;
 std::deque<WorldSnap> g_world;
 std::atomic<double> g_now{0.0};
+std::atomic<bool> g_enabled{true};
 std::atomic<bool> g_replaying{false};
+
+void releaseBuffers() noexcept {
+    g_replaying.store(false, std::memory_order_release);
+    mem::CritGuard guard(g_lock);
+    std::deque<LogEntry>().swap(g_log);
+    std::deque<WorldSnap>().swap(g_world);
+}
 
 bool readOldInt(const StatId* id, int32_t* out) noexcept {
     if (id == nullptr || out == nullptr) return false;
@@ -131,6 +139,7 @@ bool readOldFloat(const StatId* id, float* out) noexcept {
 
 void appendLog(const LogEntry& entry) {
     mem::CritGuard guard(g_lock);
+    if (!g_enabled.load(std::memory_order_acquire)) return;
     g_log.push_back(entry);
     const double cutoff = entry.t - kHistorySeconds - kExtraMarginSec;
     while (g_log.size() > kMaxLogEntries || (!g_log.empty() && g_log.front().t < cutoff)) {
@@ -139,7 +148,8 @@ void appendLog(const LogEntry& entry) {
 }
 
 void detourSetInt(const StatId* id, const int32_t* val, const uint64_t* flags) {
-    if (!g_replaying.load(std::memory_order_acquire) && id != nullptr && val != nullptr) {
+    if (g_enabled.load(std::memory_order_acquire) &&
+        !g_replaying.load(std::memory_order_acquire) && id != nullptr && val != nullptr) {
         int32_t oldVal = 0;
         if (readOldInt(id, &oldVal) && oldVal != *val) {
             appendLog(LogEntry{
@@ -158,7 +168,8 @@ void detourSetInt(const StatId* id, const int32_t* val, const uint64_t* flags) {
 }
 
 void detourIncInt(const StatId* id, const int32_t* delta, const uint64_t* flags) {
-    if (!g_replaying.load(std::memory_order_acquire) && id != nullptr && delta != nullptr && *delta != 0) {
+    if (g_enabled.load(std::memory_order_acquire) &&
+        !g_replaying.load(std::memory_order_acquire) && id != nullptr && delta != nullptr && *delta != 0) {
         appendLog(LogEntry{
             g_now.load(std::memory_order_relaxed),
             StatOp::IncInt,
@@ -174,7 +185,8 @@ void detourIncInt(const StatId* id, const int32_t* delta, const uint64_t* flags)
 }
 
 void detourSetFloat(const StatId* id, const float* val, const uint64_t* flags) {
-    if (!g_replaying.load(std::memory_order_acquire) && id != nullptr && val != nullptr && std::isfinite(*val)) {
+    if (g_enabled.load(std::memory_order_acquire) &&
+        !g_replaying.load(std::memory_order_acquire) && id != nullptr && val != nullptr && std::isfinite(*val)) {
         float oldVal = 0.0f;
         if (readOldFloat(id, &oldVal) && std::fabs(oldVal - *val) > 1e-6f) {
             appendLog(LogEntry{
@@ -193,7 +205,8 @@ void detourSetFloat(const StatId* id, const float* val, const uint64_t* flags) {
 }
 
 void detourIncFloat(const StatId* id, const float* delta, const uint64_t* flags) {
-    if (!g_replaying.load(std::memory_order_acquire) && id != nullptr && delta != nullptr &&
+    if (g_enabled.load(std::memory_order_acquire) &&
+        !g_replaying.load(std::memory_order_acquire) && id != nullptr && delta != nullptr &&
         std::isfinite(*delta) && std::fabs(*delta) > 1e-6f) {
         appendLog(LogEntry{
             g_now.load(std::memory_order_relaxed),
@@ -356,19 +369,33 @@ void uninstall() noexcept {
     g_hasGetFloat = false;
     g_game = 0;
     g_installed = false;
-    g_replaying.store(false, std::memory_order_release);
-    clear();
+    releaseBuffers();
 }
 
 bool isInstalled() noexcept {
     return g_installed;
 }
 
+void setEnabled(bool enabled) noexcept {
+    if (enabled) {
+        g_enabled.store(true, std::memory_order_release);
+        return;
+    }
+    g_enabled.store(false, std::memory_order_release);
+    releaseBuffers();
+}
+
+bool isEnabled() noexcept {
+    return g_enabled.load(std::memory_order_acquire);
+}
+
 void clock(double now) noexcept {
+    if (!g_enabled.load(std::memory_order_acquire)) return;
     g_now.store(now, std::memory_order_relaxed);
 }
 
 void recordWorld(double now) {
+    if (!g_enabled.load(std::memory_order_acquire)) return;
     {
         mem::CritGuard guard(g_lock);
         if (!g_world.empty() && (now - g_world.back().t) < kWorldIntervalSec) {
@@ -396,6 +423,7 @@ void recordWorld(double now) {
     }
 
     mem::CritGuard guard(g_lock);
+    if (!g_enabled.load(std::memory_order_acquire)) return;
     if (!g_world.empty() && (now - g_world.back().t) < kWorldIntervalSec) {
         return;
     }
@@ -423,6 +451,7 @@ void cut(double cursor) noexcept {
 }
 
 int rewindTo(double cursor) {
+    if (!g_enabled.load(std::memory_order_acquire)) return 0;
     int undone = 0;
     std::vector<LogEntry> toUndo;
     {

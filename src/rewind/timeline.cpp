@@ -415,7 +415,7 @@ bool atRest(const std::deque<State>& track) noexcept {
                       });
 }
 
-void Timeline::clear() { tracks_.clear(); }
+void Timeline::clear() { std::map<Entity, Track, EntityOrder>().swap(tracks_); }
 
 void Timeline::forget(const Entity& e) { tracks_.erase(e); }
 
