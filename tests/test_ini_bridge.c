@@ -1300,10 +1300,6 @@ static void test_splitclock_bridge_glue(void) {
     CHECK(rvi_sc_should_emit_periodic(true, false, 2000u, 1999u, RVI_SC_STATS_INTERVAL_MS),
           "clock rewind triggers immediate stats emit");
 
-    /* Bridge watchdog timeout & latch default checks */
-    CHECK(RVI_SC_WATCHDOG_MS == 5000ull, "bridge sees RVI_SC_WATCHDOG_MS == 5000ms");
-    CHECK(!rvi_sc_is_wd_latched(), "bridge watchdog latch defaults false");
-
     /* Bridge-visible splitclock_cmd parse (legacy dt_floor ignored) & stats format sanity check. */
     rvi_sc_cmd cmd;
     CHECK(rvi_sc_json_parse_cmd("{\"active\":true,\"seq\":3,\"mask\":15,\"freeze_fc\":true,\"dt_floor\":false,\"probe\":false,\"query\":true}", &cmd) &&
@@ -1336,9 +1332,106 @@ static void test_splitclock_bridge_glue(void) {
           strstr(out, "\"active\":true") != NULL &&
           strstr(out, "\"mask\":15") != NULL &&
           strstr(out, "\"dt_floor\"") == NULL &&
+          strstr(out, "\"watchdog\"") == NULL &&
           strstr(out, "\"frozen_calls\":40") != NULL &&
           strstr(out, "\"stalled_fc\":12") != NULL,
-          "bridge formats splitclock_stats JSON without dt_floor and with stalled_fc");
+          "bridge formats splitclock_stats JSON without dt_floor/watchdog and with stalled_fc");
+
+    char log_buf[256];
+    CHECK(rvi_sc_format_install_log_ex(111u, "disk", 0u, "retail_2slot", log_buf, sizeof(log_buf)) &&
+          strcmp(log_buf, "[RewindVI_INI] splitclock v1 installed (111 sites: 5 E8 + div + 16 eff_ts + 4 cam_blend + 74 div_guard + 2 audio + 2 audio_drain + 7 tid_tmr; gt_tid=disk)") == 0,
+          "install log formats 111 sites disk mode");
+    CHECK(rvi_sc_format_install_log_ex(111u, "teb_tls", 16u, "retail_2slot", log_buf, sizeof(log_buf)) &&
+          strcmp(log_buf, "[RewindVI_INI] splitclock v1 installed (111 sites: 5 E8 + div + 16 eff_ts + 4 cam_blend + 74 div_guard + 2 audio + 2 audio_drain + 7 tid_tmr; gt_tid=teb_tls slot=16)") == 0,
+          "install log formats 111 sites teb_tls slot=16");
+    CHECK(rvi_sc_format_install_log_ex(111u, "call_nop4", 16u, "retail_2slot", log_buf, sizeof(log_buf)) &&
+          strcmp(log_buf, "[RewindVI_INI] splitclock v1 installed (111 sites: 5 E8 + div + 16 eff_ts + 4 cam_blend + 74 div_guard + 2 audio + 2 audio_drain + 7 tid_tmr; gt_tid=call_nop4)") == 0,
+          "install log formats 111 sites call_nop4 mode");
+    CHECK(rvi_sc_format_install_log_ex(110u, "call_nop4", 16u, "retail_2slot", log_buf, sizeof(log_buf)) &&
+          strcmp(log_buf, "[RewindVI_INI] splitclock v1 installed (110 sites: 5 E8 + div + 16 eff_ts + 4 cam_blend + 74 div_guard + 2 audio + 2 audio_drain + 6 tid_tmr; gt_tid=call_nop4)") == 0,
+          "install log formats 110 sites partial tid_tmr mode");
+    CHECK(rvi_sc_format_install_log_ex(104u, "skipped", 0u, "retail_2slot", log_buf, sizeof(log_buf)) &&
+          strcmp(log_buf, "[RewindVI_INI] splitclock v1 installed (104 sites: 5 E8 + div + 16 eff_ts + 4 cam_blend + 74 div_guard + 2 audio + 2 audio_drain; gt_tid=skipped)") == 0,
+          "install log formats 104 sites skipped mode");
+    {
+        uint32_t sample_hits[RVI_SC_TID_HOOK_COUNT] = { 12u, 3u, 0u, 1u, 0u, 4u, 9u };
+        CHECK(rvi_sc_format_tid_hits_log(sample_hits, log_buf, sizeof(log_buf)) &&
+              strcmp(log_buf, "[RewindVI_INI] tid_bypass hits gt=12 ns=3 ft=0 rwt=1 net_acc=0 net=4 scr_tmr=9") == 0,
+              "tid_bypass hits log formats all 7 counters");
+        CHECK(rvi_sc_format_thaw_log(42u, sample_hits, log_buf, sizeof(log_buf)) &&
+              strcmp(log_buf, "[RewindVI_INI] splitclock thaw stalled_fc=42 tid_hits gt=12 ns=3 ft=0 rwt=1 net_acc=0 net=4 scr_tmr=9") == 0,
+              "thaw log formats stalled_fc + all 7 tid hit counters");
+        CHECK(rvi_sc_format_exit_key_init_log(true, 0x5Au, 0x2Eu, log_buf, sizeof(log_buf)) &&
+              strcmp(log_buf, "[RewindVI_INI] exit-key fallback ready (user32=1 freeze_vk=0x5A panic_vk=0x2E)") == 0,
+              "exit-key init log formats user32=1 and uppercase hex VKs");
+        CHECK(rvi_sc_format_exit_key_init_log(false, 0x00u, 0x21u, log_buf, sizeof(log_buf)) &&
+              strcmp(log_buf, "[RewindVI_INI] exit-key fallback ready (user32=0 freeze_vk=0x00 panic_vk=0x21)") == 0,
+              "exit-key init log formats user32=0 and unbound/custom hex VKs");
+        CHECK(rvi_sc_format_direct_exit_log(RVI_SC_EXIT_FREEZE, 572u, sample_hits, log_buf, sizeof(log_buf)) &&
+              strcmp(log_buf, "[RewindVI_INI] splitclock direct-exit kind=freeze stalled_fc=572 tid_hits gt=12 ns=3 ft=0 rwt=1 net_acc=0 net=4 scr_tmr=9") == 0,
+              "direct-exit log formats freeze kind + stalled_fc + tid_hits");
+        CHECK(rvi_sc_format_direct_exit_log(RVI_SC_EXIT_PANIC, 19u, sample_hits, log_buf, sizeof(log_buf)) &&
+              strcmp(log_buf, "[RewindVI_INI] splitclock direct-exit kind=panic stalled_fc=19 tid_hits gt=12 ns=3 ft=0 rwt=1 net_acc=0 net=4 scr_tmr=9") == 0,
+              "direct-exit log formats panic kind + stalled_fc + tid_hits");
+        uint32_t max_hits[RVI_SC_TID_HOOK_COUNT];
+        for (size_t i = 0u; i < RVI_SC_TID_HOOK_COUNT; ++i) max_hits[i] = 0xFFFFFFFFu;
+        CHECK(rvi_sc_format_thaw_log(0xFFFFFFFFu, max_hits, log_buf, 192u) && strlen(log_buf) < 192u,
+              "worst-case thaw log fits inside 192 B buffer");
+        CHECK(rvi_sc_format_tid_site_skip_log("ns", 0x03E857D0u, "sig_ns_clipped", "deadbeef", log_buf, sizeof(log_buf)) &&
+              strcmp(log_buf, "[RewindVI_INI] tid_tmr skipped ns rva=0x03E857D0 sig_ns_clipped ram=deadbeef") == 0,
+              "tid_tmr partial skip log formats name + rva + reason + hex dump");
+        CHECK(rvi_vm_page_available(RVI_UI_MODE_VICEMENU, 1, true) &&
+              !rvi_vm_page_available(RVI_UI_MODE_VICEMENU, 1, false) &&
+              !rvi_vm_page_available(RVI_UI_MODE_VICEMENU, 0, true) &&
+              !rvi_vm_page_available(RVI_UI_MODE_NATIVE, 1, true),
+              "rvi_vm_page_available requires vicemenu mode, page_id>0, and ViceMenu.asi loaded");
+    }
+    CHECK(rvi_sc_format_gt_skip_log("sig_get_thread_id", "e912345678", "", log_buf, sizeof(log_buf)) &&
+          strcmp(log_buf, "[RewindVI_INI] gt_tid skipped: sig_get_thread_id ram=e912345678") == 0,
+          "gt_tid skip log formats reason + hex dump");
+    CHECK(rvi_sc_format_gt_skip_log("sig_get_thread_id_target", "e8fbe008fb0f1f4000", "554889e5c3", log_buf, sizeof(log_buf)) &&
+          strcmp(log_buf, "[RewindVI_INI] gt_tid skipped: sig_get_thread_id_target ram=e8fbe008fb0f1f4000 tgt=554889e5c3") == 0,
+          "gt_tid skip log formats reason + ram hex + target hex dump");
+    CHECK(rvi_sc_format_gt_skip_log("sig_get_thread_id_target_addr",
+                                    "e8000000000f1f4000488b00488b907814000031c04885d275038901c3488b42088b80480300008901c3",
+                                    "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+                                    log_buf, sizeof(log_buf)) &&
+          strlen(log_buf) < sizeof(log_buf),
+          "worst-case gt_tid skip log with 42 B ram + 32 B tgt fits inside 256 B buffer");
+    CHECK(rvi_sc_format_unavail_log("sig_div_guard", 0x04E74042u, "deadbeef", log_buf, sizeof(log_buf)) &&
+          strcmp(log_buf, "[RewindVI_INI] splitclock unavailable: sig_div_guard rva=0x04E74042 ram=deadbeef") == 0,
+          "unavail log formats err + rva + hex dump");
+    CHECK(rvi_sc_format_tid_verify_log(true, "teb_tls", 7u, 7u, log_buf, sizeof(log_buf)) &&
+          strcmp(log_buf, "[RewindVI_INI] gt_tid self-test PASS mode=teb_tls native_tid=7 fn_tid=7") == 0,
+          "tid self-test PASS log exact");
+    CHECK(rvi_sc_format_tid_verify_log(false, "disk", 7u, 99u, log_buf, sizeof(log_buf)) &&
+          strcmp(log_buf, "[RewindVI_INI] gt_tid self-test FAIL mode=disk native_tid=7 fn_tid=99 (spoof disabled)") == 0,
+          "tid self-test FAIL log exact");
+    CHECK(rvi_sc_format_install_log_ex(109u, "disk", 0u, "mix_inc", log_buf, sizeof(log_buf)) &&
+          strcmp(log_buf, "[RewindVI_INI] splitclock v1 installed (109 sites: 5 E8 + div + 16 eff_ts + 4 cam_blend + 74 div_guard + 2 audio(mix_inc) + 7 tid_tmr; gt_tid=disk)") == 0,
+          "install log_ex formats 109 sites mix_inc disk mode");
+    CHECK(rvi_sc_format_install_log_ex(102u, "skipped", 0u, "mix_inc", log_buf, sizeof(log_buf)) &&
+          strcmp(log_buf, "[RewindVI_INI] splitclock v1 installed (102 sites: 5 E8 + div + 16 eff_ts + 4 cam_blend + 74 div_guard + 2 audio(mix_inc); gt_tid=skipped)") == 0,
+          "install log_ex formats 102 sites mix_inc skipped mode");
+    CHECK(rvi_sc_format_install_log_ex(111u, "call_nop4", 16u, "retail_2slot", log_buf, sizeof(log_buf)) &&
+          strcmp(log_buf, "[RewindVI_INI] splitclock v1 installed (111 sites: 5 E8 + div + 16 eff_ts + 4 cam_blend + 74 div_guard + 2 audio + 2 audio_drain + 7 tid_tmr; gt_tid=call_nop4)") == 0,
+          "install log_ex formats 111 sites retail_2slot call_nop4 mode");
+    {
+        rvi_sc_module_diag d_ok = {
+            0x00007FF7DA3A0000ull, RVI_SC_TEQUILA_IMAGE_SIZE, RVI_SC_EXPECTED_TIMESTAMP,
+            RVI_SC_EXPECTED_IMAGE_SIZE, "toolhelp", "tequila_compat", "mix_inc", ""
+        };
+        CHECK(rvi_sc_format_module_diag_log(&d_ok, log_buf, sizeof(log_buf)) &&
+              strcmp(log_buf, "[RewindVI_INI] splitclock module base=0x00007FF7DA3A0000 mod=0x0B073000 pe_ts=0x6AF783D4 pe_soi=0x0B06D000 src=toolhelp launcher=tequila_compat drain=mix_inc") == 0,
+              "module diag log formats Tequila compat + mix_inc");
+        rvi_sc_module_diag d_err = {
+            0x00007FF600000000ull, 0x06579000u, 0x6B363B8Bu,
+            0x06579000u, "main_module", "unknown", "skipped", "pe_timestamp_mismatch"
+        };
+        CHECK(rvi_sc_format_module_diag_log(&d_err, log_buf, sizeof(log_buf)) &&
+              strcmp(log_buf, "[RewindVI_INI] splitclock module base=0x00007FF600000000 mod=0x06579000 pe_ts=0x6B363B8B pe_soi=0x06579000 src=main_module launcher=unknown drain=skipped err=pe_timestamp_mismatch") == 0,
+              "module diag log formats failure with verify_err");
+    }
 }
 
 int main(void) {

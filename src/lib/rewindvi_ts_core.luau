@@ -29,6 +29,8 @@ local M = {}
 
 local LOG_TAG = "[RewindVI][TS] "
 local DEFAULT_MASK = 0x0F
+local DEFAULT_FREEZE_VK = 0x5A
+local DEFAULT_PANIC_VK = 0x2E
 
 local function normalize_backend(name: any): string
 	if name == "hardstop" then
@@ -77,8 +79,23 @@ function M.new(deps: any)
 		mask = DEFAULT_MASK,
 		freeze_fc = false,
 		probe = false,
+		freeze_vk = DEFAULT_FREEZE_VK,
+		panic_vk = DEFAULT_PANIC_VK,
 		query = false,
 	}
+
+	local function resolve_cmd_vk(raw: any, default_vk: number): number
+		if raw == nil then
+			return default_vk
+		end
+		if type(raw) == "number" and is_finite(raw) then
+			local n = math.floor(raw)
+			if n >= 0 and n <= 254 then
+				return n
+			end
+		end
+		return 0
+	end
 
 	local function emit_splitclock_cmd(active: boolean, mask: number, freeze_fc: boolean, probe_flag: boolean, query_flag: boolean)
 		cmd_seq = (cmd_seq % 0x7FFFFFFF) + 1
@@ -87,6 +104,8 @@ function M.new(deps: any)
 		cmd_payload.mask = mask
 		cmd_payload.freeze_fc = freeze_fc == true
 		cmd_payload.probe = probe_flag == true
+		cmd_payload.freeze_vk = resolve_cmd_vk(cfg.key_freeze, DEFAULT_FREEZE_VK)
+		cmd_payload.panic_vk = resolve_cmd_vk(cfg.key_panic, DEFAULT_PANIC_VK)
 		cmd_payload.query = query_flag == true
 		if type(on_splitclock_cmd) == "function" then
 			pcall(on_splitclock_cmd, cmd_payload)
@@ -174,7 +193,6 @@ function M.new(deps: any)
 		paused_e0 = false,
 		paused_e1 = false,
 		frozen_calls = 0,
-		watchdog_tripped = false,
 	}
 
 	local function get_impl(name: string): any
@@ -258,6 +276,15 @@ function M.new(deps: any)
 		pcall(splitclock_be.request_status, splitclock_be)
 	end
 
+	function self:sync_splitclock_keys()
+		if probe:is_running() then
+			return
+		end
+		if type(splitclock_be.sync_exit_keys) == "function" then
+			pcall(splitclock_be.sync_exit_keys, splitclock_be)
+		end
+	end
+
 	function self:is_splitclock_ready(): boolean
 		return splitclock_be:is_ready()
 	end
@@ -266,8 +293,15 @@ function M.new(deps: any)
 		return splitclock_be:is_installed()
 	end
 
-	function self:is_watchdog_tripped(): boolean
-		return splitclock_be:is_watchdog_tripped()
+	function self:consume_user_thaw(): number?
+		if type(splitclock_be.consume_user_thaw) ~= "function" then
+			return nil
+		end
+		local kind = splitclock_be:consume_user_thaw()
+		if self.active and self.active_backend == "splitclock" then
+			return kind
+		end
+		return nil
 	end
 
 	function self:enter(ped: any, mover: any, is_veh: boolean): (boolean, string?)
@@ -492,7 +526,6 @@ function M.new(deps: any)
 		telemetry.paused_e0 = splitclock_be.paused_e0
 		telemetry.paused_e1 = splitclock_be.paused_e1
 		telemetry.frozen_calls = splitclock_be.frozen_calls
-		telemetry.watchdog_tripped = splitclock_be:is_watchdog_tripped()
 		return telemetry
 	end
 

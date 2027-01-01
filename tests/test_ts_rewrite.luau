@@ -439,7 +439,6 @@ local function test_splitclock_backend()
 			e1 = false,
 			sys_pause = 0,
 			frozen_calls = 42,
-			watchdog = false,
 		})
 		assert_eq(sc.has_stats, true, "has_stats true")
 		assert_eq(sc.ready, true, "ready parsed")
@@ -456,7 +455,6 @@ local function test_splitclock_backend()
 		assert_eq(sc.paused_e1, false, "e1 parsed")
 		assert_eq(sc.sys_pause, 0, "sys_pause parsed")
 		assert_eq(sc.frozen_calls, 42, "frozen_calls parsed")
-		assert_eq(sc.watchdog_tripped, false, "watchdog parsed false")
 
 		-- C. enter() emits active=true with zero freeze/pause/timescale/clock calls
 		w.reset_calls()
@@ -475,7 +473,7 @@ local function test_splitclock_backend()
 		assert_eq(w.count(H_PAUSE_CLOCK), 0, "enter zero PAUSE_CLOCK")
 		assert_eq(sc:refreeze(), 0, "refreeze() == 0")
 
-		-- D. verified_zero_tick after 3 zero-delta ticks + 0.25 s heartbeat cadence
+		-- D. verified_zero_tick after 3 zero-delta ticks with ZERO 0.25 s heartbeat spam
 		w.reset_calls()
 		table.clear(cmds)
 		w.now_ms += 50.0
@@ -491,10 +489,8 @@ local function test_splitclock_backend()
 		assert_eq(sc.verified_zero_tick, true, "verified_zero_tick after 3 zero ticks")
 		assert_eq(#cmds, 0, "no heartbeat spam at +150ms")
 		w.now_ms += 110.0 -- total +260 ms >= 250 ms
-		assert_eq(sc:tick(0.05), true, "heartbeat tick at +260ms")
-		assert_eq(#cmds, 1, "0.25 s heartbeat emitted")
-		assert_eq(cmds[1].active, true, "heartbeat active=true")
-		assert_eq(cmds[1].seq, 3, "heartbeat seq monotonic")
+		assert_eq(sc:tick(0.05), true, "tick at +260ms stays active without heartbeat")
+		assert_eq(#cmds, 0, "zero splitclock_cmd heartbeat spam at +260ms")
 
 		-- Live mask & freeze_fc updates emit immediately and clamp mask 1..31
 		assert_eq(sc:set_mask(99), true, "set_mask(99) clamped")
@@ -600,33 +596,28 @@ local function test_splitclock_backend()
 		sc:force_cleanup(false)
 		assert_eq(cmds[#cmds].active, false, "force_cleanup sends active=false")
 
-		-- I. watchdog=true aborts active tick WITHOUT sending another active=true heartbeat (even when overdue!)
-		assert_eq(sc:enter(ped, ped, false, true), true, "enter for watchdog test")
+		-- I. No auto-thaw watchdog and no 0.25 s heartbeat spam during long freeze / Alt-Tab
+		assert_eq(sc:enter(ped, ped, false, true), true, "enter for long freeze test")
 		table.clear(cmds)
-		-- Advance 10.0 s of 50 ms ticks -> continuous ~0.25 s heartbeats never abort
+		-- Advance 10.0 s of 50 ms ticks -> ZERO splitclock_cmd emitted while frozen
 		for _ = 1, 200 do
 			w.now_ms += 50.0
 			local ok_hb = sc:tick(0.05)
-			assert_eq(ok_hb, true, "10.0s active heartbeat loop stays alive")
+			assert_eq(ok_hb, true, "10.0s frozen loop stays alive")
 		end
-		assert_true(#cmds >= 35 and #cmds <= 45, string.format("10.0s emitted ~40 heartbeats (got %d)", #cmds))
-		-- Now simulate watchdog=true arriving while next heartbeat IS overdue (+1.0s)
-		table.clear(cmds)
-		w.now_ms += 1000.0
-		sc:on_stats({ watchdog = true, active = false })
-		assert_eq(sc:is_watchdog_tripped(), true, "watchdog_tripped flag set")
-		sc:set_mask(15)
-		sc:set_freeze_fc(false)
-		assert_eq(#cmds, 0, "set_mask/set_freeze_fc do NOT send active=true after watchdog trip")
-		local ok_wd, why_wd = sc:tick(0.05)
-		assert_eq(ok_wd, false, "tick fails when watchdog tripped")
-		assert_eq(why_wd, "splitclock_watchdog", "exact watchdog reason")
-		assert_eq(#cmds, 0, "tick sends ZERO active=true heartbeats once watchdog_tripped")
+		assert_eq(#cmds, 0, "zero splitclock_cmd emitted over 10.0s freeze without param changes")
+		-- Simulate 67 s Alt-Tab gap + legacy watchdog=true stats packet -> still stays frozen cleanly
+		w.now_ms += 67000.0
+		sc:on_stats({ watchdog = true, active = true })
+		assert_eq(sc:tick(0.05), true, "stays frozen after 67s Alt-Tab and ignores legacy watchdog field")
+		assert_eq(#cmds, 0, "still zero splitclock_cmd emitted after 67s Alt-Tab")
+		assert_eq(sc.active, true, "active remains true")
 		sc:force_cleanup(false)
-		assert_eq(cmds[#cmds].active, false, "force_cleanup after watchdog sends active=false")
+		assert_eq(#cmds, 1, "force_cleanup sends 1 cmd")
+		assert_eq(cmds[1].active, false, "force_cleanup sends active=false")
 
 		-- J. installed==false rejects enter() AND aborts active tick()
-		sc:on_stats({ ready = false, installed = false, err = "sig_miss", watchdog = false })
+		sc:on_stats({ ready = false, installed = false, err = "sig_miss" })
 		local ok_ni, why_ni = sc:enter(ped, ped, false, true)
 		assert_eq(ok_ni, false, "enter fails when installed==false")
 		assert_eq(why_ni, "splitclock_not_installed", "exact not_installed enter reason")
@@ -926,21 +917,6 @@ local function test_probe_module()
 		assert_eq(probe:is_running(), false, "force_cleanup stops probe")
 		assert_eq(cmds[#cmds].active, false, "force_cleanup sends active=false")
 		assert_eq(cmds[#cmds].probe, false, "force_cleanup sends probe=false")
-
-		-- D. watchdog=true during Phase 2 immediately stops probe without re-sending active=true
-		table.clear(cmds)
-		probe:on_stats({ watchdog = false })
-		assert_eq(probe:start(), true, "restart probe for watchdog test")
-		w.now_ms += 600.0; probe:tick(0.6)
-		assert_eq(cmds[#cmds].active, true, "in P2 active before watchdog")
-		table.clear(cmds)
-		w.now_ms += 1000.0
-		probe:on_stats({ watchdog = true, active = false })
-		assert_eq(probe:tick(0.05), false, "probe stops immediately on watchdog=true")
-		assert_eq(probe:is_running(), false, "probe idle after watchdog abort")
-		assert_eq(#cmds, 1, "probe sent ONLY off cmd on watchdog abort (zero active=true)")
-		assert_eq(cmds[1].active, false, "probe watchdog abort sends active=false")
-		assert_eq(cmds[1].probe, false, "probe watchdog abort sends probe=false")
 	end)
 end
 
@@ -1028,10 +1004,11 @@ local function test_core_orchestrator()
 			"game_timer_delta", "frame_count_delta", "verified_zero_tick",
 			"reassert_count", "fallback_active", "fallback_reason",
 			"splitclock_ready", "eff_ts", "cam_dt", "sys_dt",
-			"paused_e0", "paused_e1", "frozen_calls", "watchdog_tripped",
+			"paused_e0", "paused_e1", "frozen_calls",
 		}
-		assert_eq(#tel_fields, 23, "23 telemetry fields checked")
+		assert_eq(#tel_fields, 22, "22 telemetry fields checked")
 		assert_eq(tel.dt_floor, nil, "telemetry omits removed dt_floor")
+		assert_eq(tel.watchdog_tripped, nil, "telemetry omits removed watchdog_tripped")
 		for i = 1, #tel_fields do
 			assert_true(tel[tel_fields[i]] ~= nil, "telemetry has field: " .. tel_fields[i])
 		end
@@ -1246,7 +1223,83 @@ local function run_comparative_sim()
 	assert_eq(sc_verified, true, "splitclock simulation reached verified_zero_tick=true")
 end
 
+local function test_exit_key_sync()
+	with_world(function(w)
+		local anchor = AnchorMod.new({ natives = Natives, math3d = Math3d, log = function(m) table.insert(w.logs, m) end })
+		local cfg: any = { ts_backend = "splitclock", ts_mask = 15, key_freeze = 0x58, key_panic = 0x21 }
+		local cmds = {}
+		local ts = CoreMod.new({
+			natives = Natives,
+			math3d = Math3d,
+			cfg = cfg,
+			log = function(m) table.insert(w.logs, m) end,
+			on_splitclock_cmd = function(p)
+				table.insert(cmds, {
+					active = p.active,
+					freeze_vk = p.freeze_vk,
+					panic_vk = p.panic_vk,
+					query = p.query,
+				})
+			end,
+		})
+		local ped = w.add_ent(1, 0x101, false, 10.0, 20.0, 30.0)
+		w.player_ped_h = ped
+
+		-- A. Custom non-Z VKs pushed on status request and sync_splitclock_keys()
+		ts:request_splitclock_status()
+		assert_eq(cmds[#cmds].freeze_vk, 0x58, "status cmd carries custom freeze_vk=0x58 (X)")
+		assert_eq(cmds[#cmds].panic_vk, 0x21, "status cmd carries custom panic_vk=0x21 (PageUp)")
+
+		cfg.key_freeze = 0
+		cfg.key_panic = 0x2E
+		ts:sync_splitclock_keys()
+		assert_eq(cmds[#cmds].freeze_vk, 0, "sync_splitclock_keys pushes unbound freeze_vk=0")
+		assert_eq(cmds[#cmds].panic_vk, 0x2E, "sync_splitclock_keys pushes panic_vk=0x2E")
+		assert_eq(cmds[#cmds].active, false, "sync_splitclock_keys while idle keeps active=false")
+
+		-- B. Hot-reload initializes last_user_thaw_gen cleanly without false trigger
+		cfg.key_freeze = 0x58
+		cfg.key_panic = 0x21
+		ts:on_splitclock_stats({ ready = true, installed = true, active = false, user_thaw_gen = 7, user_thaw_kind = 1 })
+		assert_eq(ts:consume_user_thaw(), nil, "initial on_stats with gen=7 never falsely triggers")
+
+		-- C. Direct freeze_vk exit while active sets pending_user_thaw=1 and consume clears it
+		assert_eq(ts:enter(ped, ped, false), true, "enter splitclock for user_thaw test")
+		assert_eq(cmds[#cmds].freeze_vk, 0x58, "enter cmd carries custom freeze_vk=0x58")
+		ts:on_splitclock_stats({ ready = true, installed = true, active = false, user_thaw_gen = 8, user_thaw_kind = 1 })
+		assert_eq(ts:consume_user_thaw(), 1, "direct freeze exit reported as kind=1")
+		assert_eq(ts:consume_user_thaw(), nil, "consume_user_thaw clears pending flag immediately")
+		ts:exit(false)
+
+		-- D. Direct panic_vk exit while active sets kind=2; stale gen=9 with active=true is ignored
+		assert_eq(ts:enter(ped, ped, false), true, "re-enter splitclock for panic user_thaw test")
+		ts:on_splitclock_stats({ ready = true, installed = true, active = true, user_thaw_gen = 9, user_thaw_kind = 2 })
+		assert_eq(ts:consume_user_thaw(), nil, "stats with active=true does not falsely thaw")
+		ts:on_splitclock_stats({ ready = true, installed = true, active = false, user_thaw_gen = 10, user_thaw_kind = 2 })
+		assert_eq(ts:consume_user_thaw(), 2, "direct panic exit reported as kind=2")
+		ts:exit(false)
+
+		-- E. Unrecognized key_freeze > 254 clamped safely to 0
+		cfg.key_freeze = 255
+		ts:sync_splitclock_keys()
+		assert_eq(cmds[#cmds].freeze_vk, 0, "invalid VK 255 clamped safely to 0")
+
+		-- F. Mid-freeze live rebind pushes updated VKs via tick()
+		cfg.key_freeze = 0x59
+		cfg.key_panic = 0x21
+		assert_eq(ts:enter(ped, ped, false), true, "enter splitclock for mid-freeze rebind test")
+		local prev_n = #cmds
+		cfg.key_freeze = 0x58
+		assert_eq(ts:tick(0.016, ped, nil, ped, false), true, "tick after mid-freeze rebind")
+		assert_eq(#cmds, prev_n + 1, "mid-freeze key_freeze change emits updated cmd")
+		assert_eq(cmds[#cmds].freeze_vk, 0x58, "updated cmd carries new freeze_vk=0x58")
+		ts:exit(false)
+		local _ = anchor
+	end)
+end
+
 test_splitclock_backend()
+test_exit_key_sync()
 test_hardstop_backend()
 test_anchor_module()
 test_probe_module()

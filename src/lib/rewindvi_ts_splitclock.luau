@@ -27,13 +27,14 @@ M.MASK_MAX = 31
 
 local LOG_TAG = "[RewindVI][TS] "
 local MAX_LOG_LEN = 210
-local HEARTBEAT_INTERVAL_S = 0.25
 local LOG_HB_INTERVAL_S = 1.0
 local ZERO_TICK_CONFIRM = 3
 local INEFFECTIVE_TICKS = 6
 local INEFFECTIVE_ELAPSED_S = 0.35
 local MAX_STEP_S = 0.250
 local DEFAULT_MASK = M.DEFAULT_MASK
+local DEFAULT_FREEZE_VK = 0x5A
+local DEFAULT_PANIC_VK = 0x2E
 
 local FALLBACK_H = {
 	GET_GAME_TIMER = "0x582C0998B0981713", -- "->i32"
@@ -53,6 +54,19 @@ local function clamp_mask(v: any, is_finite: (any) -> boolean): number
 		end
 	end
 	return DEFAULT_MASK
+end
+
+local function resolve_cmd_vk(raw: any, default_vk: number, is_finite: (any) -> boolean): number
+	if raw == nil then
+		return default_vk
+	end
+	if type(raw) == "number" and is_finite(raw) then
+		local n = math.floor(raw)
+		if n >= 0 and n <= 254 then
+			return n
+		end
+	end
+	return 0
 end
 
 function M.new(deps: any)
@@ -86,6 +100,8 @@ function M.new(deps: any)
 		mask = DEFAULT_MASK,
 		freeze_fc = false,
 		probe = false,
+		freeze_vk = DEFAULT_FREEZE_VK,
+		panic_vk = DEFAULT_PANIC_VK,
 		query = false,
 	}
 
@@ -116,10 +132,12 @@ function M.new(deps: any)
 	self.paused_e1 = false
 	self.sys_pause = 0
 	self.frozen_calls = 0
-	self.watchdog_tripped = false
+	self.user_thaw_gen = 0
+	self.user_thaw_kind = 0
+	self.pending_user_thaw = false
+	self.pending_user_thaw_kind = 0
 
 	local has_logged_status = false
-	local prev_stats_watchdog = false
 	local has_last_gt = false
 	local last_gt = 0
 	local has_last_fc = false
@@ -130,9 +148,11 @@ function M.new(deps: any)
 	local stats_eval_pending = false
 	local stats_pending_dgt = 0
 	local stats_pending_dfc = 0
-	local last_cmd_emit_s = -10.0
 	local last_sent_mask = DEFAULT_MASK
 	local last_sent_freeze_fc = false
+	local last_sent_freeze_vk = DEFAULT_FREEZE_VK
+	local last_sent_panic_vk = DEFAULT_PANIC_VK
+	local last_user_thaw_gen: number? = nil
 	local last_wall_s = 0.0
 	local last_hb_s = 0.0
 
@@ -152,11 +172,21 @@ function M.new(deps: any)
 		return cfg.ts_freeze_fc == true
 	end
 
+	local function read_freeze_vk(): number
+		return resolve_cmd_vk(cfg.key_freeze, DEFAULT_FREEZE_VK, is_finite)
+	end
+
+	local function read_panic_vk(): number
+		return resolve_cmd_vk(cfg.key_panic, DEFAULT_PANIC_VK, is_finite)
+	end
+
 	local function send_cmd(active: boolean, mask: number, freeze_fc: boolean, probe_flag: boolean, query_flag: boolean)
-		local now_w = wall_now_s()
-		last_cmd_emit_s = now_w
+		local fvk = read_freeze_vk()
+		local pvk = read_panic_vk()
 		last_sent_mask = mask
 		last_sent_freeze_fc = freeze_fc
+		last_sent_freeze_vk = fvk
+		last_sent_panic_vk = pvk
 		if type(emit_cmd_cb) == "function" then
 			pcall(emit_cmd_cb, active, mask, freeze_fc, probe_flag, query_flag)
 			return
@@ -167,6 +197,8 @@ function M.new(deps: any)
 		local_cmd_payload.mask = mask
 		local_cmd_payload.freeze_fc = freeze_fc
 		local_cmd_payload.probe = probe_flag
+		local_cmd_payload.freeze_vk = fvk
+		local_cmd_payload.panic_vk = pvk
 		local_cmd_payload.query = query_flag
 		if type(on_splitclock_cmd) == "function" then
 			pcall(on_splitclock_cmd, local_cmd_payload)
@@ -222,8 +254,8 @@ function M.new(deps: any)
 		self.frame_count_delta = 0
 		self.verified_zero_tick = false
 		self.reassert_count = 0
-		self.watchdog_tripped = false
-		prev_stats_watchdog = false
+		self.pending_user_thaw = false
+		self.pending_user_thaw_kind = 0
 		reset_streaks()
 	end
 
@@ -264,6 +296,24 @@ function M.new(deps: any)
 		if type(stats.frozen_calls) == "number" and is_finite(stats.frozen_calls) then
 			self.frozen_calls = math.floor(stats.frozen_calls)
 		end
+		if type(stats.user_thaw_gen) == "number" and is_finite(stats.user_thaw_gen) then
+			local gen = math.floor(stats.user_thaw_gen)
+			local kind = if type(stats.user_thaw_kind) == "number" and is_finite(stats.user_thaw_kind)
+				then math.floor(stats.user_thaw_kind)
+				else 0
+			self.user_thaw_gen = gen
+			self.user_thaw_kind = kind
+			if last_user_thaw_gen == nil then
+				-- Initialize on first stats packet so hot-reload never falsely triggers.
+				last_user_thaw_gen = gen
+			elseif gen ~= last_user_thaw_gen then
+				last_user_thaw_gen = gen
+				if self.active and stats.active == false and (kind == 1 or kind == 2) then
+					self.pending_user_thaw = true
+					self.pending_user_thaw_kind = kind
+				end
+			end
+		end
 
 		if (not has_logged_status)
 			or self.ready ~= prev_ready
@@ -280,21 +330,6 @@ function M.new(deps: any)
 			))
 		end
 
-		local wd = (stats.watchdog == true)
-		if wd and self.active then
-			self.watchdog_tripped = true
-		end
-		if wd and not prev_stats_watchdog then
-			emit_log(string.format(
-				"sc watchdog tripped gt=%d fc=%d e=%d/%d",
-				self.gt,
-				self.fc,
-				if self.paused_e0 then 1 else 0,
-				if self.paused_e1 then 1 else 0
-			))
-		end
-		prev_stats_watchdog = wd
-
 		if self.active and stats.active == true and type(stats.dgt) == "number" and is_finite(stats.dgt) then
 			stats_eval_pending = true
 			stats_pending_dgt = stats.dgt
@@ -302,8 +337,22 @@ function M.new(deps: any)
 		end
 	end
 
+	function self:consume_user_thaw(): number?
+		if not self.pending_user_thaw then
+			return nil
+		end
+		local kind = self.pending_user_thaw_kind
+		self.pending_user_thaw = false
+		self.pending_user_thaw_kind = 0
+		return kind
+	end
+
 	function self:request_status()
 		send_cmd(self.active, read_mask(), read_freeze_fc(), false, true)
+	end
+
+	function self:sync_exit_keys()
+		send_cmd(self.active, read_mask(), read_freeze_fc(), false, false)
 	end
 
 	function self:is_ready(): boolean
@@ -312,10 +361,6 @@ function M.new(deps: any)
 
 	function self:is_installed(): boolean
 		return self.installed
-	end
-
-	function self:is_watchdog_tripped(): boolean
-		return self.watchdog_tripped
 	end
 
 	function self:get_mask(): number
@@ -329,7 +374,7 @@ function M.new(deps: any)
 	function self:set_mask(mask: any): boolean
 		local m = clamp_mask(mask, is_finite)
 		cfg.ts_mask = m
-		if self.active and not self.watchdog_tripped and m ~= last_sent_mask then
+		if self.active and m ~= last_sent_mask then
 			send_cmd(true, m, read_freeze_fc(), false, false)
 			self.reassert_count += 1
 		end
@@ -341,7 +386,7 @@ function M.new(deps: any)
 			return false
 		end
 		cfg.ts_freeze_fc = b
-		if self.active and not self.watchdog_tripped and b ~= last_sent_freeze_fc then
+		if self.active and b ~= last_sent_freeze_fc then
 			send_cmd(true, read_mask(), b, false, false)
 			self.reassert_count += 1
 		end
@@ -407,20 +452,17 @@ function M.new(deps: any)
 			return false, "splitclock_not_installed"
 		end
 
-		if self.watchdog_tripped then
-			emit_log("sc abort: watchdog_tripped")
-			return false, "splitclock_watchdog"
-		end
-
 		local mask = read_mask()
 		local freeze_fc = read_freeze_fc()
-		local params_changed = (mask ~= last_sent_mask) or (freeze_fc ~= last_sent_freeze_fc)
-		local hb_due = (now_w < last_cmd_emit_s) or ((now_w - last_cmd_emit_s) >= HEARTBEAT_INTERVAL_S)
-		if params_changed or hb_due then
+		local freeze_vk = read_freeze_vk()
+		local panic_vk = read_panic_vk()
+		if (mask ~= last_sent_mask)
+			or (freeze_fc ~= last_sent_freeze_fc)
+			or (freeze_vk ~= last_sent_freeze_vk)
+			or (panic_vk ~= last_sent_panic_vk)
+		then
 			send_cmd(true, mask, freeze_fc, false, false)
-			if params_changed then
-				self.reassert_count += 1
-			end
+			self.reassert_count += 1
 		end
 
 		local ok_gt, cur_gt = read_game_timer()

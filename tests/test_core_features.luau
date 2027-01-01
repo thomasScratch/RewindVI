@@ -14,6 +14,8 @@ local SlowMo = require("../src/lib/rewindvi_slowmo")
 local Natives = require("../src/lib/rewindvi_natives")
 local Math3d = require("../src/lib/rewindvi_math3d")
 local Bookmark = require("../src/lib/rewindvi_bookmark")
+local Clock = require("../src/lib/rewindvi_clock")
+local Fsm = require("../src/lib/rewindvi_fsm")
 
 local passed = 0
 local failed = 0
@@ -190,6 +192,88 @@ do
 	Config.clear_ini_extras()
 
 	cfg_env.require = orig_req
+end
+
+-- 5. Skip-tick edge-latch contract (Root Cause C: raw_dt <= 0 preserves freeze/panic without dt==0 transition)
+do
+	local cfg = Config.reset_defaults()
+	local clk = Clock.new({ unit = "ms", now_s = 10.0 })
+	local freeze_calls = 0
+	local panic_calls = 0
+	local fsm = Fsm.new({
+		enter_frozen = function() freeze_calls += 1 end,
+		exit_frozen = function() freeze_calls += 1 end,
+		force_cleanup = function() panic_calls += 1 end,
+	})
+
+	local pending_freeze = false
+	local pending_panic = false
+	local pressed: { [number]: boolean } = {}
+	local pad_down: { [string]: boolean } = {}
+	local function key_pressed(vk: number): boolean
+		return pressed[vk] == true
+	end
+	local function pad_is_down(btn: string): boolean
+		return pad_down[btn] == true
+	end
+	local function step_sim(now_s: number)
+		local skip = clk:step(now_s)
+		if skip then
+			if key_pressed(cfg.key_panic) then
+				pending_panic = true
+			end
+			if key_pressed(cfg.key_freeze) then
+				pending_freeze = true
+			end
+			local any_mod = Keys.has_any_pad_modifier(pad_is_down)
+			if Keys.is_pad_combo_down(cfg.pad_panic, pad_is_down) then
+				pending_panic = true
+			elseif (#cfg.pad_freeze >= 2 or not any_mod) and Keys.is_pad_combo_down(cfg.pad_freeze, pad_is_down) then
+				pending_freeze = true
+			end
+			pressed = {}
+			return
+		end
+		local lp, lf = pending_panic, pending_freeze
+		pending_panic, pending_freeze = false, false
+		if key_pressed(cfg.key_panic) or lp then
+			fsm:dispatch("panic", "hotkey")
+		elseif key_pressed(cfg.key_freeze) or lf then
+			fsm:dispatch("freeze")
+		end
+		pressed = {}
+	end
+
+	-- Z tapped during raw_dt == 0 skip tick -> stays IDLE on skip, enters FROZEN on next non-skip tick
+	pressed[cfg.key_freeze] = true
+	step_sim(10.0)
+	assert_eq(fsm:get_state(), "IDLE", "skip tick does not run FSM transition with dt==0")
+	assert_eq(freeze_calls, 0, "skip tick defers freeze call")
+	step_sim(10.0)
+	assert_eq(fsm:get_state(), "IDLE", "second skip tick preserves latched freeze")
+	step_sim(10.05)
+	assert_eq(fsm:get_state(), "FROZEN", "next non-skip tick consumes latched freeze")
+	assert_eq(freeze_calls, 1, "latched freeze dispatches exactly once")
+
+	-- Delete (Panic) during raw_dt < 0 skip tick beats simultaneous Z and restores IDLE
+	pressed[cfg.key_freeze] = true
+	pressed[cfg.key_panic] = true
+	step_sim(10.04)
+	assert_eq(fsm:get_state(), "FROZEN", "negative raw_dt skip tick defers panic")
+	step_sim(10.10)
+	assert_eq(fsm:get_state(), "IDLE", "latched panic overrides freeze and exits to IDLE")
+	assert_eq(panic_calls, 1, "panic dispatched once")
+	assert_eq(freeze_calls, 1, "freeze did not fire after panic")
+
+	-- Pad freeze tapped & released during skip tick -> still enters FROZEN on next non-skip tick
+	pad_down["RB"] = true
+	pad_down["Y"] = true
+	step_sim(10.10)
+	pad_down["RB"] = false
+	pad_down["Y"] = false
+	step_sim(10.15)
+	assert_eq(fsm:get_state(), "FROZEN", "latched pad freeze survives skip-tick release")
+	assert_eq(freeze_calls, 2, "pad freeze dispatched exactly once")
 end
 
 print(string.format("test_core_features PASS (%d assertions passed, %d failed)", passed, failed))

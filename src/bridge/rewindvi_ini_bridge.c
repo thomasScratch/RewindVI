@@ -66,6 +66,7 @@
 #define RVI_NAT_DISABLE_ALL_CTRL       0xEF835089D65467A5ULL
 #define RVI_NAT_DISABLE_CTRL           0xF863094301664992ULL
 #define RVI_NAT_ENABLE_CTRL            0xA29B3EAACAEDDFDAULL
+#define RVI_NAT_GET_THREAD_ID          0x9410969FAAADA3CBULL
 
 typedef enum rvi_status {
     RVI_OK = 0,
@@ -3469,6 +3470,273 @@ static void rvi_telem_apply_packet(
     InterlockedIncrement((volatile LONG *)&t->seq_gen);
 }
 
+static bool rvi_buf_append_u32_hex8(char *dst, size_t dst_cap, size_t *pos, uint32_t v) {
+    static const char HEX[] = "0123456789ABCDEF";
+    char tmp[8];
+    for (int i = 7; i >= 0; --i) {
+        tmp[i] = HEX[v & 0x0Fu];
+        v >>= 4u;
+    }
+    return rvi_buf_append_bytes(dst, dst_cap, pos, tmp, 8u);
+}
+
+static bool rvi_buf_append_u64_hex16(char *dst, size_t dst_cap, size_t *pos, uint64_t v) {
+    static const char HEX[] = "0123456789ABCDEF";
+    char tmp[16];
+    for (int i = 15; i >= 0; --i) {
+        tmp[i] = HEX[v & 0x0Fu];
+        v >>= 4u;
+    }
+    return rvi_buf_append_bytes(dst, dst_cap, pos, tmp, 16u);
+}
+
+static bool rvi_vm_page_available(rvi_ui_mode mode, int page_id, bool vicemenu_loaded) {
+    return (mode == RVI_UI_MODE_VICEMENU) && (page_id > 0) && vicemenu_loaded;
+}
+
+static bool rvi_sc_format_module_diag_log(
+    const rvi_sc_module_diag *d,
+    char                     *dst,
+    size_t                    dst_cap
+) {
+    if (!d || !dst || dst_cap == 0u) return false;
+    size_t pos = 0u;
+    dst[0] = '\0';
+    bool ok = rvi_buf_append_cstr(dst, dst_cap, &pos, "[RewindVI_INI] splitclock module base=0x") &&
+              rvi_buf_append_u64_hex16(dst, dst_cap, &pos, (uint64_t)d->base) &&
+              rvi_buf_append_cstr(dst, dst_cap, &pos, " mod=0x") &&
+              rvi_buf_append_u32_hex8(dst, dst_cap, &pos, (uint32_t)d->mod_size) &&
+              rvi_buf_append_cstr(dst, dst_cap, &pos, " pe_ts=0x") &&
+              rvi_buf_append_u32_hex8(dst, dst_cap, &pos, d->pe_timestamp) &&
+              rvi_buf_append_cstr(dst, dst_cap, &pos, " pe_soi=0x") &&
+              rvi_buf_append_u32_hex8(dst, dst_cap, &pos, d->pe_size_of_image) &&
+              rvi_buf_append_cstr(dst, dst_cap, &pos, " src=") &&
+              rvi_buf_append_cstr(dst, dst_cap, &pos, (d->source && d->source[0] != '\0') ? d->source : "none") &&
+              rvi_buf_append_cstr(dst, dst_cap, &pos, " launcher=") &&
+              rvi_buf_append_cstr(dst, dst_cap, &pos, (d->launcher && d->launcher[0] != '\0') ? d->launcher : "unknown") &&
+              rvi_buf_append_cstr(dst, dst_cap, &pos, " drain=") &&
+              rvi_buf_append_cstr(dst, dst_cap, &pos, (d->drain_mode && d->drain_mode[0] != '\0') ? d->drain_mode : "skipped");
+    if (ok && d->verify_err && d->verify_err[0] != '\0') {
+        ok = rvi_buf_append_cstr(dst, dst_cap, &pos, " err=") &&
+             rvi_buf_append_cstr(dst, dst_cap, &pos, d->verify_err);
+    }
+    return ok;
+}
+
+static bool rvi_sc_format_install_log_ex(
+    uint32_t    sites,
+    const char *gt_mode,
+    uint32_t    tls_slot,
+    const char *drain_mode,
+    char       *dst,
+    size_t      dst_cap
+) {
+    if (!dst || dst_cap == 0u) return false;
+    const char *mode = (gt_mode && gt_mode[0] != '\0') ? gt_mode : "skipped";
+    const bool mix_inc = (drain_mode && strcmp(drain_mode, "mix_inc") == 0);
+    const uint32_t base_core = mix_inc ? RVI_SC_RING_CORE_SITE_COUNT : RVI_SC_CORE_SITE_COUNT;
+    size_t pos = 0u;
+    dst[0] = '\0';
+    bool ok = rvi_buf_append_cstr(dst, dst_cap, &pos, "[RewindVI_INI] splitclock v1 installed (") &&
+              rvi_buf_append_u32_dec(dst, dst_cap, &pos, sites) &&
+              rvi_buf_append_cstr(
+                  dst, dst_cap, &pos,
+                  mix_inc
+                      ? " sites: 5 E8 + div + 16 eff_ts + 4 cam_blend + 74 div_guard + 2 audio(mix_inc)"
+                      : " sites: 5 E8 + div + 16 eff_ts + 4 cam_blend + 74 div_guard + 2 audio + 2 audio_drain");
+    if (ok && sites > base_core) {
+        ok = rvi_buf_append_cstr(dst, dst_cap, &pos, " + ") &&
+             rvi_buf_append_u32_dec(dst, dst_cap, &pos, sites - base_core) &&
+             rvi_buf_append_cstr(dst, dst_cap, &pos, " tid_tmr");
+    }
+    ok = ok && rvi_buf_append_cstr(dst, dst_cap, &pos, "; gt_tid=") &&
+         rvi_buf_append_cstr(dst, dst_cap, &pos, mode);
+    if (ok && strcmp(mode, "teb_tls") == 0) {
+        ok = rvi_buf_append_cstr(dst, dst_cap, &pos, " slot=") &&
+             rvi_buf_append_u32_dec(dst, dst_cap, &pos, tls_slot);
+    }
+    return ok && rvi_buf_append_char(dst, dst_cap, &pos, ')');
+}
+
+static bool rvi_sc_append_tid_hits(const uint32_t hits[RVI_SC_TID_HOOK_COUNT], char *dst, size_t dst_cap, size_t *pos) {
+    static const char *const LABELS[RVI_SC_TID_HOOK_COUNT] = {
+        " gt=", " ns=", " ft=", " rwt=", " net_acc=", " net=", " scr_tmr="
+    };
+    for (size_t i = 0u; i < RVI_SC_TID_HOOK_COUNT; ++i) {
+        if (!rvi_buf_append_cstr(dst, dst_cap, pos, LABELS[i]) ||
+            !rvi_buf_append_u32_dec(dst, dst_cap, pos, hits[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool rvi_sc_format_tid_hits_log(
+    const uint32_t hits[RVI_SC_TID_HOOK_COUNT],
+    char          *dst,
+    size_t         dst_cap
+) {
+    if (!hits || !dst || dst_cap == 0u) return false;
+    size_t pos = 0u;
+    dst[0] = '\0';
+    return rvi_buf_append_cstr(dst, dst_cap, &pos, "[RewindVI_INI] tid_bypass hits") &&
+           rvi_sc_append_tid_hits(hits, dst, dst_cap, &pos);
+}
+
+static bool rvi_sc_format_thaw_log(
+    uint32_t       stalled_fc,
+    const uint32_t hits[RVI_SC_TID_HOOK_COUNT],
+    char          *dst,
+    size_t         dst_cap
+) {
+    if (!hits || !dst || dst_cap == 0u) return false;
+    size_t pos = 0u;
+    dst[0] = '\0';
+    return rvi_buf_append_cstr(dst, dst_cap, &pos, "[RewindVI_INI] splitclock thaw stalled_fc=") &&
+           rvi_buf_append_u32_dec(dst, dst_cap, &pos, stalled_fc) &&
+           rvi_buf_append_cstr(dst, dst_cap, &pos, " tid_hits") &&
+           rvi_sc_append_tid_hits(hits, dst, dst_cap, &pos);
+}
+
+static bool rvi_sc_append_hex_byte(char *dst, size_t dst_cap, size_t *pos, uint32_t v) {
+    static const char HEX[] = "0123456789ABCDEF";
+    char b[2];
+    b[0] = HEX[(v >> 4u) & 0x0Fu];
+    b[1] = HEX[v & 0x0Fu];
+    return rvi_buf_append_bytes(dst, dst_cap, pos, b, 2u);
+}
+
+static bool rvi_sc_format_exit_key_init_log(
+    bool     user32_ok,
+    uint32_t freeze_vk,
+    uint32_t panic_vk,
+    char    *dst,
+    size_t   dst_cap
+) {
+    if (!dst || dst_cap == 0u) return false;
+    size_t pos = 0u;
+    dst[0] = '\0';
+    return rvi_buf_append_cstr(dst, dst_cap, &pos, "[RewindVI_INI] exit-key fallback ready (user32=") &&
+           rvi_buf_append_char(dst, dst_cap, &pos, user32_ok ? '1' : '0') &&
+           rvi_buf_append_cstr(dst, dst_cap, &pos, " freeze_vk=0x") &&
+           rvi_sc_append_hex_byte(dst, dst_cap, &pos, freeze_vk & 0xFFu) &&
+           rvi_buf_append_cstr(dst, dst_cap, &pos, " panic_vk=0x") &&
+           rvi_sc_append_hex_byte(dst, dst_cap, &pos, panic_vk & 0xFFu) &&
+           rvi_buf_append_char(dst, dst_cap, &pos, ')');
+}
+
+static bool rvi_sc_format_direct_exit_log(
+    uint32_t       kind,
+    uint32_t       stalled_fc,
+    const uint32_t hits[RVI_SC_TID_HOOK_COUNT],
+    char          *dst,
+    size_t         dst_cap
+) {
+    if (!hits || !dst || dst_cap == 0u) return false;
+    const char *kind_str = (kind == RVI_SC_EXIT_PANIC) ? "panic" : "freeze";
+    size_t pos = 0u;
+    dst[0] = '\0';
+    return rvi_buf_append_cstr(dst, dst_cap, &pos, "[RewindVI_INI] splitclock direct-exit kind=") &&
+           rvi_buf_append_cstr(dst, dst_cap, &pos, kind_str) &&
+           rvi_buf_append_cstr(dst, dst_cap, &pos, " stalled_fc=") &&
+           rvi_buf_append_u32_dec(dst, dst_cap, &pos, stalled_fc) &&
+           rvi_buf_append_cstr(dst, dst_cap, &pos, " tid_hits") &&
+           rvi_sc_append_tid_hits(hits, dst, dst_cap, &pos);
+}
+
+static bool rvi_sc_format_tid_site_skip_log(
+    const char *name,
+    uint32_t    rva,
+    const char *reason,
+    const char *hex,
+    char       *dst,
+    size_t      dst_cap
+) {
+    if (!dst || dst_cap == 0u) return false;
+    size_t pos = 0u;
+    dst[0] = '\0';
+    bool ok = rvi_buf_append_cstr(dst, dst_cap, &pos, "[RewindVI_INI] tid_tmr skipped ") &&
+              rvi_buf_append_cstr(dst, dst_cap, &pos, (name && name[0] != '\0') ? name : "?") &&
+              rvi_buf_append_cstr(dst, dst_cap, &pos, " rva=0x") &&
+              rvi_buf_append_u32_hex8(dst, dst_cap, &pos, rva) &&
+              rvi_buf_append_cstr(dst, dst_cap, &pos, " ") &&
+              rvi_buf_append_cstr(dst, dst_cap, &pos, (reason && reason[0] != '\0') ? reason : "unknown");
+    if (ok && hex && hex[0] != '\0') {
+        ok = rvi_buf_append_cstr(dst, dst_cap, &pos, " ram=") &&
+             rvi_buf_append_cstr(dst, dst_cap, &pos, hex);
+    }
+    return ok;
+}
+
+static bool rvi_sc_format_gt_skip_log(
+    const char *reason,
+    const char *hex,
+    const char *target_hex,
+    char       *dst,
+    size_t      dst_cap
+) {
+    if (!dst || dst_cap == 0u) return false;
+    size_t pos = 0u;
+    dst[0] = '\0';
+    bool ok = rvi_buf_append_cstr(dst, dst_cap, &pos, "[RewindVI_INI] gt_tid skipped: ") &&
+              rvi_buf_append_cstr(dst, dst_cap, &pos, (reason && reason[0] != '\0') ? reason : "unknown");
+    if (ok && hex && hex[0] != '\0') {
+        ok = rvi_buf_append_cstr(dst, dst_cap, &pos, " ram=") &&
+             rvi_buf_append_cstr(dst, dst_cap, &pos, hex);
+    }
+    if (ok && target_hex && target_hex[0] != '\0') {
+        ok = rvi_buf_append_cstr(dst, dst_cap, &pos, " tgt=") &&
+             rvi_buf_append_cstr(dst, dst_cap, &pos, target_hex);
+    }
+    return ok;
+}
+
+static bool rvi_sc_format_unavail_log(
+    const char *err,
+    uint32_t    rva,
+    const char *hex,
+    char       *dst,
+    size_t      dst_cap
+) {
+    if (!dst || dst_cap == 0u) return false;
+    size_t pos = 0u;
+    dst[0] = '\0';
+    bool ok = rvi_buf_append_cstr(dst, dst_cap, &pos, "[RewindVI_INI] splitclock unavailable: ") &&
+              rvi_buf_append_cstr(dst, dst_cap, &pos, (err && err[0] != '\0') ? err : "unknown");
+    if (ok && rva != 0u) {
+        ok = rvi_buf_append_cstr(dst, dst_cap, &pos, " rva=0x") &&
+             rvi_buf_append_u32_hex8(dst, dst_cap, &pos, rva);
+    }
+    if (ok && hex && hex[0] != '\0') {
+        ok = rvi_buf_append_cstr(dst, dst_cap, &pos, " ram=") &&
+             rvi_buf_append_cstr(dst, dst_cap, &pos, hex);
+    }
+    return ok;
+}
+
+static bool rvi_sc_format_tid_verify_log(
+    bool        ok,
+    const char *gt_mode,
+    uint32_t    native_tid,
+    uint32_t    fn_tid,
+    char       *dst,
+    size_t      dst_cap
+) {
+    if (!dst || dst_cap == 0u) return false;
+    size_t pos = 0u;
+    dst[0] = '\0';
+    bool res = rvi_buf_append_cstr(dst, dst_cap, &pos, ok ? "[RewindVI_INI] gt_tid self-test PASS mode=" : "[RewindVI_INI] gt_tid self-test FAIL mode=") &&
+               rvi_buf_append_cstr(dst, dst_cap, &pos, (gt_mode && gt_mode[0] != '\0') ? gt_mode : "skipped") &&
+               rvi_buf_append_cstr(dst, dst_cap, &pos, " native_tid=") &&
+               rvi_buf_append_u32_dec(dst, dst_cap, &pos, native_tid) &&
+               rvi_buf_append_cstr(dst, dst_cap, &pos, " fn_tid=") &&
+               rvi_buf_append_u32_dec(dst, dst_cap, &pos, fn_tid);
+    if (res && !ok) {
+        res = rvi_buf_append_cstr(dst, dst_cap, &pos, " (spoof disabled)");
+    }
+    return res;
+}
+
 #ifndef REWINDVI_BRIDGE_NO_DLLMAIN
 
 /* ---- ViceHook C11 ABI (sdk/inc/main.h) ---- */
@@ -3559,6 +3827,11 @@ static bool          g_has_enable_ctrl = false;
 /* Split-Clock telemetry buffer & cadence tracking (guarded by g_io_cs). */
 static char          g_sc_stats_evt[512];
 static uint64_t      g_sc_last_emit_ms = 0u;
+static uint32_t      g_sc_hits_log_gen = 0u;
+static uint32_t      g_sc_hits_log_mask = 0u;
+static bool          g_tid_native_probed = false;
+static bool          g_has_get_thread_id = false;
+static bool          g_tid_fn_checked = false;
 
 /* Read-only world scan request/scratch buffers (zero malloc). */
 static volatile LONG      g_world_scan_pending = 0;
@@ -3605,6 +3878,10 @@ static uint32_t rvi_bridge_static_rss_kb(void) {
     return (uint32_t)((bytes + 1023u) / 1024u);
 }
 
+static bool rvi_is_vicemenu_loaded(void) {
+    return GetModuleHandleW(L"ViceMenu.asi") != NULL;
+}
+
 static uint32_t rvi_current_bridge_flags(void) {
     uint32_t f = 0u;
     bool has_fg = (g_vh.blockGameInput != NULL) || (g_vh.blockGameKey != NULL) ||
@@ -3613,7 +3890,7 @@ static uint32_t rvi_current_bridge_flags(void) {
                    g_vh.nativePush64 != NULL && g_vh.nativeCall != NULL);
     if (has_fg) f |= RWVI_TF_BRIDGE_FRAME_LOCK;
     if (has_ws) f |= RWVI_TF_WORLD_SCAN_OK;
-    if (g_ui_mode == RVI_UI_MODE_VICEMENU && g_vm_state.page_id > 0) f |= RWVI_TF_UI_VICEMENU;
+    if (rvi_vm_page_available(g_ui_mode, g_vm_state.page_id, rvi_is_vicemenu_loaded())) f |= RWVI_TF_UI_VICEMENU;
     return f;
 }
 
@@ -3745,11 +4022,17 @@ static void rvi_on_menu_open(const char *name, const char *json, void *ctx) {
     (void)ctx;
     InterlockedIncrement(&g_inflight);
     if (InterlockedCompareExchange(&g_stopping, 0, 0) == 0) {
-        rvi_vm_ops ops;
-        rvi_get_vm_ops(&ops);
-        rvi_lock_io();
-        (void)rvi_vm_open_page(&ops, &g_vm_state);
-        rvi_unlock_io();
+        if (!rvi_is_vicemenu_loaded()) {
+            if (g_vh.logLine) {
+                g_vh.logLine("[RewindVI_INI] menu_open skipped: ViceMenu.asi not loaded");
+            }
+        } else {
+            rvi_vm_ops ops;
+            rvi_get_vm_ops(&ops);
+            rvi_lock_io();
+            (void)rvi_vm_open_page(&ops, &g_vm_state);
+            rvi_unlock_io();
+        }
     }
     InterlockedDecrement(&g_inflight);
 }
@@ -3793,7 +4076,7 @@ static void rvi_emit_menu_lock_ready(void) {
                   (g_vh.nativeInit != NULL && g_vh.nativePush64 != NULL && g_vh.nativeCall != NULL);
     bool has_ws = (g_vh.worldGetAll != NULL && g_vh.nativeInit != NULL &&
                    g_vh.nativePush64 != NULL && g_vh.nativeCall != NULL);
-    bool has_vm_page = (g_ui_mode == RVI_UI_MODE_VICEMENU) && (g_vm_state.page_id > 0);
+    bool has_vm_page = rvi_vm_page_available(g_ui_mode, g_vm_state.page_id, rvi_is_vicemenu_loaded());
     char msg[240];
     if (!rvi_format_menu_lock_ready(has_fg, g_vh.blockGameInput != NULL, g_vh.blockGameKey != NULL,
                                     has_ws, has_vm_page, msg, sizeof(msg))) {
@@ -3841,12 +4124,12 @@ static void rvi_on_menu_lock(const char *name, const char *json, void *ctx) {
 
 /* ---- Split-Clock command & stats glue (caller holds g_io_cs) ---- */
 
-static void rvi_sc_emit_stats_locked(uint64_t now_ms, bool watchdog_flag) {
+static void rvi_sc_emit_stats_locked(uint64_t now_ms) {
     if (!g_vh.eventEmit) {
         return;
     }
     rvi_sc_stats st;
-    rvi_sc_get_stats(&st, watchdog_flag);
+    rvi_sc_get_stats(&st);
     if (rvi_sc_format_stats(&st, g_sc_stats_evt, sizeof(g_sc_stats_evt))) {
         (void)g_vh.eventEmit("rewindvi:splitclock_stats", g_sc_stats_evt);
         g_sc_last_emit_ms = now_ms;
@@ -3864,23 +4147,23 @@ static void rvi_on_splitclock_cmd(const char *name, const char *json, void *ctx)
             bool emit_now = false;
             bool thawed = false;
             uint32_t thaw_stalled = 0u;
+            uint32_t thaw_hits[RVI_SC_TID_HOOK_COUNT];
+            memset(thaw_hits, 0, sizeof(thaw_hits));
             rvi_lock_io();
             bool was_active = rvi_sc_is_active();
-            bool ok = rvi_sc_apply_cmd(&cmd, now_ms, &emit_now);
+            (void)rvi_sc_apply_cmd(&cmd, &emit_now);
             thawed = was_active && !rvi_sc_is_active();
             if (thawed) {
                 thaw_stalled = rvi_sc_last_stalled_fc();
+                rvi_sc_get_tid_hits(thaw_hits);
             }
             if (emit_now) {
-                rvi_sc_emit_stats_locked(now_ms, !ok && rvi_sc_is_wd_latched());
+                rvi_sc_emit_stats_locked(now_ms);
             }
             rvi_unlock_io();
             if (thawed && g_vh.logLine) {
-                char msg[96];
-                size_t pos = 0u;
-                msg[0] = '\0';
-                if (rvi_buf_append_cstr(msg, sizeof(msg), &pos, "[RewindVI_INI] splitclock thaw stalled_fc=") &&
-                    rvi_buf_append_u32_dec(msg, sizeof(msg), &pos, thaw_stalled)) {
+                char msg[192];
+                if (rvi_sc_format_thaw_log(thaw_stalled, thaw_hits, msg, sizeof(msg))) {
                     g_vh.logLine(msg);
                 } else {
                     g_vh.logLine("[RewindVI_INI] splitclock thaw");
@@ -3891,37 +4174,103 @@ static void rvi_on_splitclock_cmd(const char *name, const char *json, void *ctx)
     InterlockedDecrement(&g_inflight);
 }
 
+static void rvi_update_pinned_tid(void) {
+    if (!rvi_sc_is_installed() || !rvi_sc_has_any_tid_hook() ||
+        InterlockedCompareExchange(&g_stopping, 0, 0) != 0) {
+        return;
+    }
+    if (!g_tid_native_probed) {
+        g_tid_native_probed = true;
+        bool have_call = (g_vh.nativeInit != NULL && g_vh.nativeCall != NULL);
+        if (have_call && g_vh.nativeExists) {
+            g_has_get_thread_id = (g_vh.nativeExists(RVI_NAT_GET_THREAD_ID) != FALSE);
+        } else {
+            g_has_get_thread_id = have_call;
+        }
+    }
+    if (!g_has_get_thread_id || !g_vh.nativeInit || !g_vh.nativeCall) {
+        return;
+    }
+    g_vh.nativeInit(RVI_NAT_GET_THREAD_ID);
+    uint64_t *res = g_vh.nativeCall();
+    if (res != NULL) {
+        uint32_t tid = (uint32_t)(*res & 0xFFFFFFFFull);
+        if (tid > 0u) {
+            rvi_sc_set_pinned_tid(tid);
+            if (!g_tid_fn_checked && InterlockedCompareExchange(&g_stopping, 0, 0) == 0) {
+                g_tid_fn_checked = true;
+                uint32_t fn_tid = 0u;
+                bool ok = rvi_sc_verify_tid_fn(tid, &fn_tid);
+                if (g_vh.logLine) {
+                    char msg[160];
+                    if (rvi_sc_format_tid_verify_log(
+                            ok, rvi_sc_gt_tid_mode_str(), tid, fn_tid, msg, sizeof(msg))) {
+                        g_vh.logLine(msg);
+                    }
+                }
+            }
+        }
+    }
+}
+
 static void rvi_splitclock_tick(void) {
     uint64_t now_ms = (uint64_t)GetTickCount64();
-    bool emit_now = false;
-    bool wd_tripped = false;
-    uint32_t stalled_fc = 0u;
+    bool log_hits = false;
+    bool direct_exit = false;
+    uint32_t direct_kind = RVI_SC_EXIT_NONE;
+    uint32_t direct_stalled = 0u;
+    uint32_t hits_snap[RVI_SC_TID_HOOK_COUNT];
+    uint32_t direct_hits[RVI_SC_TID_HOOK_COUNT];
+    memset(hits_snap, 0, sizeof(hits_snap));
+    memset(direct_hits, 0, sizeof(direct_hits));
     rvi_lock_io();
-    (void)rvi_sc_tick(now_ms, &emit_now, &wd_tripped);
-    if (wd_tripped) {
-        stalled_fc = rvi_sc_last_stalled_fc();
+    rvi_sc_tick();
+    direct_exit = rvi_sc_take_emit_stats_pending();
+    if (direct_exit) {
+        direct_kind = rvi_sc_user_thaw_kind();
+        direct_stalled = rvi_sc_last_stalled_fc();
+        rvi_sc_get_tid_hits(direct_hits);
+        rvi_sc_emit_stats_locked(now_ms);
     }
-    if (!emit_now && rvi_sc_should_emit_periodic(
+    if (rvi_sc_is_active()) {
+        uint32_t gen = rvi_sc_freeze_gen();
+        if (gen != g_sc_hits_log_gen) {
+            g_sc_hits_log_gen = gen;
+            g_sc_hits_log_mask = 0u;
+        }
+        rvi_sc_get_tid_hits(hits_snap);
+        uint32_t nz_mask = 0u;
+        for (uint32_t i = 0u; i < RVI_SC_TID_HOOK_COUNT; ++i) {
+            if (hits_snap[i] > 0u) {
+                nz_mask |= (1u << i);
+            }
+        }
+        if ((nz_mask & ~g_sc_hits_log_mask) != 0u) {
+            g_sc_hits_log_mask |= nz_mask;
+            log_hits = true;
+        }
+    }
+    if (!direct_exit && rvi_sc_should_emit_periodic(
             rvi_sc_is_active(),
             rvi_sc_is_probe(),
             g_sc_last_emit_ms,
             now_ms,
             RVI_SC_STATS_INTERVAL_MS)) {
-        emit_now = true;
-    }
-    if (emit_now) {
-        rvi_sc_emit_stats_locked(now_ms, wd_tripped);
+        rvi_sc_emit_stats_locked(now_ms);
     }
     rvi_unlock_io();
-    if (wd_tripped && g_vh.logLine) {
-        char msg[112];
-        size_t pos = 0u;
-        msg[0] = '\0';
-        if (rvi_buf_append_cstr(msg, sizeof(msg), &pos, "[RewindVI_INI] splitclock watchdog expired -> thawed stalled_fc=") &&
-            rvi_buf_append_u32_dec(msg, sizeof(msg), &pos, stalled_fc)) {
+    if (direct_exit && g_vh.logLine) {
+        char msg[220];
+        if (rvi_sc_format_direct_exit_log(direct_kind, direct_stalled, direct_hits, msg, sizeof(msg))) {
             g_vh.logLine(msg);
         } else {
-            g_vh.logLine("[RewindVI_INI] splitclock watchdog expired -> thawed");
+            g_vh.logLine("[RewindVI_INI] splitclock direct-exit");
+        }
+    }
+    if (log_hits && g_vh.logLine) {
+        char msg[192];
+        if (rvi_sc_format_tid_hits_log(hits_snap, msg, sizeof(msg))) {
+            g_vh.logLine(msg);
         }
     }
 }
@@ -4359,6 +4708,7 @@ static void rvi_on_unload(void) {
     InterlockedExchange(&g_stopping, 1);
     InterlockedExchange(&g_menu_lock_on, 0);
     InterlockedExchange(&g_world_scan_pending, 0);
+    g_tid_fn_checked = false;
     rvi_unsubscribe_all();
     rvi_lock_io();
     (void)rvi_sc_uninstall(false);
@@ -4396,21 +4746,78 @@ static void rvi_script_main(void) {
             if (g_ui_mode == RVI_UI_MODE_NATIVE) {
                 g_vh.logLine("[RewindVI_INI] ui_mode=native (ViceMenu page skipped)");
             } else if (vm_ok) {
-                g_vh.logLine("[RewindVI_INI] ui_mode=vicemenu (ViceMenu page registered)");
+                if (rvi_is_vicemenu_loaded()) {
+                    g_vh.logLine("[RewindVI_INI] ui_mode=vicemenu (ViceMenu page registered)");
+                } else {
+                    g_vh.logLine("[RewindVI_INI] ui_mode=vicemenu (ViceMenu page registered, ViceMenu.asi not loaded - vm_page=false)");
+                }
             } else {
                 g_vh.logLine("[RewindVI_INI] ui_mode=vicemenu (menu exports unavailable, page skipped)");
             }
         }
+        g_tid_fn_checked = false;
         bool sc_ok = rvi_sc_init();
+        bool u32_ok = rvi_sc_init_user32();
         if (g_vh.logLine) {
             if (sc_ok) {
-                g_vh.logLine("[RewindVI_INI] splitclock v1 installed (5 E8 + div + 16 eff_ts + 4 cam_blend + 74 div_guard stubs)");
+                char ek_msg[128];
+                if (rvi_sc_format_exit_key_init_log(
+                        u32_ok, rvi_sc_freeze_vk(), rvi_sc_panic_vk(), ek_msg, sizeof(ek_msg))) {
+                    g_vh.logLine(ek_msg);
+                }
+            }
+            rvi_sc_module_diag mod_diag;
+            rvi_sc_get_module_diag(&mod_diag);
+            char mod_msg[256];
+            if (rvi_sc_format_module_diag_log(&mod_diag, mod_msg, sizeof(mod_msg))) {
+                g_vh.logLine(mod_msg);
+            }
+            if (sc_ok) {
+                char msg[240];
+                if (rvi_sc_format_install_log_ex(
+                        rvi_sc_installed_site_count(),
+                        rvi_sc_gt_tid_mode_str(),
+                        rvi_sc_gt_tid_tls_slot(),
+                        rvi_sc_audio_drain_mode_str(),
+                        msg,
+                        sizeof(msg))) {
+                    g_vh.logLine(msg);
+                }
+                if (!rvi_sc_has_any_tid_hook()) {
+                    char skip_msg[256];
+                    if (rvi_sc_format_gt_skip_log(
+                            rvi_sc_gt_tid_skip_reason(),
+                            rvi_sc_gt_tid_dump_hex(),
+                            rvi_sc_gt_tid_target_dump_hex(),
+                            skip_msg,
+                            sizeof(skip_msg))) {
+                        g_vh.logLine(skip_msg);
+                    }
+                } else {
+                    uint32_t tmask = rvi_sc_tid_hook_mask();
+                    for (uint32_t ti = 0u; ti < RVI_SC_TID_HOOK_COUNT; ++ti) {
+                        if ((tmask & (1u << ti)) == 0u) {
+                            char skip_msg[220];
+                            if (rvi_sc_format_tid_site_skip_log(
+                                    rvi_sc_tid_hook_name(ti),
+                                    rvi_sc_tid_hook_rva(ti),
+                                    rvi_sc_tid_site_skip_reason(ti),
+                                    rvi_sc_tid_site_dump_hex(ti),
+                                    skip_msg,
+                                    sizeof(skip_msg))) {
+                                g_vh.logLine(skip_msg);
+                            }
+                        }
+                    }
+                }
             } else {
-                char msg[128];
-                size_t pos = 0u;
-                msg[0] = '\0';
-                if (rvi_buf_append_cstr(msg, sizeof(msg), &pos, "[RewindVI_INI] splitclock unavailable: ") &&
-                    rvi_buf_append_cstr(msg, sizeof(msg), &pos, rvi_sc_last_err())) {
+                char msg[220];
+                if (rvi_sc_format_unavail_log(
+                        rvi_sc_last_err(),
+                        rvi_sc_last_err_rva(),
+                        rvi_sc_last_err_hex(),
+                        msg,
+                        sizeof(msg))) {
                     g_vh.logLine(msg);
                 }
             }
@@ -4418,6 +4825,7 @@ static void rvi_script_main(void) {
     }
     rvi_unlock_io();
 
+    rvi_update_pinned_tid();
     rvi_subscribe_all();
     if (g_vh.logLine) {
         g_vh.logLine("[RewindVI_INI] ready (scripts\\RewindVI.ini + frame menu lock + telem v1 + splitclock v1)");
@@ -4427,12 +4835,13 @@ static void rvi_script_main(void) {
     }
     rvi_emit_menu_lock_ready();
     rvi_lock_io();
-    rvi_sc_emit_stats_locked((uint64_t)GetTickCount64(), false);
+    rvi_sc_emit_stats_locked((uint64_t)GetTickCount64());
     rvi_unlock_io();
 
     while (InterlockedCompareExchange(&g_stopping, 0, 0) == 0) {
         rvi_process_world_scan_if_pending();
         rvi_menu_lock_tick();
+        rvi_update_pinned_tid();
         rvi_splitclock_tick();
         g_vh.scriptWait(0u);
     }

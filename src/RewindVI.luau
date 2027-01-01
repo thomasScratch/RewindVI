@@ -725,6 +725,8 @@ local save_due_s = 0.0
 
 -- Input edge latches (pre-allocated once — zero per-tick allocations)
 local prev_rewind_held = false
+local pending_skip_freeze = false
+local pending_skip_panic = false
 local was_menu_open = false
 local vicemenu_open = false
 local was_vicemenu_open = false
@@ -1115,6 +1117,9 @@ local function sync_live_modules_from_cfg()
 	pcall(rw.set_mode, rw, cfg.rewind_mode)
 	pcall(rw.set_anim_mode, rw, cfg.rewind_anim_mode)
 	pcall(ts.set_backend, ts, cfg.ts_backend)
+	if type(ts.sync_splitclock_keys) == "function" then
+		pcall(ts.sync_splitclock_keys, ts)
+	end
 	if menu ~= nil and type(menu._refresh_conflicts) == "function" then
 		pcall(menu._refresh_conflicts, menu)
 	end
@@ -1209,6 +1214,9 @@ local function apply_setting_from_ui(key: string, value: any, from_event: boolea
 			return false
 		end
 		cfg[key] = vk
+		if (key == "key_freeze" or key == "key_panic") and type(ts.sync_splitclock_keys) == "function" then
+			pcall(ts.sync_splitclock_keys, ts)
+		end
 		notify_kb_conflict(meta.action, vk)
 	elseif key == "ts_backend" then
 		if value ~= "splitclock" and value ~= "hardstop" then
@@ -1388,6 +1396,8 @@ end
 
 local function force_cleanup_all(reason: string?)
 	local is_panic = (reason == "panic")
+	pending_skip_freeze = false
+	pending_skip_panic = false
 	clear_menu_control_block(reason == "tick_error" or is_panic or reason == "event_panic_error")
 	if is_panic or reason == "tick_error" or reason == "event_panic_error" then
 		cancel_vm_capture(nil)
@@ -2101,6 +2111,8 @@ pcall(ts.request_splitclock_status, ts)
 if vise ~= nil and type(vise.on_unload) == "function" then
 	vise.on_unload(function(reason: string?)
 		unloaded = true
+		pending_skip_freeze = false
+		pending_skip_panic = false
 		slowmo_user_enabled = false
 		vicemenu_open = false
 		cancel_vm_capture(nil)
@@ -2311,13 +2323,116 @@ local function tick_vm_capture(now_s: number, pad_on: boolean)
 	end
 end
 
+local function pad_combo_eligible_on_skip(act: string, cfg_key: string, state_now: string, ui_blocking: boolean, any_mod: boolean): boolean
+	if prev_pad[act] then
+		return false
+	end
+	if ui_blocking and act ~= "panic" then
+		return false
+	end
+	local combo = cfg[cfg_key]
+	if type(combo) ~= "table" or #combo == 0 then
+		return false
+	end
+	local clen = #combo
+	if clen < 2 and any_mod then
+		return false
+	end
+	if not keys_mod.is_pad_combo_down(combo, pad_is_down_cb) then
+		return false
+	end
+	-- Respect strict 3 > 2 > 1 chord precedence without mutating prev_pad for other actions.
+	for i = 1, #PAD_ACTION_META do
+		local meta = PAD_ACTION_META[i]
+		if meta.action ~= act then
+			local ocombo = cfg[meta.cfg_key]
+			if type(ocombo) == "table" and #ocombo > clen then
+				local oeligible = true
+				if ui_blocking then
+					oeligible = (meta.action == "panic" or meta.action == "menu")
+				elseif meta.scope == "SLOWMO" then
+					oeligible = (state_now == "SLOWMO")
+				elseif meta.scope == "REWINDING" then
+					oeligible = (state_now == "REWINDING")
+				end
+				if oeligible and keys_mod.is_pad_combo_down(ocombo, pad_is_down_cb) then
+					return false
+				end
+			end
+		end
+	end
+	return true
+end
+
+local function latch_skip_inputs()
+	if vm_capture.active then
+		return
+	end
+	local menu_capturing = (menu ~= nil) and menu:is_capturing()
+	if menu_capturing then
+		return
+	end
+	local menu_open_now = (menu ~= nil) and menu:is_open()
+	local ui_blocking = menu_open_now or vicemenu_open
+	local state_now = fsm:get_state()
+	local kb_panic_ok = (type(cfg.key_panic) == "number" and cfg.key_panic > 0)
+		and ((not ui_blocking) or (not MENU_NAV_CLEAR_VKS[cfg.key_panic]))
+	local kb_freeze_ok = (type(cfg.key_freeze) == "number" and cfg.key_freeze > 0)
+		and ((not ui_blocking) or (state_now == "FROZEN" and (not MENU_NAV_CLEAR_VKS[cfg.key_freeze])))
+	if kb_panic_ok and key_pressed(cfg.key_panic) then
+		pending_skip_panic = true
+	end
+	if kb_freeze_ok and key_pressed(cfg.key_freeze) then
+		pending_skip_freeze = true
+	end
+	if pad_connected() then
+		local any_mod = keys_mod.has_any_pad_modifier(pad_is_down_cb)
+		if pad_combo_eligible_on_skip("panic", "pad_panic", state_now, ui_blocking, any_mod) then
+			pending_skip_panic = true
+		elseif pad_combo_eligible_on_skip("freeze", "pad_freeze", state_now, ui_blocking, any_mod) then
+			pending_skip_freeze = true
+		end
+	end
+end
+
 -- ---- Main tick body (wrapped in pcall inside on_tick loop!) ----
 
 local function tick_body()
 	local now_s = clock_mod.now_seconds()
 	local skip, dt, _raw_dt, discontinuity, t_stamp, epoch_reset = clk:step(now_s)
 	if skip then
+		-- Preserve freeze/panic edges before Host::frame() clears s.pressed on a raw_dt <= 0 tick.
+		latch_skip_inputs()
 		return
+	end
+
+	local latched_panic = pending_skip_panic
+	local latched_freeze = pending_skip_freeze
+	pending_skip_panic = false
+	pending_skip_freeze = false
+
+	-- Consume direct user32 exit-key thaw from RewindVI_INI.asi BEFORE reading key_pressed()
+	-- so a single Z/Delete press during a thread-7 PLAYER_PED_ID stall never double-toggles.
+	local direct_thaw_kind = if type(ts.consume_user_thaw) == "function" then ts:consume_user_thaw() else nil
+	local direct_thaw_handled = false
+	if direct_thaw_kind ~= nil and fsm:get_state() == "FROZEN" then
+		latched_panic = false
+		latched_freeze = false
+		pending_skip_panic = false
+		pending_skip_freeze = false
+		direct_thaw_handled = true
+		if menu ~= nil and menu:is_open() then
+			menu:close()
+			clear_menu_control_block(false)
+			flush_save(false)
+		end
+		abort_probe_for_user_input()
+		if direct_thaw_kind == 2 then
+			slowmo_user_enabled = false
+			fsm:dispatch("panic", "direct_exit")
+		else
+			fsm:dispatch("freeze")
+		end
 	end
 
 	local t_prof0 = clock_mod.now_seconds()
@@ -2495,15 +2610,21 @@ local function tick_body()
 
 		if menu_open_now and menu ~= nil then
 			keys_mod.reset_alt_tap_guard(alt_slowmo_guard, true)
-			local kb_panic_allowed = (not menu:is_capturing())
+			local kb_panic_allowed = (not direct_thaw_handled)
+				and (not menu:is_capturing())
 				and (type(cfg.key_panic) == "number" and cfg.key_panic > 0)
 				and (not MENU_NAV_CLEAR_VKS[cfg.key_panic])
-			local panic_hit = cur_pad_edge["panic"] or (kb_panic_allowed and key_pressed(cfg.key_panic))
-			local kb_freeze_allowed = (not menu:is_capturing())
+			local panic_hit = (not direct_thaw_handled)
+				and (cur_pad_edge["panic"]
+					or ((not menu:is_capturing()) and latched_panic)
+					or (kb_panic_allowed and key_pressed(cfg.key_panic)))
+			local kb_freeze_allowed = (not direct_thaw_handled)
+				and (not menu:is_capturing())
 				and (type(cfg.key_freeze) == "number" and cfg.key_freeze > 0)
 				and (not MENU_NAV_CLEAR_VKS[cfg.key_freeze])
-			local freeze_exit_hit = (fsm:get_state() == "FROZEN")
-				and (cur_pad_edge["freeze"] or (kb_freeze_allowed and key_pressed(cfg.key_freeze)))
+			local freeze_exit_hit = (not direct_thaw_handled)
+				and (fsm:get_state() == "FROZEN")
+				and (cur_pad_edge["freeze"] or ((not menu:is_capturing()) and latched_freeze) or (kb_freeze_allowed and key_pressed(cfg.key_freeze)))
 			if panic_hit then
 				menu_panicked_this_tick = true
 				local src_lbl = if cur_pad_edge["panic"] then "gamepad" else "hotkey"
@@ -2533,16 +2654,19 @@ local function tick_body()
 			-- Suppress gameplay hotkeys while ViceMenu is open (fixes #18 leak + Alt-Tab Slow-Mo!).
 			-- Always allow Panic and toggling Time Stop OFF while FROZEN so the user is never trapped.
 			keys_mod.step_alt_tap_guard(alt_slowmo_guard, now_s, key_down, key_pressed, true)
-			local kb_panic_allowed = (type(cfg.key_panic) == "number" and cfg.key_panic > 0)
+			local kb_panic_allowed = (not direct_thaw_handled)
+				and (type(cfg.key_panic) == "number" and cfg.key_panic > 0)
 				and (not MENU_NAV_CLEAR_VKS[cfg.key_panic])
-			local kb_freeze_allowed = (type(cfg.key_freeze) == "number" and cfg.key_freeze > 0)
+			local kb_freeze_allowed = (not direct_thaw_handled)
+				and (type(cfg.key_freeze) == "number" and cfg.key_freeze > 0)
 				and (not MENU_NAV_CLEAR_VKS[cfg.key_freeze])
-			if cur_pad_edge["panic"] or (kb_panic_allowed and key_pressed(cfg.key_panic)) then
+			if (not direct_thaw_handled) and (cur_pad_edge["panic"] or latched_panic or (kb_panic_allowed and key_pressed(cfg.key_panic))) then
 				abort_probe_for_user_input()
 				slowmo_user_enabled = false
 				fsm:dispatch("panic", cur_pad_edge["panic"] and "gamepad" or "vicemenu_hotkey")
-			elseif fsm:get_state() == "FROZEN"
-				and (cur_pad_edge["freeze"] or (kb_freeze_allowed and key_pressed(cfg.key_freeze)))
+			elseif (not direct_thaw_handled)
+				and fsm:get_state() == "FROZEN"
+				and (cur_pad_edge["freeze"] or latched_freeze or (kb_freeze_allowed and key_pressed(cfg.key_freeze)))
 			then
 				abort_probe_for_user_input()
 				fsm:dispatch("freeze")
@@ -2569,7 +2693,7 @@ local function tick_body()
 			was_menu_open = false
 			was_vicemenu_open = false
 			-- 1. Emergency Panic (highest priority)
-			if key_pressed(cfg.key_panic) or cur_pad_edge["panic"] then
+			if (not direct_thaw_handled) and (key_pressed(cfg.key_panic) or cur_pad_edge["panic"] or latched_panic) then
 				abort_probe_for_user_input()
 				slowmo_user_enabled = false
 				clear_menu_control_block(false)
@@ -2605,7 +2729,7 @@ local function tick_body()
 				end
 
 				-- 4. Freeze / SlowMo toggles (Alt uses hardened tap-release + chord/discontinuity guard)
-				if key_pressed(cfg.key_freeze) or cur_pad_edge["freeze"] then
+				if (not direct_thaw_handled) and (key_pressed(cfg.key_freeze) or cur_pad_edge["freeze"] or latched_freeze) then
 					abort_probe_for_user_input()
 					fsm:dispatch("freeze")
 				end

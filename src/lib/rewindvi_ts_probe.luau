@@ -172,7 +172,6 @@ function M.new(deps: any)
 	local last_hb_emit_s = -10.0
 	local p2_ticks = 0
 	local probe_cmd_sent = false
-	local wd_aborted = false
 
 	-- Latest bridge stats (pre-allocated scalars).
 	local sc_ready = false
@@ -284,7 +283,6 @@ function M.new(deps: any)
 		end
 		phase = PHASE_IDLE
 		p2_ticks = 0
-		wd_aborted = false
 		return was_sent
 	end
 
@@ -303,9 +301,6 @@ function M.new(deps: any)
 		if type(stats.frozen_calls) == "number" and is_finite(stats.frozen_calls) then sc_frozen_calls = math.floor(stats.frozen_calls) end
 		if type(stats.gt) == "number" and is_finite(stats.gt) then sc_gt = stats.gt end
 		if type(stats.fc) == "number" and is_finite(stats.fc) then sc_fc = stats.fc end
-		if stats.watchdog == true and phase == PHASE_SPLITCLOCK then
-			wd_aborted = true
-		end
 	end
 
 	function self:is_running(): boolean
@@ -322,7 +317,6 @@ function M.new(deps: any)
 		next_sample_s = now + SAMPLE_INTERVAL_S
 		p2_ticks = 0
 		probe_cmd_sent = false
-		wd_aborted = false
 
 		read_sample(s_start)
 		copy_sample(s_prev, s_start)
@@ -374,11 +368,6 @@ function M.new(deps: any)
 		end
 
 		if phase == PHASE_SPLITCLOCK then
-			if wd_aborted then
-				release_probe_state()
-				emit_log("ABORTED: watchdog_tripped")
-				return false
-			end
 			p2_ticks += 1
 			if now < last_hb_emit_s or (now - last_hb_emit_s) >= HEARTBEAT_INTERVAL_S then
 				send_cmd(true, true)
