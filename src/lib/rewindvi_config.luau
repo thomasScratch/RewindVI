@@ -113,14 +113,14 @@ local DEFAULTS = {
 	world_max_entities = 48,
 	world_scan_radius = 120.0,
 
-	-- Time Stop
-	time_stop_mode = "all", -- "all" (freeze player+veh+world) | "world_only" (free player, freeze surrounding world)
-	time_stop_freeze_world = true,
+	-- Time Stop (Zero-Pause Split-Clock default; hardstop explicit/auto fallback)
+	ts_backend = "splitclock", -- "splitclock" | "hardstop"
+	ts_auto_fallback = true,
+	ts_mask = 15, -- 0x0F (bits 0..4; bit 4 = 0x10 probe bit default OFF)
+	ts_freeze_fc = false,
 
 	-- UI mode (config-only switch; never toggled inside menu)
 	ui_mode = "vicemenu", -- "vicemenu" | "native"
-	-- Experimental opt-in (config-only: set to "done" to enable in-development world_only Time Stop)
-	experimental = "off", -- "off" | "done"
 
 	-- Bookmarks & return velocity (canonical preserve_velocity synced with bookmark_mode)
 	preserve_velocity = true, -- matches user's live "kinetic" in timeVI.json
@@ -400,11 +400,15 @@ local function sanitize_config(raw: any, keys_mod: any?): any
 	cfg.world_scan_radius = clamp_num(raw.world_scan_radius, 5.0, 500.0, DEFAULTS.world_scan_radius)
 
 	-- Time Stop
-	if raw.time_stop_mode == "all" or raw.time_stop_mode == "world_only" then
-		cfg.time_stop_mode = raw.time_stop_mode
+	if raw.ts_backend == "splitclock" or raw.ts_backend == "hardstop" then
+		cfg.ts_backend = raw.ts_backend
 	end
-	if type(raw.time_stop_freeze_world) == "boolean" then
-		cfg.time_stop_freeze_world = raw.time_stop_freeze_world
+	if type(raw.ts_auto_fallback) == "boolean" then
+		cfg.ts_auto_fallback = raw.ts_auto_fallback
+	end
+	cfg.ts_mask = clamp_int(raw.ts_mask, 1, 31, DEFAULTS.ts_mask)
+	if type(raw.ts_freeze_fc) == "boolean" then
+		cfg.ts_freeze_fc = raw.ts_freeze_fc
 	end
 
 	-- UI mode (config-only: "vicemenu" | "native"; alias "vice" -> "vicemenu")
@@ -416,13 +420,6 @@ local function sanitize_config(raw: any, keys_mod: any?): any
 		if low_ui == "vicemenu" or low_ui == "native" then
 			cfg.ui_mode = low_ui
 		end
-	end
-
-	-- Experimental opt-in (config-only: only explicit "done" enables world_only Time Stop)
-	if type(raw.experimental) == "string" and string.lower(trim(raw.experimental)) == "done" then
-		cfg.experimental = "done"
-	else
-		cfg.experimental = "off"
 	end
 
 	-- Bookmarks & legacy bookmark_mode <-> preserve_velocity migration

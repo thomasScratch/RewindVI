@@ -2411,8 +2411,7 @@ function M.new(deps: any)
 		end
 		local stay = (stay_frozen == true)
 		local keep_vel = if preserve_velocity ~= nil then preserve_velocity == true else (cfg.preserve_velocity ~= false)
-		local ts_mode = (timestop_ref ~= nil and type(timestop_ref.get_mode) == "function") and timestop_ref:get_mode() or "all"
-		local keep_player_frozen = stay and (ts_mode ~= "world_only")
+		local keep_player_frozen = stay and (timestop_ref ~= nil)
 		local ped = self.self_ped
 
 		-- Final full flush (all = true) so distant strided entities land on exact t_cursor.

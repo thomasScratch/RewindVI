@@ -96,6 +96,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "test_ini_bridge compile failed (exit $LASTEXITCODE)" }
           & ./build/test_ini_bridge.exe
           if ($LASTEXITCODE -ne 0) { throw "test_ini_bridge failed (exit $LASTEXITCODE)" }
+          & gcc -std=c11 -O2 -Wall -Wextra -Werror -o build/test_splitclock.exe tests/test_splitclock.c src/bridge/rewindvi_splitclock.c -lkernel32
+          if ($LASTEXITCODE -ne 0) { throw "test_splitclock compile failed (exit $LASTEXITCODE)" }
+          & ./build/test_splitclock.exe
+          if ($LASTEXITCODE -ne 0) { throw "test_splitclock failed (exit $LASTEXITCODE)" }
           & ./tools/build_rewind_asi.ps1
           & ./tools/test_rewind_parity.ps1 -SkipRef
 

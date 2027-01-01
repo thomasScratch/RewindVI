@@ -84,9 +84,9 @@ function M.new(opts: any?)
 		_p_sm_backend = "",
 		_p_sm_speed = 0.30,
 		_p_sm_status = "",
-		_p_ts_mode = "",
-		_p_ts_fv = -1,
-		_p_ts_fp = -1,
+		_p_ts_backend = "",
+		_p_ts_zero_tick = false,
+		_p_ts_fallback = false,
 		_p_seg = -1,
 		_p_rw_on = true,
 		_p_probe_run = false,
@@ -175,9 +175,9 @@ function M:update(snap: any, t_now: number?)
 	local sm_backend = if type(snap.slowmo_backend) == "string" then snap.slowmo_backend else "timescale"
 	local sm_speed = if type(snap.slowmo_speed) == "number" then snap.slowmo_speed else 0.30
 	local sm_status = if type(snap.slowmo_status) == "string" then snap.slowmo_status else ""
-	local ts_mode = if snap.time_stop_mode == "world_only" then "world_only" else "all"
-	local ts_fv = if type(snap.ts_frozen_veh) == "number" then snap.ts_frozen_veh else -1
-	local ts_fp = if type(snap.ts_frozen_ped) == "number" then snap.ts_frozen_ped else -1
+	local ts_backend = if type(snap.ts_backend) == "string" then snap.ts_backend else "splitclock"
+	local ts_zero_tick = snap.ts_zero_tick == true
+	local ts_fallback = snap.ts_fallback == true
 	local seg = if type(snap.segment_id) == "number" then snap.segment_id else 0
 	local rw_on = if snap.rewind_enabled ~= nil then snap.rewind_enabled == true else true
 	local probe_run = snap.probe_running == true
@@ -195,9 +195,9 @@ function M:update(snap: any, t_now: number?)
 		or sm_backend ~= self._p_sm_backend
 		or sm_speed ~= self._p_sm_speed
 		or sm_status ~= self._p_sm_status
-		or ts_mode ~= self._p_ts_mode
-		or ts_fv ~= self._p_ts_fv
-		or ts_fp ~= self._p_ts_fp
+		or ts_backend ~= self._p_ts_backend
+		or ts_zero_tick ~= self._p_ts_zero_tick
+		or ts_fallback ~= self._p_ts_fallback
 		or seg ~= self._p_seg
 		or rw_on ~= self._p_rw_on
 		or probe_run ~= self._p_probe_run
@@ -219,9 +219,9 @@ function M:update(snap: any, t_now: number?)
 	self._p_sm_backend = sm_backend
 	self._p_sm_speed = sm_speed
 	self._p_sm_status = sm_status
-	self._p_ts_mode = ts_mode
-	self._p_ts_fv = ts_fv
-	self._p_ts_fp = ts_fp
+	self._p_ts_backend = ts_backend
+	self._p_ts_zero_tick = ts_zero_tick
+	self._p_ts_fallback = ts_fallback
 	self._p_seg = seg
 	self._p_rw_on = rw_on
 	self._p_probe_run = probe_run
@@ -239,13 +239,18 @@ function M:update(snap: any, t_now: number?)
 	end
 	local l1 = st
 	if st == "FROZEN" then
-		l1 = if ts_mode == "world_only" then "FROZEN(WORLD)" else "FROZEN(ALL)"
+		l1 = if ts_backend == "splitclock" then "FROZEN (SC)" else "FROZEN (HARD)"
 	end
 	if stack ~= "" then
 		l1 ..= " [" .. stack .. "]"
 	end
-	if st == "FROZEN" and ts_mode == "world_only" and ts_fv >= 0 and ts_fp >= 0 then
-		l1 ..= string.format(" v:%d p:%d", ts_fv, ts_fp)
+	if st == "FROZEN" then
+		if ts_zero_tick then
+			l1 ..= " 0-tick"
+		end
+		if ts_fallback then
+			l1 ..= " fb"
+		end
 	elseif st == "SLOWMO" then
 		l1 ..= string.format(" %.2fx", sm_speed)
 	elseif st == "REWINDING" then

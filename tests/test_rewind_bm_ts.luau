@@ -8,7 +8,7 @@ local Clock = require("../src/lib/rewindvi_clock")
 local Natives = require("../src/lib/rewindvi_natives")
 local RingBuf = require("../src/lib/rewindvi_ringbuf")
 local Rewind = require("../src/lib/rewindvi_rewind")
-local TimeStop = require("../src/lib/rewindvi_timestop")
+local TimeStop = require("../src/lib/rewindvi_ts_core")
 local Bookmark = require("../src/lib/rewindvi_bookmark")
 
 local passed = 0
@@ -112,6 +112,12 @@ local function with_world(fn: (w: any) -> ())
 		police_reports_cancelled = 0,
 		cam_shake_stopped = 0,
 		density = { veh = 1.0, rand_veh = 1.0, parked_veh = 1.0, ped = 1.0 },
+		script_can_be_paused = true,
+		game_paused = false,
+		game_timer = 1000,
+		frame_count = 100,
+		ms_per_min = 2000,
+		weather_frozen = false,
 		now_ms = 5000.0,
 		logs = {},
 		yield_count = 0,
@@ -624,7 +630,31 @@ local function with_world(fn: (w: any) -> ())
 				elseif hash == H.PAUSE_CLOCK then
 					w.clock_paused = args[1]; return nil
 				elseif hash == H.SET_TIME_SCALE then
-					w.time_scale = args[1]; return nil
+					w.time_scale = args[1]
+					return nil
+				elseif hash == H.SET_THIS_SCRIPT_CAN_BE_PAUSED then
+					w.script_can_be_paused = args[1]
+					return nil
+				elseif hash == H.SET_GAME_PAUSED then
+					w.game_paused = args[1]
+					return nil
+				elseif hash == H.GET_GAME_TIMER then
+					return w.game_timer
+				elseif hash == H.GET_FRAME_COUNT then
+					return w.frame_count
+				elseif hash == "0x9AFE13AD1B3472ED" then -- GET_MILLISECONDS_PER_GAME_MINUTE
+					return w.ms_per_min
+				elseif hash == H.SET_MS_PER_GAME_MINUTE then
+					w.ms_per_min = args[1]
+					return nil
+				elseif hash == H.GET_WEATHER_TYPE_FROZEN then
+					return w.weather_frozen
+				elseif hash == H.SET_WEATHER_TYPE_FROZEN then
+					w.weather_frozen = args[1]
+					return nil
+				elseif hash == H.STOP_GAMEPLAY_CAM_SHAKING then
+					w.cam_shake_stopped = args[1]
+					return nil
 				elseif hash == H.HAS_COLLISION_LOADED_AROUND_ENTITY then
 					return w.col_loaded
 				elseif hash == H.NEW_LOAD_SCENE_START_SPHERE then
@@ -1296,7 +1326,7 @@ with_world(function(w)
 	assert_near(tl:newest_t(npc_car), 0.5625, 1e-6, "tracked npc_car sampled immediately after rewind exit")
 
 	-- B. stay_frozen with TimeStop updates zeroed anchor copy without mutating out_state
-	local ts = TimeStop.new({ natives = Natives, math3d = Math3d, ringbuf = { world_slots = {} }, cfg = { time_stop_mode = "all" } })
+	local ts = TimeStop.new({ natives = Natives, math3d = Math3d, ringbuf = { world_slots = {} }, cfg = { ts_backend = "hardstop", ts_auto_fallback = true } })
 	assert_eq(ts:enter(ped, car, true), true, "ts enter")
 	rw:enter(1, ped, car, true)
 	rw:tick(0.1875, 1.0) -- cursor = 0.375 (car vy = 12 m/s > 10 m/s)
@@ -1468,23 +1498,21 @@ with_world(function(w)
 	assert_eq(w.ents[car].frozen, false, "timeout unfroze mover")
 end)
 
--- TS 1: TimeStop defect #30: repin orientation + update_anchor old-mover unfreeze + refreeze_world guards
+-- TS 1: TimeStop defects #30: repin orientation + update_anchor old-mover unfreeze + refreeze_world == 0
 with_world(function(w)
+	local rb = { world_slots = {} }
+	local cfg = { ts_backend = "hardstop", ts_auto_fallback = true, world_max_entities = 48 }
+	local ts = TimeStop.new({ natives = Natives, math3d = Math3d, ringbuf = rb, cfg = cfg })
 	local ped = w.add_ent(1, 0x101, false, 0.0, 0.0, 5.0)
 	local car = w.add_ent(2, 0x202, true, 2.0, 0.0, 5.0)
-	local wcar = w.add_ent(3, 0x303, true, 20.0, 0.0, 5.0)
-	local mock_rb = { world_slots = { { active = true, handle = wcar, model_u32 = 0x303 } } }
-	local cfg = { time_stop_freeze_world = true, world_max_entities = 16 }
-	local ts = TimeStop.new({ natives = Natives, math3d = Math3d, ringbuf = mock_rb, cfg = cfg })
 
-	Natives.cal.s_stop = 0.0
-	assert_eq(ts:enter(ped, ped, false), true, "ts enter on ped")
-	assert_eq(ts:refreeze_world(), 0, "refreeze_world no-ops when s_stop == 0")
+	assert_eq(ts:enter(ped, ped, false), true, "ts enter on ped (hardstop)")
+	assert_eq(ts:refreeze_world(), 0, "refreeze_world returns 0 in new architecture")
 
 	w.ents[ped].x = 0.5
 	w.reset_calls()
 	assert_eq(ts:tick(0.033), true, "ts tick repin ok")
-	assert_eq(ts.repin_count, 1, "repin_count incremented")
+	assert_eq(ts:get_telemetry().repin_count, 1, "repin_count incremented")
 	assert_eq(w.count(H.SET_ENTITY_COORDS_NO_OFFSET, ped), 1, "repin sets coords")
 	assert_eq(w.count(H.SET_ENTITY_ROTATION, ped), 1, "repin sets rotation")
 	assert_eq(w.count(H.SET_ENTITY_HEADING, ped), 1, "repin sets heading for ped")
@@ -1495,139 +1523,90 @@ with_world(function(w)
 	assert_eq(w.ents[ped].frozen, false, "old mover ped unfrozen when replaced in update_anchor")
 	assert_eq(w.ents[car].frozen, true, "new mover car frozen")
 	ts:exit(false)
-
-	Natives.cal.s_stop = 0.01
-	assert_eq(ts:enter(nil, car, true), true, "ts enter car with s_stop=0.01")
-	assert_eq(ts.world_frozen_count, 1, "world_frozen_count == 1")
-	w.ents[wcar].frozen = false
-	assert_eq(ts:refreeze_world(), 1, "refreeze_world refreezes matching wcar")
-	assert_eq(w.ents[wcar].frozen, true, "wcar refrozen")
-	w.ents[wcar].frozen = false
-	w.ents[wcar].model = 0xBAD
-	assert_eq(ts:refreeze_world(), 0, "refreeze_world skips mismatched model")
-	assert_eq(w.ents[wcar].frozen, false, "mismatched wcar untouched")
-	ts:force_cleanup()
 end)
 
--- TS 2: TimeStop Option 1 thin-client contract
+-- TS 2: TimeStop splitclock smoke contract: IPC cmd/stats, zero pause/freeze calls, verified_zero_tick, car-exit anchor, panic eject
 with_world(function(w)
-	local slot_car = w.add_ent(20, 0xC001, true, 12.0, 0.0, 5.0)
-	local mock_rb = { world_slots = { { active = true, handle = slot_car, model_u32 = 0xC001 } } }
-	local wf_msgs = {}
-	local slowmo_scale = 1.0
+	local mock_rb = { world_slots = {} }
+	local cmds = {}
 	local cfg = {
-		time_stop_mode = "world_only",
-		time_stop_freeze_world = true,
+		ts_backend = "splitclock",
+		ts_auto_fallback = true,
+		ts_mask = 15,
+		ts_freeze_fc = false,
 		world_max_entities = 16,
-		world_freeze_radius = 0.0,
-		world_freeze_objects = true,
-		world_freeze_pickups = true,
-		world_freeze_weather = true,
-		world_freeze_density = true,
-		world_freeze_dynamic = false,
 	}
 	local ts = TimeStop.new({
 		natives = Natives,
 		math3d = Math3d,
 		ringbuf = mock_rb,
 		cfg = cfg,
-		on_world_freeze = function(payload)
-			local copy = {}
-			for k, v in payload do copy[k] = v end
-			table.insert(wf_msgs, copy)
-			return true
+		on_splitclock_cmd = function(p)
+			table.insert(cmds, { active = p.active, seq = p.seq, mask = p.mask, freeze_fc = p.freeze_fc, query = p.query, has_probe = p.probe ~= nil })
 		end,
-		get_slowmo_scale = function() return slowmo_scale end,
 	})
+
+	ts:on_splitclock_stats({ ready = true, installed = true, splitclock_ver = 1, err = "", e0 = false, e1 = false, sys_pause = 0, eff_ts = 1.0, cam_dt = 0.016, sys_dt = 0.016 })
 
 	local player = w.add_ent(10, 0xA001, false, 0.0, 0.0, 5.0)
 	local pveh = w.add_ent(11, 0xB001, true, 0.0, 0.0, 5.0)
-	local npc_car = w.add_ent(12, 0xB002, true, 15.0, 0.0, 5.0)
-	w.ents[player].vx = 5.0
-	w.ents[pveh].vx = 14.0; w.ents[pveh].wx = 0.2
-	w.ents[npc_car].vx = 22.0
-	w.ents[slot_car].vx = 8.0
-	w.ped_state[player] = { veh_cur = pveh, veh_last = pveh, in_any = true }
-
-	assert_eq(ts:has_world_freeze_bridge(), false, "bridge initially unavailable")
-	local ok_nb, err_nb = ts:enter(player, pveh, true)
-	assert_eq(ok_nb, false, "world_only enter refused without bridge")
-	assert_eq(err_nb, "world_freeze_bridge_required", "exact refusal reason without bridge")
-	ts:set_bridge_capability(true, 0)
-	assert_eq(ts:has_world_freeze_bridge(), false, "ver < 1 still refused")
-
-	cfg.time_stop_mode = "all"
-	assert_eq(ts:enter(player, pveh, true), true, "all enter ok without bridge")
-	assert_eq(w.ents[pveh].frozen, true, "player veh frozen in all mode")
-	assert_eq(ts:set_mode("world_only", player, pveh, pveh, true), false, "all->world_only refused without bridge")
-	assert_eq(ts:get_mode(), "all", "mode stayed all after refused switch")
-	ts:exit(false)
-
-	cfg.time_stop_mode = "world_only"
-	ts:set_bridge_capability(true, 1)
-	assert_eq(ts:has_world_freeze_bridge(), true, "bridge ready at ver=1")
-	w.time_scale = 0.4
-	assert_eq(ts:enter(player, pveh, true), true, "world_only enter ok with bridge")
-	assert_near(w.time_scale, 1.0, 1e-6, "world_only keeps SET_TIME_SCALE(1.0)")
-	assert_eq(w.ents[player].frozen, false, "player ped NEVER frozen in world_only")
-	assert_eq(wf_msgs[1].player_ped, to_hex(player), "payload player_ped is LE 32-char hex")
-	assert_eq(wf_msgs[1].player_veh, to_hex(pveh), "payload player_veh is LE 32-char hex")
-
-	ts:on_world_freeze_stats({ ok = true, active = true, seq = 1, veh = 18, ped = 42, obj = 9, pkp = 3, scan_us = 215, watchdog = false, err = "" })
-	assert_eq(ts:refreeze_world(), 72, "refreeze_world returns total 4-pool count")
-	local prev_n = #wf_msgs
-	assert_eq(ts:tick(0.05, player, pveh, pveh, true), true, "tick below 150ms heartbeat ok")
-	assert_eq(#wf_msgs, prev_n, "no extra heartbeat before 150ms")
-	assert_eq(ts:tick(0.16, player, pveh, pveh, true), true, "tick at >=150ms emits heartbeat")
-	assert_eq(#wf_msgs, prev_n + 1, "heartbeat sent at >=150ms")
-
-	slowmo_scale = 0.5
+	w.ents[pveh].vx = 19.0
 	w.ped_state[player] = { veh_cur = nil, veh_last = pveh, in_any = false, exiting = pveh }
-	ts:tick(0.16, player, nil, player, false)
-	assert_eq(wf_msgs[#wf_msgs].player_veh, to_hex(pveh), "player_veh exempt during exit")
-	w.ped_state[player] = { veh_cur = nil, veh_last = pveh, in_any = false }
-	ts:tick(0.16, player, nil, player, false)
-	assert_eq(wf_msgs[#wf_msgs].player_veh, to_hex(pveh), "player_veh exempt at grace start")
-	ts:tick(4.0, player, nil, player, false)
-	assert_eq(wf_msgs[#wf_msgs].player_veh, to_hex(pveh), "player_veh exempt at 4.0s < 5.0s")
-	ts:tick(1.5, player, nil, player, false)
-	assert_eq(wf_msgs[#wf_msgs].player_veh, "", "player_veh cleared after 5.5s > 5.0s")
 
-	ts:on_world_freeze_stats({ ok = false, active = false, watchdog = true, err = "watchdog" })
-	local ok_wd, err_wd = ts:tick(0.016, player, nil, player, false)
-	assert_eq(ok_wd, false, "watchdog expiry stops world_only tick")
-	assert_eq(err_wd, "world_freeze_watchdog", "watchdog exact error string")
-	assert_eq(ts:exit(true), true, "exit after watchdog ok")
-
-	slowmo_scale = 1.0
-	w.ped_state[player] = { veh_cur = pveh, veh_last = pveh, in_any = true }
-	cfg.time_stop_mode = "world_only"
-	assert_eq(ts:enter(player, pveh, true), true, "re-enter world_only")
-	assert_eq(ts:set_mode("all", player, pveh, pveh, true), true, "world_only->all ok")
-	assert_eq(w.ents[pveh].frozen, true, "all mode froze player vehicle")
-	assert_eq(ts:set_mode("world_only", player, pveh, pveh, true), true, "all->world_only ok")
-	assert_eq(w.ents[pveh].frozen, false, "player vehicle unfrozen on switch back")
-
-	assert_eq(ts:enter(player, pveh, true), true, "enter for panic eject test")
-	w.ped_state[player] = { veh_cur = nil, veh_last = pveh, in_any = false, exiting = pveh }
 	w.reset_calls()
-	ts:force_cleanup(true)
-	local eject_call = w.last_call(H.TASK_LEAVE_ANY_VEHICLE, player)
-	assert_true(eject_call ~= nil, "panic cleanup ejects wedged mid-exit player")
-	assert_eq(eject_call.args[3], 16, "eject arg3 == flag 16")
+	table.clear(cmds)
+	assert_eq(ts:enter(player, player, false), true, "splitclock enter ok mid-exit")
+	assert_eq(ts:get_active_backend(), "splitclock", "active_backend is splitclock")
+	assert_eq(ts:get_anchor().mover, pveh, "mid-exit anchors vehicle instead of detached ped")
+	assert_eq(ts:get_anchor().is_veh, true, "anchor is_veh=true")
+	assert_eq(#cmds, 1, "enter emitted 1 splitclock_cmd")
+	assert_eq(cmds[1].active, true, "cmd active=true")
+	assert_eq(cmds[1].mask, 15, "cmd mask=15")
+	assert_eq(cmds[1].freeze_fc, false, "cmd freeze_fc=false")
+	assert_eq(cmds[1].has_probe, false, "cmd omits probe field")
+	assert_eq(cmds[1].query, false, "cmd query=false")
+	assert_eq(w.count(H.SET_GAME_PAUSED), 0, "splitclock never calls SET_GAME_PAUSED")
+	assert_eq(w.count(H.SET_THIS_SCRIPT_CAN_BE_PAUSED), 0, "splitclock never calls SET_THIS_SCRIPT_CAN_BE_PAUSED")
+	assert_eq(w.count(H.SET_TIME_SCALE), 0, "splitclock never calls SET_TIME_SCALE")
+	assert_eq(w.count(H.PAUSE_CLOCK), 0, "splitclock never calls PAUSE_CLOCK")
+	assert_eq(w.count(H.FREEZE_ENTITY_POSITION), 0, "splitclock never calls FREEZE_ENTITY_POSITION")
+	assert_eq(w.ents[pveh].frozen, false, "splitclock does not freeze vehicle position")
 
-	cfg.time_stop_mode = "all"
-	Natives.cal.s_stop = 0.02
-	w.ents[pveh].vx = 19.0; w.ents[pveh].frozen = false
-	w.ents[player].frozen = false
-	w.ents[slot_car].frozen = false
+	-- Confirm 3 zero-delta ticks set verified_zero_tick
+	assert_eq(ts:tick(0.033), true, "sc tick 1")
+	assert_eq(ts:tick(0.033), true, "sc tick 2")
+	assert_eq(ts:tick(0.033), true, "sc tick 3")
+	assert_eq(ts:get_telemetry().verified_zero_tick, true, "verified_zero_tick after 3 zero deltas")
+	assert_eq(w.count(H.SET_GAME_PAUSED), 0, "ticks never call SET_GAME_PAUSED")
+	assert_eq(w.count(H.FREEZE_ENTITY_POSITION), 0, "ticks never call FREEZE_ENTITY_POSITION")
+
+	-- exit(true) emits active=false + restores clock + restores velocity
+	w.reset_calls()
+	table.clear(cmds)
+	assert_eq(ts:exit(true), true, "sc exit ok")
+	assert_eq(#cmds >= 1 and cmds[#cmds].active == false, true, "exit emitted active=false")
+	assert_eq(w.count(H.SET_GAME_PAUSED), 0, "exit never calls SET_GAME_PAUSED")
+	assert_near(w.ents[pveh].vx, 19.0, 1e-6, "vehicle velocity untouched on splitclock exit(true)")
+
+	-- force_cleanup(true) emits active=false and ejects ONLY when mid-transition
+	w.ped_state[player] = { veh_cur = nil, veh_last = pveh, in_any = false }
+	assert_eq(ts:enter(player, pveh, true), true, "re-enter for non-trans panic test")
+	w.reset_calls()
+	table.clear(cmds)
+	ts:force_cleanup(true)
+	assert_eq(#cmds >= 1 and cmds[#cmds].active == false, true, "force_cleanup emitted active=false")
+	assert_eq(w.count("0xC090DDB8AFB2AB20", player), 0, "panic cleanup does NOT eject when not mid-transition")
+
 	w.ped_state[player] = { veh_cur = nil, veh_last = pveh, in_any = false, exiting = pveh }
-	assert_eq(ts:enter(player, player, false), true, "mode 1 all mid-exit enter ok")
-	assert_eq(w.ents[pveh].frozen, true, "mode 1 mid-exit freezes vehicle instead of ped")
-	assert_eq(w.ents[slot_car].frozen, true, "mode 1 freezes world_slots car")
-	ts:exit(true)
-	assert_eq(w.ents[pveh].frozen, false, "mode 1 unfreezes player vehicle")
-	assert_near(w.ents[pveh].vx, 19.0, 1e-6, "mode 1 restores player vehicle velocity")
+	assert_eq(ts:enter(player, pveh, true), true, "enter for mid-exit panic eject test")
+	w.reset_calls()
+	table.clear(cmds)
+	ts:force_cleanup(true)
+	assert_eq(#cmds >= 1 and cmds[#cmds].active == false, true, "force_cleanup mid-exit emitted active=false")
+	local eject_call = w.last_call("0xC090DDB8AFB2AB20", player)
+	assert_true(eject_call ~= nil, "panic cleanup ejects wedged mid-exit player via 0xC090DDB8AFB2AB20")
+	assert_eq(eject_call.args[2], 0, "eject arg2 == 0")
+	assert_eq(eject_call.args[3], 16, "eject arg3 == flag 16 (warp out)")
 end)
 
 -- BM 2: Bookmark restore post-actions

@@ -61,8 +61,10 @@ local function make_default_cfg(): any
 		bookmark_mode = "kinetic",
 		world_max_entities = 48,
 		world_scan_radius = 120.0,
-		time_stop_mode = "all",
-		time_stop_freeze_world = true,
+		ts_backend = "splitclock",
+		ts_auto_fallback = true,
+		ts_mask = 15,
+		ts_freeze_fc = false,
 		probe_enabled = true,
 		probe_build_id = 1794606036,
 		perf_log_interval_s = 10.0,
@@ -432,7 +434,7 @@ local function test_ini_schema_and_roundtrip()
 	assert_true(string.find(text, "post_extinguish_fire = false", 1, true) ~= nil, "post_extinguish_fire line")
 	assert_true(string.find(text, "post_flip_upright = false", 1, true) ~= nil, "post_flip_upright line")
 	assert_true(string.find(text, "preserve_velocity = true", 1, true) ~= nil, "preserve_velocity line")
-	assert_true(string.find(text, "[TimeStop]\nmode = all", 1, true) ~= nil, "timestop mode = all line")
+	assert_true(string.find(text, "[TimeStop]\nbackend = splitclock\nauto_fallback = true\nmask = 15\nfreeze_fc = false\n\n[SlowMo]", 1, true) ~= nil, "timestop default splitclock lines")
 	assert_true(string.find(text, "backend = timescale", 1, true) ~= nil, "backend line")
 	assert_true(string.find(text, "speed = 0.30", 1, true) ~= nil, "speed = 0.30 line")
 	assert_true(string.find(text, "speeds = 0.5, 1.0, 2.0, 4.0", 1, true) ~= nil, "speeds line")
@@ -450,8 +452,10 @@ local function test_ini_schema_and_roundtrip()
 		preserve_velocity = false,
 		world_max_entities = 64,
 		world_scan_radius = 123.5,
-		time_stop_mode = "world_only",
-		time_stop_freeze_world = false,
+		ts_backend = "hardstop",
+		ts_auto_fallback = false,
+		ts_mask = 31,
+		ts_freeze_fc = true,
 		probe_enabled = false,
 		probe_build_id = 42,
 		perf_log_interval_s = 25.0,
@@ -513,8 +517,10 @@ local function test_ini_schema_and_roundtrip()
 	assert_eq(roundtrip.bookmark_mode, "static", "rt bookmark_mode synced")
 	assert_eq(roundtrip.world_max_entities, 64, "rt world_max_entities")
 	assert_near(roundtrip.world_scan_radius, 123.5, 1e-6, "rt world_scan_radius")
-	assert_eq(roundtrip.time_stop_mode, "world_only", "rt time_stop_mode")
-	assert_eq(roundtrip.time_stop_freeze_world, false, "rt time_stop_freeze_world")
+	assert_eq(roundtrip.ts_backend, "hardstop", "rt ts_backend")
+	assert_eq(roundtrip.ts_auto_fallback, false, "rt ts_auto_fallback")
+	assert_eq(roundtrip.ts_mask, 31, "rt ts_mask")
+	assert_eq(roundtrip.ts_freeze_fc, true, "rt ts_freeze_fc")
 	assert_eq(roundtrip.probe_enabled, false, "rt probe_enabled")
 	assert_eq(roundtrip.probe_build_id, 42, "rt probe_build_id")
 	assert_near(roundtrip.perf_log_interval_s, 25.0, 1e-6, "rt perf_log_interval_s")
@@ -565,7 +571,10 @@ world_max_entities = 99
 mystery = 123
 
 [TimeStop]
-mode = hyperfreeze
+backend = hyperfreeze
+auto_fallback = maybe
+mask = 99
+freeze_fc = maybe
 bogus_ts = 1
 
 [SlowMo]
@@ -614,7 +623,10 @@ foo = bar
 	assert_true(#bad_ui_w == 1, "invalid ui_mode emits warning")
 	assert_eq(cfg.world_max_entities, 64, "max entities clamped to 64")
 	assert_near(cfg.rewind_horizon_s, 60.0, 1e-6, "horizon_s clamped to 60.0")
-	assert_eq(cfg.time_stop_mode, "all", "invalid [TimeStop].mode kept base")
+	assert_eq(cfg.ts_backend, "splitclock", "invalid [TimeStop].backend kept base")
+	assert_eq(cfg.ts_auto_fallback, true, "invalid [TimeStop].auto_fallback kept base")
+	assert_eq(cfg.ts_mask, 31, "[TimeStop].mask clamped to 31")
+	assert_eq(cfg.ts_freeze_fc, false, "invalid [TimeStop].freeze_fc kept base")
 	assert_eq(cfg.slowmo_backend, "timescale", "invalid backend kept base")
 	assert_near(cfg.slowmo_speed, 0.05, 1e-6, "speed clamped to 0.05")
 	assert_near(cfg.timescale_factor, 0.05, 1e-6, "timescale_factor synced on clamp")
@@ -634,7 +646,7 @@ foo = bar
 	assert_arr_eq(cfg.pad_bm_save, {}, "pad None clears bind to {}")
 	assert_arr_eq(cfg.pad_rewind, { "LB", "RB", "LT" }, "4-button combo truncated to 3")
 	assert_arr_eq(cfg.pad_speed_up, { "Y" }, "speed_up alias + TRIANGLE -> Y")
-	assert_true(#warnings >= 12, "all validation/unknown warnings collected")
+	assert_true(#warnings >= 14, "all validation/unknown warnings collected")
 
 	-- Confirm unknown section warning emitted AND unknown keys/sections preserved on re-serialize!
 	local saw_extra = false
@@ -647,7 +659,7 @@ foo = bar
 
 	-- Re-serialize with extras and verify unknown keys + sections survive round-trip
 	local cfg_ext, w_ext, extras = Ini.apply_to_config(raw, base, Keys)
-	assert_true(#w_ext >= 12 and type(extras) == "table", "extras table returned")
+	assert_true(#w_ext >= 14 and type(extras) == "table", "extras table returned")
 	local re_ini = Ini.serialize(cfg_ext, Keys, extras)
 	assert_true(string.find(re_ini, "mystery = 123", 1, true) ~= nil, "unknown key in [General] preserved")
 	assert_true(string.find(re_ini, "bogus_ts = 1", 1, true) ~= nil, "unknown key in [TimeStop] preserved")

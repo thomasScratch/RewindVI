@@ -3,11 +3,15 @@ $ErrorActionPreference = 'Stop'
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $SrcPath  = Join-Path $RepoRoot 'src\bridge\rewindvi_ini_bridge.c'
+$ScPath   = Join-Path $RepoRoot 'src\bridge\rewindvi_splitclock.c'
 $BuildDir = Join-Path $RepoRoot 'build'
 $OutAsi   = Join-Path $BuildDir 'RewindVI_INI.asi'
 
 if (-not (Test-Path -LiteralPath $SrcPath)) {
     throw "Source file not found: $SrcPath"
+}
+if (-not (Test-Path -LiteralPath $ScPath)) {
+    throw "Source file not found: $ScPath"
 }
 if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
     throw "MinGW-w64 gcc not found on PATH."
@@ -30,6 +34,7 @@ $gccArgs = @(
     '-Wl,--subsystem,windows',
     '-o', $OutAsi,
     $SrcPath,
+    $ScPath,
     '-lkernel32'
 )
 

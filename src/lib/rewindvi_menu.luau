@@ -114,7 +114,7 @@ end
 
 local function build_rows(): { any }
 	return {
-		-- Main settings (11 rows)
+		-- Main settings (13 rows)
 		{ kind = "bool", key = "dev_hud_visible", alias = "hud_visible", label = "Dev HUD", on_txt = "ON", off_txt = "OFF" },
 		{ kind = "speed", key = "slowmo_speed", alias = "timescale_factor", label = "Slow-Mo Speed" },
 		{ kind = "enum", key = "slowmo_backend", label = "Slow-Mo Backend", options = { "timescale", "focus" } },
@@ -122,8 +122,8 @@ local function build_rows(): { any }
 		{ kind = "bool_vel", key = "preserve_velocity", label = "Return Velocity", on_txt = "KEEP", off_txt = "ZERO" },
 		{ kind = "rw_speed", key = "rewind_speed_idx", label = "Rewind Speed" },
 		{ kind = "enum", key = "rewind_anim_mode", label = "Rewind Anim Mode", options = { "kinematic_vel", "frozen" } },
-		{ kind = "bool", key = "time_stop_freeze_world", label = "Freeze World On Stop", on_txt = "ON", off_txt = "OFF" },
-		{ kind = "enum", key = "time_stop_mode", label = "Time Stop (world=dev)", options = { "all", "world_only" } },
+		{ kind = "enum", key = "ts_backend", label = "Time Stop Backend", options = { "splitclock", "hardstop" } },
+		{ kind = "bool", key = "ts_auto_fallback", label = "Auto Fallback", on_txt = "ON", off_txt = "OFF" },
 		{ kind = "int", key = "bookmark_slot", label = "Bookmark Slot", min = 0, max = 9 },
 		{ kind = "enum", key = "bookmark_in_veh_policy", label = "Bookmark Veh Policy", options = { "teleport_vehicle", "exit_vehicle" } },
 

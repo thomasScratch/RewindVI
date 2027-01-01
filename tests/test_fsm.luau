@@ -635,7 +635,10 @@ local function test_config_defaults_and_offline_storage()
 	assert_eq(cfg.key_panic, 0x2E, "DELETE")
 	assert_eq(cfg.key_shift, 0x10, "SHIFT")
 	assert_eq(cfg.slowmo_backend, "timescale", "default backend is timescale")
-	assert_eq(cfg.time_stop_mode, "all", "default time_stop_mode is all")
+	assert_eq(cfg.ts_backend, "splitclock", "default ts_backend is splitclock")
+	assert_eq(cfg.ts_auto_fallback, true, "default ts_auto_fallback is true")
+	assert_eq(cfg.ts_mask, 15, "default ts_mask is 15 (0x0F)")
+	assert_eq(cfg.ts_freeze_fc, false, "default ts_freeze_fc is false")
 	assert_eq(cfg.world_max_entities, 48, "max 48 world entities default")
 	assert_eq(cfg.probe_build_id, 1794606036, "build id")
 	assert_eq(cfg.self_test_error_trigger, false, "error trigger off by default")
@@ -667,7 +670,10 @@ local function test_config_defaults_and_offline_storage()
 	-- Sanitization clamps hostile/invalid values (v2 config rules)
 	local bad = ConfigMod.sanitize({
 		slowmo_backend = "invalid",
-		time_stop_mode = "invalid",
+		ts_backend = "invalid",
+		ts_auto_fallback = "yes",
+		ts_mask = 99,
+		ts_freeze_fc = "yes",
 		world_max_entities = 999,
 		rewind_speed_idx = 42,
 		bookmark_mode = "bogus",
@@ -675,9 +681,16 @@ local function test_config_defaults_and_offline_storage()
 		key_freeze = 0xC3,
 	})
 	assert_eq(bad.slowmo_backend, "timescale", "invalid backend clamped to timescale")
-	assert_eq(bad.time_stop_mode, "all", "invalid time_stop_mode fallback to all")
-	local wo_cfg = ConfigMod.sanitize({ time_stop_mode = "world_only" })
-	assert_eq(wo_cfg.time_stop_mode, "world_only", "time_stop_mode=world_only accepted")
+	assert_eq(bad.ts_backend, "splitclock", "invalid ts_backend fallback to splitclock")
+	assert_eq(bad.ts_auto_fallback, true, "invalid ts_auto_fallback fallback to true")
+	assert_eq(bad.ts_mask, 31, "ts_mask clamped max 31")
+	assert_eq(bad.ts_freeze_fc, false, "invalid ts_freeze_fc fallback to false")
+	local hs_cfg = ConfigMod.sanitize({ ts_backend = "hardstop", ts_auto_fallback = false, ts_mask = 31, ts_freeze_fc = true })
+	assert_eq(hs_cfg.ts_backend, "hardstop", "ts_backend=hardstop accepted")
+	assert_eq(hs_cfg.ts_auto_fallback, false, "ts_auto_fallback=false accepted")
+	assert_eq(hs_cfg.ts_mask, 31, "ts_mask=31 accepted")
+	assert_eq(hs_cfg.ts_freeze_fc, true, "ts_freeze_fc=true accepted")
+	assert_eq(ConfigMod.sanitize({ ts_mask = 0 }).ts_mask, 1, "ts_mask clamped min 1")
 	assert_eq(bad.world_max_entities, 64, "world_max_entities clamped to 64")
 	assert_eq(bad.rewind_speed_idx, 4, "rewind_speed_idx clamped to len")
 	assert_eq(bad.bookmark_mode, "kinetic", "invalid bookmark_mode fallback matches preserve_velocity=true")

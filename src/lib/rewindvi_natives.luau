@@ -13,10 +13,21 @@ M.H = {
 	-- Global Time, Slow Motion & Clock
 	SET_TIME_SCALE = "0xAF7AB7A9697D509F", -- "f32->"
 	GET_SCRIPT_TIME_SCALE = "0xAC6FA54338A21472", -- "->f32"
+	GET_MAIN_TIME_WARP = "0xA2BA141A894AAF2E", -- "->f32"
 	RESET_TIME_SCALE_EFFECTS = "0xE682DACD61620579", -- "->"
+	SET_GAME_PAUSED = "0xD74E21B50513F772", -- "b->"
+	SET_THIS_SCRIPT_CAN_BE_PAUSED = "0x860915E7CDEAC891", -- "b->"
+	GET_ID_OF_THIS_THREAD = "0x9410969FAAADA3CB", -- "->i32"
+	GET_GAME_TIMER = "0x582C0998B0981713", -- "->i32"
 	GET_FRAME_TIME = "0xEB31C3C7A18DFDD6", -- "->f32" (scaled! never use as real dt)
+	GET_SYSTEM_TIME_STEP = "0x51C501E3C0CE8D01", -- "->f32"
+	GET_SYSTEM_TIME = "0xE81CA5834180DDAB", -- "->i32"
 	GET_FRAME_COUNT = "0x030EFF3E882056A7", -- "->i32"
 	PAUSE_CLOCK = "0x6D40C881B2E5A6F3", -- "b,b->"
+	SET_MS_PER_GAME_MINUTE = "0xB7253097FB1124C7", -- "i32->"
+	GET_MS_PER_GAME_MINUTE = "0x9AFE13AD1B3472ED", -- "->i32"
+	SET_WEATHER_TYPE_FROZEN = "0x247EEB5028B53208", -- "b->"
+	GET_WEATHER_TYPE_FROZEN = "0x538F38AD956F1774", -- "->b"
 	SET_CLOCK_TIME = "0x04D21127C5AD3A60", -- "i32,i32,i32,b->"
 	GET_CLOCK_HOURS = "0x3D4E6E6637D30DF7", -- "->i32"
 	GET_CLOCK_MINUTES = "0x47DC2440B1E9DDCE", -- "->i32"
@@ -162,23 +173,43 @@ M.H = {
 	GET_CLOSEST_VEHICLE = "0xC9BAE7E4AD0BA2FC", -- "v3,f32,u32,i32->h" [FAULTS 0xC0000005 read 0x8]
 	GET_RANDOM_VEHICLE_IN_SPHERE = "0x9BF5426069120B2A", -- "v3,f32,u64,i32->h" [FAULTS 0xC0000005 read 0x650]
 
-	-- World, Streaming, Interior & Camera (read-only)
+	-- World, Streaming, Interior & Camera
 	-- LIVE-FAULTING 0xC0000005 on build 1794606036 (listed in M.FAULTING_HASHES; blocked in safe_call!):
 	GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD = "0x9CE61954D5D63565", -- "v3,sbuf,sbuf->b" [FAULTS 0xC0000005 read 0xFFFFFFFFFFFFFFFF]
 	REQUEST_COLLISION_AT_COORD = "0x9D5FCC36F5C8DF0E", -- "v3->"
 	NEW_LOAD_SCENE_START_SPHERE = "0x40D0E830AEC0755A", -- "v3,f32,i32->b"
 	NEW_LOAD_SCENE_STOP = "0x63C1863CA574FEE6", -- "->" (hex: dup name)
+	SET_FOCUS_POS_AND_VEL = "0x99BABF1DDA091077", -- "v3,v3->"
+	CLEAR_FOCUS = "0x1B6C104179335083", -- "->"
 	GET_INTERIOR_FROM_ENTITY = "0xA89B909E4BE89767", -- "h->i32"
 	IS_PLAYER_SWITCH_IN_PROGRESS = "0xAD6886E212DF34E0", -- "->b"
 	GET_GAMEPLAY_CAM_COORD = "0xF467A691A6ACDFDF", -- "->v3"
 	GET_GAMEPLAY_CAM_ROT = "0xA7D6A859FDAD2D4A", -- "i32->v3"
+	GET_GAMEPLAY_CAM_FOV = "0x311391AF095691A5", -- "->f32"
 	GET_GAMEPLAY_CAM_RELATIVE_HEADING = "0xFB7667553B540AC9", -- "->f32"
 	GET_GAMEPLAY_CAM_RELATIVE_PITCH = "0x57FC07D866552144", -- "->f32"
+	GET_FINAL_RENDERED_CAM_COORD = "0x13D4BE90ACAD1FDA", -- "->v3"
+	GET_FINAL_RENDERED_CAM_ROT = "0x7A22D9359FD97A42", -- "i32->v3"
+	STOP_GAMEPLAY_CAM_SHAKING = "0x6F049A061F21BC2D", -- "b->"
+	CREATE_CAMERA = "0x15B993B9A8320786", -- "u32,b->i32" (joaat DEFAULT_SCRIPTED_CAMERA = 0x019286A9)
+	DESTROY_CAM = "0x2802AEBAB1981F49", -- "i32,b->"
+	DOES_CAM_EXIST = "0x89B028FBEAC52BA8", -- "i32->b"
+	SET_CAM_ACTIVE = "0x9EC7FF3778D6A435", -- "i32,b->"
+	IS_CAM_RENDERING = "0x3AC92C60BBEA0759", -- "i32->b"
+	RENDER_SCRIPT_CAMS = "0x1B6BD1B0CCD7EE98", -- "b,b,i32,b,b,i32->"
+	SET_CAM_COORD = "0x611B6219061182BE", -- "i32,v3,b->"
+	SET_CAM_ROT = "0xF52878E69C20597E", -- "i32,v3,i32,b->"
+	SET_CAM_FOV = "0x77262BD6D89991A6", -- "i32,f32->"
+	SET_CAM_MOTION_BLUR_STRENGTH = "0x9BE7E061BA0276EC", -- "i32,f32->"
+	POINT_CAM_AT_COORD = "0xE3C5BF3D6B74C6CB", -- "i32,v3->"
+	STOP_CAM_SHAKING = "0x8F99EB4F48733B4B", -- "i32,b->"
+	IS_SCREEN_FADED_OUT = "0x20D007B80AB8D37F", -- "->b" (corroborated)
 
 	-- Controls / Input blocking (menu open guard; call by hex hash in hot loops)
 	DISABLE_ALL_CONTROL_ACTIONS = "0xEF835089D65467A5", -- "i32->" (VH unnamed, RVA 0x4BC9550; external name not in VH table)
 	DISABLE_CONTROL_ACTION = "0xF863094301664992", -- "i32,u32,b->" (VH verified-high, RVA 0x4BC94F0)
 	ENABLE_CONTROL_ACTION = "0xA29B3EAACAEDDFDA", -- "i32,u32,b->" (VH verified-high, RVA 0x4BC9A60)
+	GET_CONTROL_UNBOUND_NORMAL = "0x13ADF63AA47B2F63", -- "i32,u32->f32"
 
 	-- Rewind natives (build 1794606036; hashes verified from modpapi/scripthook-vi NativeDB, CC BY 4.0)
 	-- Entity
@@ -280,6 +311,7 @@ M.H = {
 -- GTA VI PAD:: input group indices (RAGE standard: 0 = PLAYER_CONTROL, 2 = FRONTEND_CONTROL)
 M.PAD_GROUP_PLAYER = 0
 M.PAD_GROUP_FRONTEND = 2
+M.DEFAULT_SCRIPTED_CAMERA_HASH = 0x019286A9
 
 -- Pre-allocated allowlist kept ENABLED while the settings menu is open: camera look + walking ONLY.
 -- Core LR/UD hashes verified against live vi_emotes.luau on build 1.0.2.1 (and match RDR2 JOAAT);
@@ -1177,6 +1209,93 @@ function M.get_frame_count(): (boolean, number)
 	return false, 0
 end
 
+function M.set_game_paused(paused: boolean): boolean
+	return (safe_call(H.SET_GAME_PAUSED, "b->", paused == true))
+end
+
+function M.set_this_script_can_be_paused(can_pause: boolean): boolean
+	return (safe_call(H.SET_THIS_SCRIPT_CAN_BE_PAUSED, "b->", can_pause == true))
+end
+
+function M.get_id_of_this_thread(): (boolean, number)
+	local ok, tid = safe_call(H.GET_ID_OF_THIS_THREAD, "->i32")
+	if ok and is_int(tid) then
+		return true, tid
+	end
+	return false, 0
+end
+
+function M.get_game_timer(): (boolean, number)
+	local ok, t = safe_call(H.GET_GAME_TIMER, "->i32")
+	if ok and is_finite(t) then
+		return true, t
+	end
+	return false, 0
+end
+
+function M.get_frame_time(): (boolean, number)
+	local ok, ft = safe_call(H.GET_FRAME_TIME, "->f32")
+	if ok and is_finite(ft) then
+		return true, ft
+	end
+	return false, 0.0
+end
+
+function M.get_system_time_step(): (boolean, number)
+	local ok, st = safe_call(H.GET_SYSTEM_TIME_STEP, "->f32")
+	if ok and is_finite(st) then
+		return true, st
+	end
+	return false, 0.0
+end
+
+function M.get_system_time(): (boolean, number)
+	local ok, st = safe_call(H.GET_SYSTEM_TIME, "->i32")
+	if ok and is_finite(st) then
+		return true, st
+	end
+	return false, 0
+end
+
+function M.get_main_time_warp(): (boolean, number)
+	local ok, tw = safe_call(H.GET_MAIN_TIME_WARP, "->f32")
+	if ok and is_finite(tw) then
+		return true, tw
+	end
+	return false, 1.0
+end
+
+function M.set_weather_type_frozen(frozen: boolean): boolean
+	return (safe_call(H.SET_WEATHER_TYPE_FROZEN, "b->", frozen == true))
+end
+
+function M.get_weather_type_frozen(): (boolean, boolean)
+	local ok, frozen = safe_call(H.GET_WEATHER_TYPE_FROZEN, "->b")
+	if ok and type(frozen) == "boolean" then
+		return true, frozen
+	end
+	return false, false
+end
+
+function M.set_ms_per_game_minute(ms: number): boolean
+	if not is_finite(ms) or ms < 0 then
+		return false
+	end
+	return (safe_call(H.SET_MS_PER_GAME_MINUTE, "i32->", math.floor(ms)))
+end
+
+function M.get_ms_per_game_minute(): (boolean, number)
+	local ok, ms = safe_call(H.GET_MS_PER_GAME_MINUTE, "->i32")
+	if ok and is_finite(ms) then
+		return true, ms
+	end
+	return false, 0
+end
+
+function M.stop_gameplay_cam_shaking(immediate: boolean?): boolean
+	return (safe_call(H.STOP_GAMEPLAY_CAM_SHAKING, "b->", immediate == true))
+end
+
 function M.pause_clock(paused: boolean, p2: boolean?): boolean
 	return (safe_call(H.PAUSE_CLOCK, "b,b->", paused, if p2 == nil then false else p2))
 end
@@ -1324,6 +1443,120 @@ function M.get_cam_rel_pitch(): (boolean, number)
 		return true, p
 	end
 	return false, 0
+end
+
+function M.get_gameplay_cam_fov(): (boolean, number)
+	local ok, fov = safe_call(H.GET_GAMEPLAY_CAM_FOV, "->f32")
+	if ok and is_finite(fov) then
+		return true, fov
+	end
+	return false, 50.0
+end
+
+function M.get_final_rendered_cam_coord(): (boolean, number, number, number)
+	local ok, x, y, z = safe_call(H.GET_FINAL_RENDERED_CAM_COORD, "->v3")
+	if ok and is_finite(x) and is_finite(y) and is_finite(z) then
+		return true, x, y, z
+	end
+	return false, 0, 0, 0
+end
+
+function M.get_final_rendered_cam_rot(order: number?): (boolean, number, number, number)
+	local ok, rx, ry, rz = safe_call(H.GET_FINAL_RENDERED_CAM_ROT, "i32->v3", if order == nil then 2 else order)
+	if ok and is_finite(rx) and is_finite(ry) and is_finite(rz) then
+		return true, rx, ry, rz
+	end
+	return false, 0, 0, 0
+end
+
+function M.does_cam_exist(cam: number): boolean
+	if not is_int(cam) then
+		return false
+	end
+	local ok, exists = safe_call(H.DOES_CAM_EXIST, "i32->b", cam)
+	return ok and exists == true
+end
+
+function M.is_cam_rendering(cam: number): boolean
+	if not is_int(cam) then
+		return false
+	end
+	local ok, rendering = safe_call(H.IS_CAM_RENDERING, "i32->b", cam)
+	return ok and rendering == true
+end
+
+function M.is_screen_faded_out(): (boolean, boolean)
+	local ok, faded = safe_call(H.IS_SCREEN_FADED_OUT, "->b")
+	if ok and type(faded) == "boolean" then
+		return true, faded
+	end
+	return false, false
+end
+
+function M.set_cam_active(cam: number, active: boolean): boolean
+	if not is_int(cam) then
+		return false
+	end
+	return (safe_call(H.SET_CAM_ACTIVE, "i32,b->", cam, active == true))
+end
+
+function M.destroy_cam(cam: number, this_script_only: boolean?): boolean
+	if not is_int(cam) then
+		return false
+	end
+	return (safe_call(H.DESTROY_CAM, "i32,b->", cam, if this_script_only == nil then true else this_script_only == true))
+end
+
+function M.render_script_cams(
+	render: boolean,
+	ease: boolean?,
+	ease_time: number?,
+	p3: boolean?,
+	p4: boolean?,
+	p5: number?
+): boolean
+	return (safe_call(
+		H.RENDER_SCRIPT_CAMS,
+		"b,b,i32,b,b,i32->",
+		render == true,
+		ease == true,
+		if is_int(ease_time) then ease_time else 0,
+		if p3 == nil then true else p3 == true,
+		p4 == true,
+		if is_int(p5) then p5 else 0
+	))
+end
+
+function M.set_focus_pos_and_vel(x: number, y: number, z: number, vx: number?, vy: number?, vz: number?): boolean
+	if not (is_finite(x) and is_finite(y) and is_finite(z)) then
+		return false
+	end
+	return (safe_call(
+		H.SET_FOCUS_POS_AND_VEL,
+		"v3,v3->",
+		x,
+		y,
+		z,
+		if is_finite(vx) then vx else 0.0,
+		if is_finite(vy) then vy else 0.0,
+		if is_finite(vz) then vz else 0.0
+	))
+end
+
+function M.clear_focus(): boolean
+	return (safe_call(H.CLEAR_FOCUS, "->"))
+end
+
+function M.get_control_unbound_normal(pad_idx: number?, control_u32: number): (boolean, number)
+	if not is_int(control_u32) or control_u32 < 0 then
+		return false, 0.0
+	end
+	local g = if is_int(pad_idx) then pad_idx else M.PAD_GROUP_PLAYER
+	local ok, val = safe_call(H.GET_CONTROL_UNBOUND_NORMAL, "i32,u32->f32", g, control_u32)
+	if ok and is_finite(val) then
+		return true, val
+	end
+	return false, 0.0
 end
 
 local MENU_ALLOWED_CONTROLS = M.MENU_ALLOWED_CONTROLS
