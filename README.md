@@ -195,7 +195,7 @@ Active automatically when `RewindVI.asi` is absent or reports `supported == fals
 - **Playback, exit & recovery:** `look_once_more()`, vehicle-first ordering (vehicles → objects → peds), cached `_IS_ENTITY_FROZEN`, distance strides (`80 m` / `130 m`), fail-closed player handle checks, hierarchical `repair_for`/`harder_before`/`wholer_before` with `STOP_ENTITY_FIRE(true, true)`, `FIX_OBJECT_FRAGMENT`, revive coords-before-resurrect ordering, ped unseat `z - 1.0`, `combo_clamp_t = t_clock - 0.05` + `_HIDE_PED_WEAPONS(ped, 2, true)`, calm wanted clearing, midnight clock guard, seat-boundary scripted camera, `WAIT(0)` thaw-before-velocity, `push_queue` (`0.15 s`) / `start_queue` (`1.5 s`), `TASK_VEHICLE_DRIVE_WANDER(..., 0x104083, false)`, Pass 2 `SET_VEHICLE_FORWARD_SPEED`, `timeline:cut(t_cursor)`, and multi-rewind timer resets in `exit()`. Rewind errors abort via FSM rollback (`IDLE`, `FROZEN`, or `SLOWMO`).
 - **Fallback-only limits (not available without `RewindVI.asi`):** no reversed PCM audio, skeleton/bone/cloth poses, CPU particle replay, explosion detours/undo, deep task/vehicle-AI tree copies, police force records/sightings beyond wanted stars/score, wardrobe state, stat rollback, rail-speed bypass, fuel/lights/wheel-spin/decal-burn undo, projectile/bullet pools, or despawned traffic respawn / stranger deletion.
 
-### Time Stop *(UNVERIFIED IN GAME)*
+### Time Stop
 
 `Z` (or `RB+Y`) toggles Time Stop using `[TimeStop] backend` (Settings menu **"Time Stop Backend"**, default `splitclock`) and `[TimeStop] auto_fallback` (default `true`):
 
