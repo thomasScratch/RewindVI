@@ -93,6 +93,8 @@ constexpr float kLookUp = 1.7f;
 constexpr int kViewBackMs = 700;
 constexpr float kRoadRadius = 120.0f;
 constexpr double kEarlySpawn = 0.6;
+constexpr double kSpawnLookahead = 1.5;   // pre-spawn reborn cars/ghosts only as cursor nears their window
+constexpr int kMaxInFlightSpawns = 1;     // Tequila PC native stalls linearly per concurrent VI_CREATE_*_ASYNC task
 constexpr size_t kMostReborn = 88;
 constexpr float kKeepBack = 700.0f;
 constexpr float kKeepLess = 180.0f;
@@ -512,8 +514,8 @@ const char* g_lastErr = "";
 
 mem::CritSec g_cmdLock;
 std::deque<Cmd> g_cmdQueue;
-int g_subCmd = 0;
-int g_subPing = 0;
+std::atomic<int> g_subCmd{0};
+std::atomic<int> g_subPing{0};
 
 ReadyInfo g_ready{};
 double g_lastStateEmit = 0.0;
@@ -599,10 +601,62 @@ double g_objLooked = -1.0;
 double g_recLooked = -1.0;
 size_t g_closeTurn = 0;
 size_t g_farTurn = 0;
-int g_notComeLogged = 0;
-int g_repairLogged = 0;
-int g_strangersLogged = 0;
 unsigned g_applyFrame = 0;
+unsigned g_lastSpawnFrame = 0;
+bool g_lastSpawnFrameValid = false;
+int g_spawnsInFlight = 0;
+
+bool canStartSpawn() noexcept {
+    if (g_spawnsInFlight >= kMaxInFlightSpawns) return false;
+    return !g_lastSpawnFrameValid || g_lastSpawnFrame != g_applyFrame;
+}
+
+bool tryClaimSpawnSlot() noexcept {
+    if (!canStartSpawn()) return false;
+    g_lastSpawnFrameValid = true;
+    g_lastSpawnFrame = g_applyFrame;
+    return true;
+}
+
+struct SpawnFlightGuard {
+    bool held = false;
+    explicit SpawnFlightGuard(bool claim) noexcept : held(claim) {
+        if (held) ++g_spawnsInFlight;
+    }
+    void release() noexcept {
+        if (held) {
+            --g_spawnsInFlight;
+            held = false;
+        }
+    }
+    ~SpawnFlightGuard() noexcept { release(); }
+    SpawnFlightGuard(const SpawnFlightGuard&) = delete;
+    SpawnFlightGuard& operator=(const SpawnFlightGuard&) = delete;
+};
+
+double spawnLookahead() noexcept {
+    return std::max(kSpawnLookahead, g_cfg.speedMult * kSpawnLookahead);
+}
+
+bool rebornInWindow(const Reborn& r, double cursor, double ahead) noexcept {
+    return !r.over && r.from < cursor - kEarlySpawn && r.to >= cursor - ahead;
+}
+
+bool hasPendingDriver(double cursor, double ahead) noexcept {
+    return std::any_of(g_reborn.begin(), g_reborn.end(), [cursor, ahead](const Reborn& r) noexcept {
+        return r.car.valid() && !r.askedDriver && !r.over && r.from < cursor && r.to >= cursor - ahead;
+    });
+}
+
+bool hasPendingCar(double cursor, double ahead) noexcept {
+    const size_t alive = static_cast<size_t>(std::count_if(
+        g_reborn.begin(), g_reborn.end(),
+        [](const Reborn& r) noexcept { return !r.over && r.car.valid(); }));
+    if (alive + g_kept.size() >= kMostReborn) return false;
+    return std::any_of(g_reborn.begin(), g_reborn.end(), [cursor, ahead](const Reborn& r) noexcept {
+        return !r.asked && rebornInWindow(r, cursor, ahead);
+    });
+}
 double g_undoEffectsAt = 0.0;
 double g_goPoliceAt = 0.0;
 double g_wipeMarksAt = 0.0;
@@ -743,42 +797,59 @@ void emitState(bool force) noexcept {
     }
 }
 
+#ifdef RWVI_UNIFIED_BUILD
+extern "C" void rvi_unified_inflight_enter(void) noexcept;
+extern "C" void rvi_unified_inflight_leave(void) noexcept;
+#else
+inline void rvi_unified_inflight_enter() noexcept {}
+inline void rvi_unified_inflight_leave() noexcept {}
+#endif
+
 void onEventCmd(const char*, const char* json, void*) {
-    if (json == nullptr) return;
-    Cmd cmd{};
-    if (!parseCmdJson(json, kMaxJsonInput, cmd) || cmd.kind == CmdKind::None) return;
-    mem::CritGuard lock(g_cmdLock);
-    if (g_cmdQueue.size() < kMaxCmdQueue) {
-        g_cmdQueue.push_back(cmd);
+    rvi_unified_inflight_enter();
+    if (!g_unloading.load(std::memory_order_acquire) && json != nullptr) {
+        Cmd cmd{};
+        if (parseCmdJson(json, kMaxJsonInput, cmd) && cmd.kind != CmdKind::None) {
+            mem::CritGuard lock(g_cmdLock);
+            if (g_cmdQueue.size() < kMaxCmdQueue) {
+                g_cmdQueue.push_back(cmd);
+            }
+        }
     }
+    rvi_unified_inflight_leave();
 }
 
 void onEventPing(const char*, const char*, void*) {
-    Cmd cmd{};
-    cmd.kind = CmdKind::Ping;
-    mem::CritGuard lock(g_cmdLock);
-    if (g_cmdQueue.size() < kMaxCmdQueue) {
-        g_cmdQueue.push_back(cmd);
+    rvi_unified_inflight_enter();
+    if (!g_unloading.load(std::memory_order_acquire)) {
+        Cmd cmd{};
+        cmd.kind = CmdKind::Ping;
+        mem::CritGuard lock(g_cmdLock);
+        if (g_cmdQueue.size() < kMaxCmdQueue) {
+            g_cmdQueue.push_back(cmd);
+        }
     }
+    rvi_unified_inflight_leave();
 }
 
 void subscribeIpc() noexcept {
-    if (g_subCmd == 0) {
-        g_subCmd = vh::eventSubscribe(g_module, kEventCmd, &onEventCmd, nullptr);
+    if (g_subCmd.load(std::memory_order_acquire) == 0) {
+        const int id = vh::eventSubscribe(g_module, kEventCmd, &onEventCmd, nullptr);
+        if (id > 0) {
+            int expected = 0;
+            if (!g_subCmd.compare_exchange_strong(expected, id, std::memory_order_acq_rel)) {
+                vh::eventUnsubscribe(id);
+            }
+        }
     }
-    if (g_subPing == 0) {
-        g_subPing = vh::eventSubscribe(g_module, kEventPing, &onEventPing, nullptr);
-    }
-}
-
-void unsubscribeIpc() noexcept {
-    if (g_subCmd != 0) {
-        vh::eventUnsubscribe(g_subCmd);
-        g_subCmd = 0;
-    }
-    if (g_subPing != 0) {
-        vh::eventUnsubscribe(g_subPing);
-        g_subPing = 0;
+    if (g_subPing.load(std::memory_order_acquire) == 0) {
+        const int id = vh::eventSubscribe(g_module, kEventPing, &onEventPing, nullptr);
+        if (id > 0) {
+            int expected = 0;
+            if (!g_subPing.compare_exchange_strong(expected, id, std::memory_order_acq_rel)) {
+                vh::eventUnsubscribe(id);
+            }
+        }
     }
 }
 
@@ -1152,19 +1223,7 @@ uint64_t driverModelOf(const Entity& car) {
     return model;
 }
 
-constexpr double kSlowStageMs = 50.0;
-constexpr double kSlowRecordMs = 100.0;
-constexpr double kSlowLogCooldownS = 2.0;
-
-void logSlowStage(const char* name, double ms, double& lastLog, double now, double thresh = kSlowStageMs) noexcept {
-    if (ms > thresh && now - lastLog >= kSlowLogCooldownS) {
-        lastLog = now;
-        mem::logf("Rewind: slow record stage %s=%.1fms", name, ms);
-    }
-}
-
 void rememberLooks() {
-    static double lastPartsLog = -10.0;
     int readCount = 0;
     for (const Around& a : g_around) {
         if (a.distSq > kRoadRadius * kRoadRadius || readCount == 3) break;
@@ -1183,14 +1242,7 @@ void rememberLooks() {
         } else {
             const uint64_t model = entityModelKey(a.e);
             const uint64_t driver = driverModelOf(a.e);
-            const double pt0 = nowSeconds();
             std::vector<uint32_t> parts = world::partsOf(a.e);
-            const double pt1 = nowSeconds();
-            const double partsMs = (pt1 - pt0) * 1000.0;
-            if (partsMs > kSlowStageMs && pt1 - lastPartsLog >= kSlowLogCooldownS) {
-                lastPartsLog = pt1;
-                mem::logf("Rewind: slow partsOf=%.1fms", partsMs);
-            }
             g_looks[a.e] = {model, driver, std::move(parts), g_clock};
             VEHICLE::SET_VEHICLE_WHEELS_CAN_BREAK(a.e, FALSE);
         }
@@ -1223,30 +1275,7 @@ void clearAllHistory() {
 }
 
 void record() {
-    struct StageStat {
-        const char* name;
-        double sum = 0.0;
-        double max = 0.0;
-        int count = 0;
-    };
-    static StageStat stageStats[14] = {
-        {"state"},   {"fx"},      {"loadout"}, {"stats"}, {"proj"},
-        {"bullets"}, {"around"},  {"moments"}, {"objects"},
-        {"pass0"},   {"pass1"},   {"pass2"},   {"looks"}, {"total"},
-    };
-    static double lastSummary = -1.0;
-    static double lastSlowLog[14] = {
-        -10.0, -10.0, -10.0, -10.0, -10.0, -10.0, -10.0,
-        -10.0, -10.0, -10.0, -10.0, -10.0, -10.0, -10.0,
-    };
-    auto addStage = [&](int idx, double ms, double now, double thresh = kSlowStageMs) noexcept {
-        stageStats[idx].sum += ms;
-        if (ms > stageStats[idx].max) stageStats[idx].max = ms;
-        ++stageStats[idx].count;
-        logSlowStage(stageStats[idx].name, ms, lastSlowLog[idx], now, thresh);
-    };
     const double start = nowSeconds();
-    if (lastSummary < 0.0) lastSummary = start;
     const State me = readEntityState(g_player, vh::kWorldPeds, 0.0f);
     const State* before = g_timeline.last(g_player);
     if (before != nullptr && distance(before->pos, me.pos) > 100.0f) {
@@ -1257,8 +1286,6 @@ void record() {
     if (me.vehicle.valid() && ENTITY::DOES_ENTITY_EXIST(me.vehicle)) {
         g_timeline.add(me.vehicle, readEntityState(me.vehicle, vh::kWorldVehicles, 0.0f));
     }
-    const double tState = nowSeconds();
-    addStage(0, (tState - start) * 1000.0, tState);
 
     while (!g_shots.empty() &&
            (g_shots.back().t >= g_clock || g_shots.front().t < g_clock - g_cfg.horizonS - 0.5)) {
@@ -1274,24 +1301,11 @@ void record() {
         std::remove_if(g_effects.begin(), g_effects.end(),
                        [&](const Seen& e) { return e.to < g_clock - g_cfg.horizonS - 0.5; }),
         g_effects.end());
-    const double tFx = nowSeconds();
-    addStage(1, (tFx - tState) * 1000.0, tFx);
 
     recordLoadout();
-    const double tLoadout = nowSeconds();
-    addStage(2, (tLoadout - tFx) * 1000.0, tLoadout);
-
     if (g_stats) stats::recordWorld(g_clock);
-    const double tStats = nowSeconds();
-    addStage(3, (tStats - tLoadout) * 1000.0, tStats);
-
     recordProjectiles(me.pos);
-    const double tProj = nowSeconds();
-    addStage(4, (tProj - tStats) * 1000.0, tProj);
-
     recordBullets(me.pos);
-    const double tBullets = nowSeconds();
-    addStage(5, (tBullets - tProj) * 1000.0, tBullets);
 
     if (g_recLooked > g_clock || g_clock - g_recLooked >= kListSeconds || g_around.empty()) {
         g_recLooked = g_clock;
@@ -1305,8 +1319,6 @@ void record() {
             it = ENTITY::DOES_ENTITY_EXIST(*it) ? std::next(it) : g_heldProjs.erase(it);
         }
     }
-    const double tAround = nowSeconds();
-    addStage(6, (tAround - tBullets) * 1000.0, tAround);
 
     if (g_moments.empty() || g_clock - g_moments.back().t >= kPoliceSeconds) {
         g_moments.push_back({g_clock,
@@ -1319,12 +1331,8 @@ void record() {
             g_moments.pop_front();
         }
     }
-    const double tMoments = nowSeconds();
-    addStage(7, (tMoments - tAround) * 1000.0, tMoments);
 
     lookForObjects(me.pos);
-    const double tObjects = nowSeconds();
-    addStage(8, (tObjects - tMoments) * 1000.0, tObjects);
 
     // Pass 0: tracked objects (dedicated 1 ms budget).
     const double objStart = nowSeconds();
@@ -1340,8 +1348,6 @@ void record() {
         if (!ENTITY::DOES_ENTITY_EXIST(a.e)) continue;
         g_timeline.add(a.e, readEntityState(a.e, a.kind, a.distSq));
     }
-    const double tPass0 = nowSeconds();
-    addStage(9, (tPass0 - tObjects) * 1000.0, tPass0);
 
     // Pass 1: close entities (<= 45 m) at 20 Hz, round-robin so g_around[0] never starves nearby cars when dt >= 50 ms.
     const double closeStart = nowSeconds();
@@ -1359,8 +1365,6 @@ void record() {
         }
         g_timeline.add(a.e, readEntityState(a.e, a.kind, a.distSq));
     }
-    const double tPass1 = nowSeconds();
-    addStage(10, (tPass1 - tPass0) * 1000.0, tPass1);
 
     // Pass 2: round-robin medium & distant entities (at least 1 ms budget).
     const size_t rest = g_around.size() > closeEnd ? g_around.size() - closeEnd : 0;
@@ -1375,44 +1379,9 @@ void record() {
         }
         g_timeline.add(a.e, readEntityState(a.e, a.kind, a.distSq));
     }
-    const double tPass2 = nowSeconds();
-    addStage(11, (tPass2 - tPass1) * 1000.0, tPass2);
 
     rememberLooks();
-    const double tEnd = nowSeconds();
-    const double looksMs = (tEnd - tPass2) * 1000.0;
-    stageStats[12].sum += looksMs;
-    if (looksMs > stageStats[12].max) stageStats[12].max = looksMs;
-    ++stageStats[12].count;
-    if (looksMs > kSlowStageMs && tEnd - lastSlowLog[12] >= kSlowLogCooldownS) {
-        lastSlowLog[12] = tEnd;
-        mem::logf("Rewind: slow rememberLooks=%.1fms", looksMs);
-    }
-    const double ms = (tEnd - start) * 1000.0;
-    addStage(13, ms, tEnd, kSlowRecordMs);
-    if (tEnd - lastSummary >= 10.0) {
-        auto avg = [](const StageStat& st) noexcept -> double {
-            return st.count > 0 ? st.sum / static_cast<double>(st.count) : 0.0;
-        };
-        mem::logf(
-            "Rewind: rec10s n=%d state=%.1f/%.1f fx=%.1f/%.1f loadout=%.1f/%.1f stats=%.1f/%.1f "
-            "proj=%.1f/%.1f bullets=%.1f/%.1f around=%.1f/%.1f moments=%.1f/%.1f objects=%.1f/%.1f "
-            "pass0=%.1f/%.1f pass1=%.1f/%.1f pass2=%.1f/%.1f looks=%.1f/%.1f total=%.1f/%.1f ms",
-            stageStats[13].count,
-            avg(stageStats[0]), stageStats[0].max, avg(stageStats[1]), stageStats[1].max,
-            avg(stageStats[2]), stageStats[2].max, avg(stageStats[3]), stageStats[3].max,
-            avg(stageStats[4]), stageStats[4].max, avg(stageStats[5]), stageStats[5].max,
-            avg(stageStats[6]), stageStats[6].max, avg(stageStats[7]), stageStats[7].max,
-            avg(stageStats[8]), stageStats[8].max, avg(stageStats[9]), stageStats[9].max,
-            avg(stageStats[10]), stageStats[10].max, avg(stageStats[11]), stageStats[11].max,
-            avg(stageStats[12]), stageStats[12].max, avg(stageStats[13]), stageStats[13].max);
-        for (StageStat& st : stageStats) {
-            st.sum = 0.0;
-            st.max = 0.0;
-            st.count = 0;
-        }
-        lastSummary = tEnd;
-    }
+    const double ms = (nowSeconds() - start) * 1000.0;
     g_sampleMs = g_sampleMs * 0.95 + ms * 0.05;
     g_worstMs = std::max(g_worstMs, ms);
 }
@@ -1506,19 +1475,6 @@ void applyVehicle(Entity e, const State& s, Live& live, const Timeline::Track& t
         VEHICLE::SET_VEHICLE_ENGINE_HEALTH(e, s.engine);
         VEHICLE::SET_VEHICLE_BODY_HEALTH(e, s.body);
         VEHICLE::SET_VEHICLE_PETROL_TANK_HEALTH(e, s.tank);
-        if (repair.whole && g_repairLogged < 24) {
-            ++g_repairLogged;
-            mem::logf(
-                "Rewind: vehicle repaired, body %.2f->%.2f eng %.2f->%.2f tank %.2f->%.2f "
-                "dead %d->%d broken %u->%u loose %.2f->%.2f tyres %x->%x doors %x->%x win %x->%x",
-                current.body, s.body, current.engine, s.engine, current.tank, s.tank,
-                current.dead ? 1 : 0, s.dead ? 1 : 0,
-                static_cast<unsigned>(current.brokenParts), static_cast<unsigned>(s.brokenParts),
-                current.loosenParts, s.loosenParts,
-                static_cast<unsigned>(current.tyres), static_cast<unsigned>(s.tyres),
-                static_cast<unsigned>(current.doors), static_cast<unsigned>(s.doors),
-                static_cast<unsigned>(current.windows), static_cast<unsigned>(s.windows));
-        }
         live.damage.dead = s.dead;
         live.damage.body = std::max(live.damage.body, s.body);
         live.damage.engine = std::max(live.damage.engine, s.engine);
@@ -1760,12 +1716,6 @@ void startEngines() {
         VEHICLE::SET_VEHICLE_ENGINE_ON(s.e, TRUE, TRUE, FALSE);
     }
     if (g_clock < g_startUntil) return;
-    int stalled = 0;
-    for (const StartEngine& s : g_starts) {
-        if (ENTITY::DOES_ENTITY_EXIST(s.e) && !world::engineOn(s.e)) ++stalled;
-    }
-    mem::logf("Rewind: %llu engines looked after (reasons lifted %x), %d still stalled",
-              static_cast<unsigned long long>(g_starts.size()), g_noStart, stalled);
     g_noStart = 0;
     g_starts.clear();
 }
@@ -1811,7 +1761,6 @@ void watchPolice() noexcept {
     const int stars = PLAYER::GET_PLAYER_WANTED_LEVEL(g_player);
     if (stars == 0) return;
     g_watchUntil = 0.0;
-    mem::logf("Rewind: %d stars came %.1f s after letting go without any", stars, g_clock - g_letGoAt);
 }
 
 void putOutFire(const Vector3& at) {
@@ -2001,13 +1950,6 @@ void removeStrangers(const Vector3& here) {
             ENTITY::IS_ENTITY_A_MISSION_ENTITY(e) || seated(g_player, e)) {
             continue;
         }
-        if (g_strangersLogged < 6) {
-            ++g_strangersLogged;
-            mem::logf("Rewind: stranger removed veh=%llx d=%.1f cur=%.2f began=%.2f",
-                      static_cast<unsigned long long>(e.b),
-                      std::sqrt(std::max(0.0f, found[i].distSq)),
-                      g_cursor, g_began);
-        }
         withRiders(e, removeEntity);
         ++g_strangers;
     }
@@ -2102,10 +2044,7 @@ void findDebris() {
             ++found;
         }
     }
-    if (exact > 0 || !newborn.empty()) {
-        mem::logf("Rewind: %d exact fragments + %d of %llu new objects are debris",
-                  exact, found, static_cast<unsigned long long>(newborn.size()));
-    }
+    (void)exact; (void)found;
 }
 
 struct LookStats {
@@ -2167,8 +2106,6 @@ void clearGhosts() {
     g_ghostRound.fetch_add(1u, std::memory_order_acq_rel);
     g_strangers = 0;
     g_notCome = 0;
-    g_notComeLogged = 0;
-    g_strangersLogged = 0;
 }
 
 void keepFalls(const std::vector<std::pair<Active*, State>>& there, double cursor) {
@@ -2383,7 +2320,6 @@ void startRewind() {
     g_active.clear();
     g_staticMended = 0;
     g_staticUnseen = 0;
-    g_repairLogged = 0;
     for (BrokenRef& br : g_brokenRefs) br.fixed = false;
     clearGhosts();
     stopFalls();
@@ -2403,6 +2339,7 @@ void startRewind() {
 
     g_applyMs = 0.0;
     g_worstApplyMs = 0.0;
+    g_lastSpawnFrameValid = false;
     g_projUndone = 0;
     g_bulletsDrawn = 0;
     g_worstJump = 0.0f;
@@ -2449,6 +2386,9 @@ void startRewind() {
             a.live.isVehicle = back.isVehicle;
             a.live.isObject = back.isObject;
             a.live.isProjectile = back.isProjectile;
+            const float startD2 = !back.isProjectile ? distSq3(back.pos, here) : 0.0f;
+            a.live.every = startD2 > kThirdRadius * kThirdRadius ? 3u
+                           : (startD2 > kPoseRadius * kPoseRadius ? 2u : 1u);
             a.live.gameFrozen = ENTITY::_IS_ENTITY_FROZEN(e) != FALSE;
             a.live.damage.dead = fresh ? back.dead : (ENTITY::IS_ENTITY_DEAD(e) != FALSE);
             if (back.isVehicle) {
@@ -2500,14 +2440,7 @@ void startRewind() {
             ++late;
         }
     }
-    mem::logf("Rewind: start %.1f s, %llu live (%d ped, %d veh, %d obj, %d posed, %d veh gone, %llu reborn, %llu ghosts, late %d, look %d [ped=%d veh=%d obj=%d far=%d full=%d skip=%d] in %.1f ms, total %.1f ms)",
-              g_clock - oldestTime(),
-              static_cast<unsigned long long>(g_active.size()),
-              peds, vehicles, objects, posed, vehiclesGone,
-              static_cast<unsigned long long>(g_reborn.size()),
-              static_cast<unsigned long long>(g_ghosts.size()),
-              late, ls.looked, ls.ped, ls.veh, ls.obj, ls.farFast, ls.full, ls.skip,
-              (seen - began) * 1000.0, (nowSeconds() - began) * 1000.0);
+    (void)peds; (void)vehicles; (void)objects; (void)posed; (void)vehiclesGone; (void)late; (void)ls; (void)seen; (void)began;
     emitState(true);
 }
 
@@ -2543,16 +2476,6 @@ void apply(double cursor, bool all = false) {
                     a.live.hidden = true;
                 }
             } else if (!a.live.hidden && notCome(a, cursor)) {
-                if (g_notComeLogged < 12) {
-                    ++g_notComeLogged;
-                    const State& first = a.track->front();
-                    const State& last = a.track->back();
-                    mem::logf("Rewind: notCome removed veh=%llx first=%.2f last=%.2f cur=%.2f began=%.2f n=%llu body=%.2f->%.2f",
-                              static_cast<unsigned long long>(a.e.b),
-                              first.t, last.t, cursor, g_began,
-                              static_cast<unsigned long long>(a.track->size()),
-                              first.body, last.body);
-                }
                 withRiders(a.e, removeEntity);
                 a.live.gone = true;
                 ++g_notCome;
@@ -2727,14 +2650,7 @@ void finishRewind(double cursor) {
         it = kept.erase(it);
         ++inTheWay;
     }
-    int hpUsed = 0;
-    int hpCap = 0;
-    world::handlePool(&hpUsed, &hpCap);
-    mem::logf("Rewind: cars notCome=%d strangers=%d inTheWay=%d lost=%d reborn=%llu/%llu drivers=%llu/%llu stay=%llu handles=%d/%d",
-              g_notCome, g_strangers, inTheWay, lost,
-              static_cast<unsigned long long>(madeCars), static_cast<unsigned long long>(wanted),
-              static_cast<unsigned long long>(madeDrivers), static_cast<unsigned long long>(driven),
-              static_cast<unsigned long long>(kept.size()), hpUsed, hpCap);
+    (void)inTheWay; (void)lost; (void)madeCars; (void)wanted; (void)madeDrivers; (void)driven;
 
     for (const auto& [a, s] : there) {
         if (s.isObject && ENTITY::DOES_ENTITY_EXIST(a->e)) {
@@ -2915,12 +2831,8 @@ void finishRewind(double cursor) {
     }
 
     const int statsUndone = g_stats ? stats::rewindTo(cursor) : 0;
-    mem::logf("Rewind: end %.1f s back, revived %d (stillDead %d), fixed %d (stillWrecked %d), unseated %d, mended %d, tasks %d (%d held), doors %d, switches %d, stats %d, explosions %d, proj %d, marks %d, burns %d, kept %llu, forgot %d, forgave %d, apply %.2f ms (worst %.2f)",
-              g_clock - cursor, revived, stillDead, fixed, stillWrecked, unseated,
-              mended + g_staticMended, sent, tasks::held(),
-              doors, switched, statsUndone, g_undone, g_projUndone, g_marksUndone, g_burnsUndone,
-              static_cast<unsigned long long>(g_kept.size()), g_forgot, g_forgave,
-              g_applyMs, g_worstApplyMs);
+    (void)revived; (void)stillDead; (void)fixed; (void)stillWrecked; (void)unseated;
+    (void)mended; (void)sent; (void)doors; (void)switched; (void)statsUndone;
     g_forgot = 0;
     g_forgave = 0;
 
@@ -3006,11 +2918,9 @@ void releaseAllMemory() {
     g_worstMs = 0.0;
     g_applyMs = 0.0;
     g_worstApplyMs = 0.0;
+    g_lastSpawnFrameValid = false;
     g_notCome = 0;
     g_strangers = 0;
-    g_notComeLogged = 0;
-    g_strangersLogged = 0;
-    g_repairLogged = 0;
     g_forgot = 0;
     g_forgave = 0;
     g_noStart = 0;
@@ -3307,13 +3217,23 @@ void makeGhosts() {
     while (!g_unloading.load(std::memory_order_acquire)) {
         vh::wait(0);
         if (!g_rewinding.load(std::memory_order_acquire)) continue;
+        const double ahead = spawnLookahead();
+        if (hasPendingDriver(g_cursor, ahead) || hasPendingCar(g_cursor, ahead)) continue;
         for (size_t i = 0; i < g_ghosts.size(); ++i) {
             if (g_ghosts[i].asked || g_ghosts[i].track == nullptr || g_ghosts[i].track->empty()) continue;
+            const double tFirst = g_ghosts[i].track->front().t;
+            const double tLast = g_ghosts[i].track->back().t;
+            if (tFirst >= g_cursor - 0.1 || tLast < g_cursor - ahead) continue;
+            if (!tryClaimSpawnSlot()) break;
             g_ghosts[i].asked = true;
             const unsigned round = g_ghostRound.load(std::memory_order_acquire);
             const State& last = g_ghosts[i].track->back();
             Object obj{};
-            const bool made = vh::spawnObject(last.modelKey, last.pos, &obj) != FALSE && obj.valid();
+            bool made = false;
+            {
+                SpawnFlightGuard flight(true);
+                made = vh::spawnObject(last.modelKey, last.pos, &obj) != FALSE && obj.valid();
+            }
             if (made) {
                 ENTITY::SET_ENTITY_COLLISION(obj, FALSE, FALSE, FALSE);
                 ENTITY::FREEZE_ENTITY_POSITION(obj, TRUE);
@@ -3326,6 +3246,7 @@ void makeGhosts() {
             }
             g_ghosts[i].obj = obj;
             g_ghosts[i].failed = !made;
+            break;
         }
     }
 }
@@ -3334,14 +3255,17 @@ void makeCars() {
     while (!g_unloading.load(std::memory_order_acquire)) {
         vh::wait(0);
         if (!g_rewinding.load(std::memory_order_acquire)) continue;
+        const double ahead = spawnLookahead();
+        if (hasPendingDriver(g_cursor, ahead)) continue;
         const size_t alive = static_cast<size_t>(std::count_if(
             g_reborn.begin(), g_reborn.end(),
             [](const Reborn& r) { return !r.over && r.car.valid(); }));
         if (alive + g_kept.size() >= kMostReborn) continue;
-        const auto next = std::find_if(g_reborn.begin(), g_reborn.end(), [](const Reborn& r) {
-            return !r.asked && !r.over && r.from < g_cursor - kEarlySpawn;
+        const auto next = std::find_if(g_reborn.begin(), g_reborn.end(), [ahead](const Reborn& r) {
+            return !r.asked && rebornInWindow(r, g_cursor, ahead);
         });
         if (next == g_reborn.end()) continue;
+        if (!tryClaimSpawnSlot()) continue;
         const size_t i = static_cast<size_t>(next - g_reborn.begin());
         next->asked = true;
         const auto its = g_looks.find(next->was);
@@ -3351,12 +3275,22 @@ void makeCars() {
         const unsigned round = g_ghostRound.load(std::memory_order_acquire);
         const Vector3 at = track->back().pos;
         Vehicle made{};
-        const bool ok = vh::spawnVehicle(look.model, Vector3{at.x, at.y, at.z - 40.0f},
-                                         track->back().rot.z * 57.29578f, &made) != FALSE &&
-                        made.valid();
+        bool ok = false;
+        {
+            SpawnFlightGuard flight(true);
+            ok = vh::spawnVehicle(look.model, Vector3{at.x, at.y, at.z - 40.0f},
+                                  track->back().rot.z * 57.29578f, &made) != FALSE &&
+                 made.valid();
+        }
         if (round != g_ghostRound.load(std::memory_order_acquire) ||
             !g_rewinding.load(std::memory_order_acquire) ||
-            g_unloading.load(std::memory_order_acquire)) {
+            g_unloading.load(std::memory_order_acquire) ||
+            i >= g_reborn.size() ||
+            g_reborn[i].over ||
+            g_cursor < g_reborn[i].from) {
+            if (round == g_ghostRound.load(std::memory_order_acquire) && i < g_reborn.size()) {
+                g_reborn[i].over = true;
+            }
             if (ok) removeEntity(made);
             continue;
         }
@@ -3369,7 +3303,13 @@ void makeCars() {
         world::dress(made, look.parts);
         if (round != g_ghostRound.load(std::memory_order_acquire) ||
             !g_rewinding.load(std::memory_order_acquire) ||
-            g_unloading.load(std::memory_order_acquire)) {
+            g_unloading.load(std::memory_order_acquire) ||
+            i >= g_reborn.size() ||
+            g_reborn[i].over ||
+            g_cursor < g_reborn[i].from) {
+            if (round == g_ghostRound.load(std::memory_order_acquire) && i < g_reborn.size()) {
+                g_reborn[i].over = true;
+            }
             removeEntity(made);
             continue;
         }
@@ -3382,7 +3322,7 @@ void makeCars() {
         a.live.frozen = true;
         readDamage(made, a.live.damage);
         a.live.dents = a.live.damage.body;
-        g_active.insert(g_active.begin(), std::move(a));
+        g_active.push_back(std::move(a));
     }
 }
 
@@ -3390,10 +3330,12 @@ void makeDrivers() {
     while (!g_unloading.load(std::memory_order_acquire)) {
         vh::wait(0);
         if (!g_rewinding.load(std::memory_order_acquire)) continue;
-        const auto next = std::find_if(g_reborn.begin(), g_reborn.end(), [](const Reborn& r) {
-            return r.car.valid() && !r.askedDriver && !r.over;
+        const double ahead = spawnLookahead();
+        const auto next = std::find_if(g_reborn.begin(), g_reborn.end(), [ahead](const Reborn& r) {
+            return r.car.valid() && !r.askedDriver && !r.over && r.from < g_cursor && r.to >= g_cursor - ahead;
         });
         if (next == g_reborn.end()) continue;
+        if (!tryClaimSpawnSlot()) continue;
         const size_t i = static_cast<size_t>(next - g_reborn.begin());
         next->askedDriver = true;
         const auto its = g_looks.find(next->was);
@@ -3405,15 +3347,20 @@ void makeDrivers() {
                                    ? its->second.driver
                                    : g_driverModels[i % g_driverModels.size()];
         Ped made{};
-        const bool ok = vh::spawnPed(model, Vector3{at.x, at.y, at.z - 40.0f}, 0.0f, &made) != FALSE &&
-                        made.valid();
+        bool ok = false;
+        {
+            SpawnFlightGuard flight(true);
+            ok = vh::spawnPed(model, Vector3{at.x, at.y, at.z - 40.0f}, 0.0f, &made) != FALSE &&
+                 made.valid();
+        }
         if (!ok) {
-            mem::logf("Rewind: a driver could not be respawned");
             continue;
         }
         if (round != g_ghostRound.load(std::memory_order_acquire) ||
             !g_rewinding.load(std::memory_order_acquire) ||
+            i >= g_reborn.size() ||
             g_reborn[i].over ||
+            g_cursor < g_reborn[i].from ||
             g_unloading.load(std::memory_order_acquire)) {
             removeEntity(made);
             continue;
@@ -3478,11 +3425,6 @@ void scriptMain() {
 
     subscribeIpc();
     emitReady();
-
-    mem::logf("RewindVI_Rewind: loaded build=%d supported=%d holdGamePad=%d bones=%d smoke=%d blasts=%d world=%d audio=%d stats=%d police=%d clothes=%d",
-              vh::kSupportedBuild, g_supported ? 1 : 0, vh::hasHoldGamePad() ? 1 : 0,
-              g_bones ? 1 : 0, g_smoke ? 1 : 0, g_blasts ? 1 : 0, g_worldHook ? 1 : 0,
-              g_audio ? 1 : 0, g_stats ? 1 : 0, g_policeOk ? 1 : 0, g_clothesOk ? 1 : 0);
 
     double last = nowSeconds();
     double cursor = 0.0;
@@ -3572,9 +3514,41 @@ void scriptMain() {
     }
 }
 
-void onDllAttach(HMODULE module) noexcept {
+bool initForUnified(HMODULE module) noexcept {
     g_module = module;
-    if (vh::init(module)) {
+    return vh::init(module);
+}
+
+void markStopping() noexcept {
+    g_unloading.store(true, std::memory_order_release);
+}
+
+void unsubscribeIpc() noexcept {
+    const int cmdId = g_subCmd.exchange(0, std::memory_order_acq_rel);
+    if (cmdId != 0) {
+        vh::eventUnsubscribe(cmdId);
+    }
+    const int pingId = g_subPing.exchange(0, std::memory_order_acq_rel);
+    if (pingId != 0) {
+        vh::eventUnsubscribe(pingId);
+    }
+}
+
+void detachTeardown() noexcept {
+    world::uninstall();
+    poses::uninstall();
+    particles::uninstall();
+    explosions::uninstall();
+    audio::uninstall();
+    stats::uninstall();
+    police::uninstall();
+    clothes::uninstall();
+    mem::shutdownVeh();
+    tasks::abandon();
+}
+
+void onDllAttach(HMODULE module) noexcept {
+    if (initForUnified(module)) {
         vh::scriptRegister(module, scriptMain);
         vh::scriptRegisterAdditionalThread(module, makeGhosts);
         for (int i = 0; i < 4; ++i) {
@@ -3589,25 +3563,16 @@ void onDllAttach(HMODULE module) noexcept {
 }
 
 void onDllDetach(HMODULE module) noexcept {
-    g_unloading.store(true, std::memory_order_release);
+    markStopping();
     unsubscribeIpc();
-    world::uninstall();
-    poses::uninstall();
-    particles::uninstall();
-    explosions::uninstall();
-    audio::uninstall();
-    stats::uninstall();
-    police::uninstall();
-    clothes::uninstall();
-    mem::shutdownVeh();
+    detachTeardown();
     vh::keyboardHandlerUnregister(onKey);
-    tasks::abandon();
     vh::scriptUnregister(module);
 }
 
 }  // namespace rw::main
 
-#ifndef RW_UNIT_TEST
+#if !defined(RW_UNIT_TEST) && !defined(RWVI_UNIFIED_BUILD)
 extern "C" BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(module);

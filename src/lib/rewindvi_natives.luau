@@ -334,7 +334,7 @@ M.MENU_ALLOWED_CONTROLS = {
 	0xB4E465B4, -- INPUT_MOVE_RIGHT_ONLY (RDR2 JOAAT; verify in-game)
 }
 
--- Pre-allocated fallback list matching RewindVI_INI.asi RVI_MENU_BLOCKED_PLAYER_CTRL (84 hashes).
+-- Pre-allocated fallback list matching RewindVI.asi RVI_MENU_BLOCKED_PLAYER_CTRL (84 hashes).
 -- Zero overlap with MENU_ALLOWED_CONTROLS. Entries 1..52 also run on group 2 (FRONTEND_CONTROL).
 -- First 52 entries are phone/cellphone/game_menu/script_pad/frontend (safe for disable_related=true).
 M.MENU_FALLBACK_BLOCKED_CONTROLS = {
@@ -1589,7 +1589,7 @@ function M.enable_control_action(pad_idx: number, control_u32: number, enable_re
 end
 
 -- Luau fallback control guard while Settings menu is open (zero heap allocations).
--- NOTE: ViceLuau ticks at ~20-34 Hz on a 60 FPS game, so RewindVI_INI.asi handles the real
+-- NOTE: ViceLuau ticks at ~20-34 Hz on a 60 FPS game, so RewindVI.asi handles the real
 -- per-frame lock via blockGameInput + blockGameKey + PAD::* when present. This fallback
 -- explicitly blocks phone/dpad/frontend hashes even if DISABLE_ALL_CONTROL_ACTIONS (VH unnamed)
 -- returns without error, and always re-enables ONLY camera look & walking on group 0.

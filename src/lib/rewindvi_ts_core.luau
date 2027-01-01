@@ -2,7 +2,7 @@
 -- rewindvi_ts_core.luau
 -- Thin Zero-Pause Time Stop orchestrator uniting:
 --   - rewindvi_ts_anchor     (shared pre-allocated anchor, car-exit guard, clock, vel restore)
---   - rewindvi_ts_splitclock (default "splitclock": RewindVI_INI.asi fwTimer::Update split-clock)
+--   - rewindvi_ts_splitclock (default "splitclock": RewindVI.asi fwTimer::Update split-clock)
 --   - rewindvi_ts_hardstop   (explicit/auto fallback "hardstop": pure-Luau SET_TIME_SCALE(0.0))
 -- Zero pause natives, zero scripted cameras, zero Win32 cursor/input crutches.
 -- Zero per-tick heap allocations in hot paths. UTF-8 without BOM.

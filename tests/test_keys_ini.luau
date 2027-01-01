@@ -65,7 +65,7 @@ local function make_default_cfg(): any
 		ts_auto_fallback = true,
 		ts_mask = 15,
 		ts_freeze_fc = false,
-		probe_enabled = true,
+		probe_enabled = false,
 		probe_build_id = 1794606036,
 		perf_log_interval_s = 10.0,
 		slowmo_backend = "timescale",

@@ -95,14 +95,12 @@ std::shared_ptr<const Look> g_cachedLook;
 double g_recheckAt = 0.0;
 double g_lastWardrobeAt = -10.0;
 bool g_wardrobeSlow = false;
-double g_lastSlowLogAt = -10.0;
 uint32_t g_lastClosets = 0u;
 uint32_t g_lastScanned = 0u;
 SwapState g_swap{};
 
 constexpr double kSlowWardrobeMs = 10.0;
 constexpr double kSlowWardrobeCooldownSec = 2.0;
-constexpr double kSlowLogCooldownSec = 2.0;
 
 inline bool directRead() noexcept {
     return mem::testOps().read == nullptr;
@@ -485,11 +483,6 @@ std::shared_ptr<const Look> read(Ped player, double t) {
 
     const bool changed = !g_cachedLook || !samePieceSet(now, g_cachedLook->pieces);
     if (!changed && (g_recheckAt == 0.0 || t < g_recheckAt)) {
-        if (piecesMs >= kSlowWardrobeMs && t1 - g_lastSlowLogAt >= kSlowLogCooldownSec) {
-            g_lastSlowLogAt = t1;
-            mem::logf("Rewind: slow clothes::read pieces=%.1fms (n=%llu) wardrobe=0.0ms (cached)",
-                      piecesMs, static_cast<unsigned long long>(now.size()));
-        }
         return g_cachedLook;
     }
 
@@ -519,16 +512,9 @@ std::shared_ptr<const Look> read(Ped player, double t) {
     g_lastWardrobeAt = t;
     g_wardrobeSlow = (wardrobeMs >= kSlowWardrobeMs);
     g_recheckAt = changed ? (t + kSettleSec) : 0.0;
-
-    if (piecesMs + wardrobeMs >= kSlowWardrobeMs && w1 - g_lastSlowLogAt >= kSlowLogCooldownSec) {
-        g_lastSlowLogAt = w1;
-        mem::logf("Rewind: slow clothes::read pieces=%.1fms (n=%llu) wardrobe=%.1fms (closets=%u scanned=%u owned=%llu worn=%llu reason=%s)",
-                  piecesMs, static_cast<unsigned long long>(look->pieces.size()), wardrobeMs,
-                  g_lastClosets, g_lastScanned,
-                  static_cast<unsigned long long>(owned.size()),
-                  static_cast<unsigned long long>(look->worn.size()),
-                  first ? "first" : (changed ? "change" : "recheck"));
-    }
+    (void)piecesMs;
+    (void)w1;
+    (void)first;
     g_cachedLook = std::move(look);
     return g_cachedLook;
 }

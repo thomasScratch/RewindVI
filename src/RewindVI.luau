@@ -969,7 +969,7 @@ local function compute_frame_us_stats(): (number, number, number, number, number
 	return frame_us_sorted[1], math.floor(sum / n + 0.5), frame_us_sorted[idx95], frame_us_sorted[idx99], frame_us_sorted[n]
 end
 
--- ---- Optional native C++17 rewind engine IPC state (RewindVI_Rewind.asi) ----
+-- ---- Optional native C++17 rewind engine IPC state (RewindVI.asi) ----
 -- Zero-alloc reused command tables; falls back cleanly to Luau packed-buffer rewind if absent/unsupported.
 local native_rw_ready = false
 local native_rw_active = false
@@ -2579,7 +2579,7 @@ if vise ~= nil and type(vise.events) == "table" and type(vise.events.on) == "fun
 	end)
 end
 
--- Request initial INI load, Split-Clock bridge status, and optional native rewind ASI (RewindVI_Rewind.asi).
+-- Request initial INI load, Split-Clock bridge status, and optional native rewind ASI (RewindVI.asi).
 emit_event("rewindvi:ini_load", {})
 emit_menu_sync()
 pcall(ts.request_splitclock_status, ts)
@@ -2986,7 +2986,7 @@ local function tick_body()
 	pending_skip_panic = false
 	pending_skip_freeze = false
 
-	-- Consume direct user32 exit-key thaw from RewindVI_INI.asi BEFORE reading key_pressed()
+	-- Consume direct user32 exit-key thaw from RewindVI.asi BEFORE reading key_pressed()
 	-- so a single Z/Delete press during a thread-7 PLAYER_PED_ID stall never double-toggles.
 	local direct_thaw_kind = if type(ts.consume_user_thaw) == "function" then ts:consume_user_thaw() else nil
 	local direct_thaw_handled = false
@@ -3220,8 +3220,8 @@ local function tick_body()
 						log_msg(string.format("[RewindVI] menu_open emitted (%s vk=0x%02X)", if menu_kb_hit then "kb" else "pad", mvk))
 						emit_event("rewindvi:menu_open", {})
 					else
-						log_msg("[RewindVI][WARN] ViceMenu bridge unavailable (check RewindVI_INI.asi / ViceMenu.asi or set ui_mode = native)")
-						toast("ViceMenu unavailable (check RewindVI_INI.asi / ViceMenu.asi)", 3.0)
+						log_msg("[RewindVI][WARN] ViceMenu bridge unavailable (check RewindVI.asi / ViceMenu.asi or set ui_mode = native)")
+						toast("ViceMenu unavailable (check RewindVI.asi / ViceMenu.asi)", 3.0)
 					end
 				else
 					local m = ensure_native_menu_loaded()
@@ -3446,7 +3446,7 @@ local function tick_body()
 
 	-- Block all game controls except camera look & walking while menu is open, during close-edge grace,
 	-- or during ViceMenu live bind capture (+ brief release grace so Esc/B/gameplay keys never leak).
-	-- RewindVI_INI.asi applies the lock on 100% of game script frames (blockGameInput + blockGameKey + PAD::*).
+	-- RewindVI.asi applies the lock on 100% of game script frames (blockGameInput + blockGameKey + PAD::*).
 	-- When frame_guard is unavailable (older ASI), fall back to Luau-side PAD::* blocking.
 	local want_menu_lock = vm_capture.active or vm_capture.grace_active
 	if not want_menu_lock and not menu_panicked_this_tick and menu ~= nil then
@@ -3534,7 +3534,7 @@ local function tick_body()
 		rw:post_exit_step(dt)
 	end
 
-	-- Record timeline snapshot ONLY in safe live states (paused when RewindVI_Rewind.asi is ready).
+	-- Record timeline snapshot ONLY in safe live states (paused when RewindVI.asi is ready).
 	if is_rewind_enabled()
 		and (not native_rw_ready)
 		and fsm:is_recording_allowed()
@@ -3668,23 +3668,7 @@ local function tick_body()
 
 	if perf_elapsed_s >= (cfg.perf_log_interval_s or 10.0) then
 		local avg_ms = (perf_frames > 0) and (perf_sum_ms / perf_frames) or 0.0
-		local mem_kb = last_mem_kb
-		if mem_kb <= 0.0 then
-			mem_kb = get_self_memory_kb()
-			last_mem_kb = mem_kb
-		end
 		last_avg_ms = avg_ms
-		local st_now = fsm:get_state()
-		local extra = ""
-		if st_now == "FROZEN" then
-			extra = string.format(" drift=%.4fm", ts_tel.max_drift_m or 0.0)
-		elseif st_now == "SLOWMO" then
-			extra = string.format(" spd=%.2fx f=%.2f[%.2f..%.2f] drop=%.3f r=%d", sm_tel.speed, sm_tel.cur_meter, sm_tel.min_meter, sm_tel.max_meter, sm_tel.sawtooth_drop, sm_tel.rearm_retries)
-		end
-		log_msg(string.format(
-			"[RewindVI][PERF] st=%s hz=%.1f avg=%.2fms max=%.2fms mem=%.0fKB S=%d W=%d B=%d seg=%d%s",
-			st_now, clk.hz_ema, avg_ms, perf_max_ms, mem_kb, self_n, world_n, sparse_n, segment_id, extra
-		))
 		perf_elapsed_s = 0.0
 		perf_frames = 0
 		perf_sum_ms = 0.0
@@ -3694,24 +3678,16 @@ local function tick_body()
 	emit_telemetry(now_s, false)
 end
 
--- ---- Startup banner & optional one-time capability probe ----
+-- ---- Startup banner (no automatic boot probe — never freeze gameplay on launch!) ----
 
-local total_bytes = rb:memory_bytes()
 log_msg(string.format(
-	"[RewindVI] Started (pre-INI) ViceHook=%s plat=%s buf=%dB (%.3f MiB) unit=%s backend=%s spd=%.2fx build=%d",
+	"[RewindVI] Started ViceHook=%s plat=%s backend=%s spd=%.2fx build=%d",
 	get_version_string(),
 	get_platform_string(),
-	total_bytes,
-	total_bytes / 1048576.0,
-	clk.unit,
 	sm.backend,
 	sm:get_speed(),
 	cfg.probe_build_id
 ))
-
-if cfg.probe_enabled and not probe_done_for_build then
-	probe_ref:start("startup_build_mismatch")
-end
 
 -- ---- Primary coroutine tick loop (ALWAYS vise.wait(0) and pcall!) ----
 

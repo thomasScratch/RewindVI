@@ -4496,7 +4496,9 @@ static wchar_t g_tmp_path[RVI_PATH_CAP];
 static wchar_t g_vh_path[RVI_PATH_CAP];
 
 static volatile LONG g_stopping = 0;
+#ifndef RWVI_UNIFIED_BUILD
 static volatile LONG g_registered = 0;
+#endif
 static volatile LONG g_inflight = 0;
 static volatile LONG g_sub_load = 0;
 static volatile LONG g_sub_save = 0;
@@ -5523,6 +5525,7 @@ static void rvi_script_main(void) {
     InterlockedDecrement(&g_inflight);
 }
 
+#ifndef RWVI_UNIFIED_BUILD
 BOOL WINAPI DllMain(HINSTANCE hMod, DWORD reason, LPVOID lpReserved) {
     if (reason == DLL_PROCESS_ATTACH) {
         wchar_t mod_path[RVI_PATH_CAP];
@@ -5579,5 +5582,92 @@ BOOL WINAPI DllMain(HINSTANCE hMod, DWORD reason, LPVOID lpReserved) {
     }
     return TRUE;
 }
+#else /* RWVI_UNIFIED_BUILD */
+void rvi_unified_inflight_enter(void) {
+    InterlockedIncrement(&g_inflight);
+}
+
+void rvi_unified_inflight_leave(void) {
+    InterlockedDecrement(&g_inflight);
+}
+
+LONG rvi_unified_inflight_count(void) {
+    return InterlockedCompareExchange(&g_inflight, 0, 0);
+}
+
+void rvi_unified_mark_stopping(void) {
+    InterlockedExchange(&g_stopping, 1);
+    InterlockedExchange(&g_menu_lock_on, 0);
+    InterlockedExchange(&g_world_scan_pending, 0);
+}
+
+bool rvi_unified_is_stopping(void) {
+    return InterlockedCompareExchange(&g_stopping, 0, 0) != 0;
+}
+
+bool rvi_unified_attach(HMODULE hMod) {
+    wchar_t mod_path[RVI_PATH_CAP];
+    g_hMod = hMod;
+
+    /* Initialize rwvi_telem_v1 magic at runtime in writable .data so RW scan finds it immediately. */
+    rvi_telem_init(&g_rwvi_telem, (uint64_t)GetTickCount64(), 0u, rvi_bridge_static_rss_kb());
+
+    DWORD len = GetModuleFileNameW(hMod, mod_path, (DWORD)RVI_PATH_CAP);
+    if (len == 0 || len >= (DWORD)RVI_PATH_CAP) {
+        return false;
+    }
+    mod_path[len] = L'\0';
+
+    if (!rvi_build_paths_from_module(
+            mod_path,
+            g_scripts_dir, RVI_PATH_CAP,
+            g_ini_path, RVI_PATH_CAP,
+            g_tmp_path, RVI_PATH_CAP,
+            g_vh_path, RVI_PATH_CAP)) {
+        return false;
+    }
+
+    if (!rvi_bind_vicehook()) {
+        return false;
+    }
+
+    InterlockedExchange(&g_stopping, 0);
+    return true;
+}
+
+void rvi_unified_register_standalone(HMODULE hMod, void (*unload_fn)(void)) {
+    g_vh.scriptRegister(hMod, rvi_script_main);
+    g_vh.unloadHandlerRegister(hMod, unload_fn);
+}
+
+void rvi_unified_script_main(void) {
+    rvi_script_main();
+}
+
+void rvi_unified_unload(void) {
+    rvi_on_unload();
+}
+
+void rvi_unified_unsubscribe_all(void) {
+    rvi_unsubscribe_all();
+}
+
+void rvi_unified_reset_vm(void) {
+    rvi_vm_state_reset(&g_vm_state);
+}
+
+void rvi_unified_script_unregister(HMODULE hMod) {
+    if (g_vh.scriptUnregister) {
+        g_vh.scriptUnregister(hMod);
+    }
+}
+
+void rvi_unified_delete_cs_if_idle(void) {
+    if (InterlockedCompareExchange(&g_inflight, 0, 0) == 0 &&
+        InterlockedExchange(&g_cs_ready, 0) != 0) {
+        DeleteCriticalSection(&g_io_cs);
+    }
+}
+#endif /* RWVI_UNIFIED_BUILD */
 
 #endif /* REWINDVI_BRIDGE_NO_DLLMAIN */

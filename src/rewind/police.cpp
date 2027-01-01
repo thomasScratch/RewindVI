@@ -47,8 +47,6 @@ constexpr uint32_t kLevelHashes[6] = {
 };
 
 constexpr double kRaiseWaitSec = 0.4;
-constexpr double kSlowPoliceMs = 10.0;
-constexpr double kSlowLogCooldownSec = 2.0;
 
 using PedOfFn = uintptr_t (*)(const Entity*);
 using CompOfFn = uintptr_t (*)(uint32_t);
@@ -57,7 +55,6 @@ using LockFn = void (*)(uintptr_t);
 
 uintptr_t g_game = 0;
 double g_raisedAt = -1.0;
-double g_lastSlowLogAt = -10.0;
 
 inline bool directRead() noexcept {
     return mem::testOps().read == nullptr;
@@ -403,13 +400,7 @@ std::shared_ptr<const Known> read(Ped player) {
         }
     }
 
-    const double tEnd = steadySeconds();
-    const double totalMs = (tEnd - t0) * 1000.0;
-    if (totalMs >= kSlowPoliceMs && tEnd - g_lastSlowLogAt >= kSlowLogCooldownSec) {
-        g_lastSlowLogAt = tEnd;
-        mem::logf("Rewind: slow police::read total=%.1fms (natives=%.1fms lock=%.1fms buckets=%u records=%d)",
-                  totalMs, (tLock0 - t0) * 1000.0, (tEnd - tLock0) * 1000.0, bucketsWalked, kept);
-    }
+    (void)t0; (void)tLock0; (void)bucketsWalked; (void)kept;
     return snap;
 }
 

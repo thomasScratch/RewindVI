@@ -651,9 +651,15 @@ function M.apply_to_config(ini_text: any, base_cfg: any, keys_mod: any?): (any, 
 			has_preserve_vel = true
 			cfg.bookmark_mode = if cfg.preserve_velocity then "kinetic" else "static"
 		end
-		-- Silently ignore legacy world_stream_enabled (removed in unified rewind) with zero warnings/extras.
+		-- Silently ignore removed legacy keys (world_stream_enabled, experimental, time_stop_freeze_world) with zero warnings/extras.
 		if g.world_stream_enabled ~= nil then
 			seen.world_stream_enabled = true
+		end
+		if g.experimental ~= nil then
+			seen.experimental = true
+		end
+		if g.time_stop_freeze_world ~= nil then
+			seen.time_stop_freeze_world = true
 		end
 		local wm = pick_raw(g, { "world_max_entities" }, seen)
 		if wm ~= nil then
@@ -704,6 +710,10 @@ function M.apply_to_config(ini_text: any, base_cfg: any, keys_mod: any?): (any, 
 		apply_bool(ts_sec, "freeze_fc", "ts_freeze_fc", cfg, "ts_freeze_fc", "[TimeStop].freeze_fc", warnings, seen)
 		if ts_sec.ts_freeze_fc ~= nil then
 			seen.ts_freeze_fc = true
+		end
+		-- Silently ignore removed legacy [TimeStop].mode with zero warnings/extras.
+		if ts_sec.mode ~= nil then
+			seen.mode = true
 		end
 		warn_unknown_keys("timestop", ts_sec, seen, warnings, extras.keys)
 	end

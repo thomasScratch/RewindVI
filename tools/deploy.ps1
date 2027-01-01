@@ -1,9 +1,10 @@
 <#
 .SYNOPSIS
-  Deploy flat ViceLuau scripts from src\ and optional build\RewindVI_INI.asi
-  and build\RewindVI_Rewind.asi into detected launcher mods folders
-  (VODKA\mods and Tequila\mods). Avoids ViceLuau Host::reload() package (@/)
-  drop bug. Runs check_luau.ps1 first!
+  Deploy flat ViceLuau scripts from src\ and optional unified build\RewindVI.asi
+  into detected launcher mods folders (VODKA\mods and Tequila\mods). When
+  deploying RewindVI.asi, backs up and removes any active legacy RewindVI_INI.asi
+  or RewindVI_Rewind.asi (never touching *.bak or *.disabled). Avoids ViceLuau
+  Host::reload() package (@/) drop bug. Runs check_luau.ps1 first!
 .PARAMETER Source
   Source directory (relative to repo root or absolute). Defaults to "src".
 .PARAMETER ModsFolder
@@ -193,69 +194,86 @@ if (-not $SkipCheck) {
   if ($LASTEXITCODE -ne 0) { throw "check_luau.ps1 failed; refusing to deploy broken script." }
 }
 
-$OptionalAsiDefs = @(
-  @{
-    Name = "RewindVI_INI.asi"
-    Src = (Join-Path $Root "build\RewindVI_INI.asi")
-    MissingMsg = "INFO: build\RewindVI_INI.asi not found (optional INI bridge not deployed; using scripts\.data\RewindVI.json)."
-  },
-  @{
-    Name = "RewindVI_Rewind.asi"
-    Src = (Join-Path $Root "build\RewindVI_Rewind.asi")
-    MissingMsg = "INFO: build\RewindVI_Rewind.asi not found (optional native rewind engine not deployed; using Luau rewind fallback)."
-  }
-)
+$UnifiedAsiName = "RewindVI.asi"
+$UnifiedAsiSrc = Join-Path $Root "build\RewindVI.asi"
+$UnifiedAsiPresent = Test-Path -LiteralPath $UnifiedAsiSrc -PathType Leaf
+$UnifiedAsiHash = if ($UnifiedAsiPresent) { Get-Sha256 $UnifiedAsiSrc } else { $null }
+$LegacyAsiNames = @("RewindVI_INI.asi", "RewindVI_Rewind.asi")
 
-foreach ($def in $OptionalAsiDefs) {
-  $def.Present = Test-Path -LiteralPath $def.Src -PathType Leaf
-  $def.SrcHash = if ($def.Present) { Get-Sha256 $def.Src } else { $null }
-}
-
-# Preflight all optional ASIs across ALL targets before copying any script or binary.
+# Preflight RewindVI.asi and any active legacy ASIs across ALL targets before copying anything.
 $TargetPlan = @()
 foreach ($t in $Targets) {
-  $asis = @()
-  foreach ($def in $OptionalAsiDefs) {
-    $dst = Join-Path $t.Path $def.Name
-    $needsCopy = $false
-    if ($def.Present) {
-      $dstSame = $false
-      if (Test-Path -LiteralPath $dst -PathType Leaf) {
+  $dst = Join-Path $t.Path $UnifiedAsiName
+  $needsCopy = $false
+  $legacyToRemove = @()
+  $disabledNotes = @()
+
+  if ($UnifiedAsiPresent) {
+    $dstSame = $false
+    if (Test-Path -LiteralPath $dst) {
+      $dstItem = Get-Item -LiteralPath $dst -Force
+      if (-not $dstItem.PSIsContainer -and -not ($dstItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         try {
-          $dstSame = ((Get-Sha256 $dst) -eq $def.SrcHash)
+          $dstSame = ((Get-Sha256 $dst) -eq $UnifiedAsiHash)
         } catch {
           $dstSame = $false
         }
       }
-      if (-not $dstSame) {
-        $needsCopy = $true
-        $lockReason = Test-AsiLockedOrGameRunning $t.Path $dst
+    }
+    if (-not $dstSame) {
+      $needsCopy = $true
+      $lockReason = Test-AsiLockedOrGameRunning $t.Path $dst
+      if ($lockReason) {
+        throw "Cannot overwrite $UnifiedAsiName in $($t.Name) ($($t.Path)) while game/file is busy ($lockReason). Close the game and retry."
+      }
+    }
+
+    foreach ($legName in $LegacyAsiNames) {
+      $legPath = Join-Path $t.Path $legName
+      if (Test-Path -LiteralPath $legPath) {
+        $lockReason = Test-AsiLockedOrGameRunning $t.Path $legPath
         if ($lockReason) {
-          throw "Cannot overwrite $($def.Name) in $($t.Name) ($($t.Path)) while game/file is busy ($lockReason). Close the game and retry."
+          throw "Cannot remove legacy $legName in $($t.Name) ($($t.Path)) while game/file is busy ($lockReason). Close the game and retry."
+        }
+        $legacyToRemove += [PSCustomObject]@{
+          Name = $legName
+          Path = $legPath
+        }
+      }
+      $disabledName = "$legName.disabled"
+      if (Test-Path -LiteralPath (Join-Path $t.Path $disabledName)) {
+        $disabledNotes += $disabledName
+      }
+    }
+
+    if ($legacyToRemove.Count -gt 0) {
+      $backupRoot = Join-Path $t.Path "RewindVI-backup"
+      if (Test-Path -LiteralPath $backupRoot) {
+        $brItem = Get-Item -LiteralPath $backupRoot -Force
+        if (-not $brItem.PSIsContainer) {
+          throw "Backup path is not a directory: `"$backupRoot`""
+        }
+        if ($brItem.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+          throw "Refusing to use symlink/reparse backup directory: `"$backupRoot`""
         }
       }
     }
-    $asis += [PSCustomObject]@{
-      Name = $def.Name
-      Src = $def.Src
-      Dst = $dst
-      MissingMsg = $def.MissingMsg
-      Present = $def.Present
-      NeedsCopy = $needsCopy
-      Deployed = $false
-    }
   }
+
   $TargetPlan += [PSCustomObject]@{
     Name = $t.Name
     Path = $t.Path
-    Asis = $asis
+    Dst = $dst
+    Present = $UnifiedAsiPresent
+    NeedsCopy = $needsCopy
+    Deployed = $false
+    LegacyToRemove = $legacyToRemove
+    DisabledNotes = $disabledNotes
   }
 }
 
-foreach ($def in $OptionalAsiDefs) {
-  if (-not $def.Present) {
-    Write-Host $def.MissingMsg -ForegroundColor Yellow
-  }
+if (-not $UnifiedAsiPresent) {
+  Write-Host "INFO: build\RewindVI.asi not found (optional unified native binary not deployed; using pure-Luau fallbacks and leaving any legacy ASIs untouched)." -ForegroundColor Yellow
 }
 
 $Entry = Join-Path $SrcDir "RewindVI.luau"
@@ -298,14 +316,38 @@ foreach ($plan in $TargetPlan) {
     Copy-FileAtomic $Entry (Join-Path $DstScripts "RewindVI.luau")
   }
 
-  foreach ($asi in $plan.Asis) {
-    if ($asi.Present) {
-      if ($asi.NeedsCopy) {
-        Copy-FileAtomic $asi.Src $asi.Dst
-        $asi.Deployed = $true
-      } else {
-        Write-Host "INFO: [$($plan.Name)] $($asi.Name) already up to date (skipped overwrite; hot-reload safe)." -ForegroundColor Cyan
+  if ($plan.Present) {
+    if ($plan.NeedsCopy) {
+      Copy-FileAtomic $UnifiedAsiSrc $plan.Dst
+      $plan.Deployed = $true
+    } else {
+      Write-Host "INFO: [$($plan.Name)] $UnifiedAsiName already up to date (skipped overwrite; hot-reload safe)." -ForegroundColor Cyan
+    }
+
+    if ($plan.LegacyToRemove.Count -gt 0) {
+      $backupRoot = Join-Path $Mods "RewindVI-backup"
+      $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
+      $backupDir = Join-Path $backupRoot $stamp
+      $seq = 1
+      while (Test-Path -LiteralPath $backupDir) {
+        $backupDir = Join-Path $backupRoot ("{0}-{1}" -f $stamp, $seq)
+        $seq++
       }
+      [IO.Directory]::CreateDirectory($backupDir) | Out-Null
+
+      foreach ($leg in $plan.LegacyToRemove) {
+        $bakDst = Join-Path $backupDir $leg.Name
+        Copy-Item -LiteralPath $leg.Path -Destination $bakDst -Force
+        if (-not (Test-Path -LiteralPath $bakDst -PathType Leaf)) {
+          throw "Backup verification failed for legacy $($leg.Name) at `"$bakDst`""
+        }
+        Remove-Item -LiteralPath $leg.Path -Force
+        Write-Host "MIGRATED [$($plan.Name)]: backed up and removed legacy $($leg.Name) -> $bakDst" -ForegroundColor Yellow
+      }
+    }
+
+    foreach ($disName in $plan.DisabledNotes) {
+      Write-Host "INFO: [$($plan.Name)] leaving $disName untouched." -ForegroundColor DarkGray
     }
   }
 
@@ -317,10 +359,8 @@ foreach ($plan in $TargetPlan) {
 
   Write-Host "Deployed RewindVI [$($plan.Name)] -> $DstScripts" -ForegroundColor Green
   $AsiSummary = @()
-  foreach ($asi in $plan.Asis) {
-    if ($asi.Deployed -or (Test-Path -LiteralPath $asi.Dst -PathType Leaf)) {
-      $AsiSummary += Get-Item -LiteralPath $asi.Dst
-    }
+  if ($plan.Deployed -or (Test-Path -LiteralPath $plan.Dst -PathType Leaf)) {
+    $AsiSummary += Get-Item -LiteralPath $plan.Dst
   }
   if ($AsiSummary.Count -gt 0) {
     $AsiSummary | Select-Object Name, Length, LastWriteTime | Format-Table -AutoSize

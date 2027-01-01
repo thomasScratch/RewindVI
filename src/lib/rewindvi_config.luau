@@ -142,7 +142,7 @@ local DEFAULTS = {
 	-- Dev HUD & probe (canonical dev_hud_visible synced with hud_visible)
 	dev_hud_visible = true,
 	hud_visible = true, -- legacy alias synced with dev_hud_visible
-	probe_enabled = true,
+	probe_enabled = false,
 	probe_build_id = 1794606036,
 
 	-- Telemetry & opt-in fault injection for T6

@@ -12,7 +12,7 @@ rem    RewindVI.version
 rem    matching %LOCALAPPDATA%\RewindVI\path.txt
 rem
 rem  Asks separately whether to delete .asi/.dll dependencies:
-rem    - RewindVI_INI.asi, RewindVI_Rewind.asi (RewindVI-specific ASIs)
+rem    - RewindVI.asi (and legacy RewindVI_INI.asi / RewindVI_Rewind.asi if present)
 rem    - ViceHook.dll, ViceLuau.asi, ViceMenu.asi (SHARED runtime)
 rem
 rem  Detects other .asi/.dll/.luau/.lua mods (e.g. Kerosene.asi,
@@ -145,14 +145,14 @@ echo   Uninstall.bat -KeepDeps        keep all .asi/.dll dependencies
 echo   Uninstall.bat -DryRun          show actions, change nothing
 echo   Uninstall.bat -Verbose         print every step
 echo   Uninstall.bat -Yes             use auto-detected folder, skip prompts
-echo                                  (removes RewindVI_INI.asi / RewindVI_Rewind.asi,
+echo                                  (removes RewindVI.asi / legacy RewindVI_*.asi,
 echo                                   keeps shared ViceHook deps unless -RemoveDeps)
 echo.
 echo Removes scripts\RewindVI.luau, scripts\lib\rewindvi_*.luau,
 echo RewindVI.version, and matching path.txt.
-echo Prompts separately before removing RewindVI-specific ASIs
-echo (RewindVI_INI.asi, RewindVI_Rewind.asi) or shared ViceHook dependencies
-echo (ViceHook.dll, ViceLuau.asi, ViceMenu.asi).
+echo Prompts separately before removing RewindVI-owned binaries
+echo (RewindVI.asi and any legacy RewindVI_INI.asi / RewindVI_Rewind.asi found)
+echo or shared ViceHook dependencies (ViceHook.dll, ViceLuau.asi, ViceMenu.asi).
 echo Warns when other .asi/.dll/.luau/.lua mods are present.
 echo Preserves scripts\RewindVI.ini, RewindVI.ini, ViceHook.ini,
 echo ViceMenu.ini, RewindVI-backup\, and all other mods.
@@ -179,10 +179,13 @@ $Detailed = ($env:REWINDVI_VERBOSE -eq '1') -or $DryRun
 $DepsMode = if ($env:REWINDVI_DEPS_MODE) { $env:REWINDVI_DEPS_MODE.ToLowerInvariant() } else { 'ask' }
 $ModsArg = [string]$env:REWINDVI_MODS_ARG
 
-$RewindViAsiNames = @('RewindVI_INI.asi', 'RewindVI_Rewind.asi')
+$RewindViBinaryName = 'RewindVI.asi'
+$LegacyRewindViAsiNames = @('RewindVI_INI.asi', 'RewindVI_Rewind.asi')
+$AllRewindViBinaryNames = @($RewindViBinaryName) + $LegacyRewindViAsiNames
 $SharedDepNames = @('ViceHook.dll', 'ViceLuau.asi', 'ViceMenu.asi')
 $KnownGameProcessNames = @(
-  'vodka', 'vodka-launcher', 'gta6', 'gtavi', 'gta6_pc', 'gtavi_pc',
+  'vodka', 'vodka-launcher', 'tequila', 'tequila-native',
+  'gta6', 'gtavi', 'gta6_pc', 'gtavi_pc',
   'playgtavi', 'playgta6', 'larp', 'victory', 'darner'
 )
 $OtherModExtensions = @('.asi', '.dll', '.luau', '.lua')
@@ -252,6 +255,7 @@ function Resolve-ModsFolderCandidate([string]$Given) {
       (Test-Path -LiteralPath (Join-Path $full 'ViceLuau.asi')) -or
       (Test-Path -LiteralPath (Join-Path $full 'ViceMenu.asi')) -or
       (Test-Path -LiteralPath (Join-Path $full 'ViceHook.log')) -or
+      (Test-Path -LiteralPath (Join-Path $full $RewindViBinaryName)) -or
       (Test-Path -LiteralPath (Join-Path $full 'RewindVI_INI.asi')) -or
       (Test-Path -LiteralPath (Join-Path $full 'RewindVI_Rewind.asi')) -or
       (Test-Path -LiteralPath (Join-Path $full 'RewindVI.version')) -or
@@ -267,6 +271,7 @@ function Resolve-ModsFolderCandidate([string]$Given) {
     if ((Test-Path -LiteralPath (Join-Path $parentDir 'ViceHook.dll')) -or
         (Test-Path -LiteralPath (Join-Path $parentDir 'ViceLuau.asi')) -or
         (Test-Path -LiteralPath (Join-Path $parentDir 'ViceMenu.asi')) -or
+        (Test-Path -LiteralPath (Join-Path $parentDir $RewindViBinaryName)) -or
         (Test-Path -LiteralPath (Join-Path $parentDir 'RewindVI_INI.asi')) -or
         (Test-Path -LiteralPath (Join-Path $parentDir 'RewindVI_Rewind.asi')) -or
         (Test-Path -LiteralPath (Join-Path $parentDir 'RewindVI.version'))) {
@@ -280,6 +285,7 @@ function Get-LauncherLabel([string]$ResolvedPath, [string]$HintLabel) {
   if ($ResolvedPath) {
     $parent = Split-Path -Parent $ResolvedPath
     $parentName = if ($parent) { Split-Path -Leaf $parent } else { '' }
+    if ($parentName -ieq 'tequila' -or $parentName -ieq 'teqila' -or $ResolvedPath -match '(?i)\\teq?uila\\') { return 'Tequila' }
     if ($parentName -ieq 'VODKA' -or $ResolvedPath -match '(?i)\\VODKA\\') { return 'VODKA' }
     if ($parentName -ieq 'larp' -or $ResolvedPath -match '(?i)\\larp\\') { return 'larp' }
     if ($parentName -ieq 'victory' -or $ResolvedPath -match '(?i)\\victory\\') { return 'VIctory' }
@@ -291,6 +297,39 @@ function Get-LauncherLabel([string]$ResolvedPath, [string]$HintLabel) {
   return 'Saved'
 }
 
+function Get-TequilaModsCandidates {
+  $cands = @()
+  if ($env:APPDATA) {
+    $cfgPath = Join-Path $env:APPDATA 'app.tequila.launcher\launcher-config.json'
+    if ((Test-Path -LiteralPath $cfgPath -PathType Leaf) -and -not (Test-ReparsePoint $cfgPath)) {
+      try {
+        $cfg = [IO.File]::ReadAllText($cfgPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
+        $larpExe = if ($cfg -and $cfg.paths) { [string]$cfg.paths.larpExe } else { '' }
+        if ($larpExe -and (Test-Path -LiteralPath $larpExe -PathType Leaf)) {
+          $cands += (Join-Path (Split-Path -Parent $larpExe) 'mods')
+        }
+      } catch {}
+    }
+  }
+  if ($env:USERPROFILE) {
+    $lnkPath = Join-Path $env:USERPROFILE 'Desktop\Tequila.lnk'
+    if ((Test-Path -LiteralPath $lnkPath -PathType Leaf) -and -not (Test-ReparsePoint $lnkPath)) {
+      try {
+        $sh = New-Object -ComObject WScript.Shell
+        $target = $sh.CreateShortcut($lnkPath).TargetPath
+        if ($target -and (Test-Path -LiteralPath $target -PathType Leaf)) {
+          $cands += (Join-Path (Split-Path -Parent $target) 'mods')
+        }
+      } catch {}
+    }
+  }
+  if ($env:LOCALAPPDATA) {
+    $cands += (Join-Path $env:LOCALAPPDATA 'tequila\mods')
+    $cands += (Join-Path $env:LOCALAPPDATA 'teqila\mods')
+  }
+  return $cands
+}
+
 function Get-DetectedModsEntries {
   $raw = @()
   if ($env:LOCALAPPDATA) {
@@ -299,6 +338,9 @@ function Get-DetectedModsEntries {
       $saved = Read-TextTrimmed $stateFile
       if ($saved) { $raw += @{ Path = $saved; Hint = 'Saved' } }
     }
+  }
+  foreach ($tq in @(Get-TequilaModsCandidates)) {
+    if ($tq) { $raw += @{ Path = $tq; Hint = 'Tequila' } }
   }
   if ($env:LARP_MODS_DIR) { $raw += @{ Path = $env:LARP_MODS_DIR; Hint = 'larp' } }
   if ($env:LOCALAPPDATA) {
@@ -314,6 +356,8 @@ function Get-DetectedModsEntries {
   if (${env:ProgramFiles(x86)}) { $roots += ${env:ProgramFiles(x86)} }
   if ($env:USERPROFILE) { $roots += $env:USERPROFILE }
   $knownDirs = @(
+    @{ Dir = 'tequila'; Label = 'Tequila' },
+    @{ Dir = 'teqila'; Label = 'Tequila' },
     @{ Dir = 'VODKA'; Label = 'VODKA' },
     @{ Dir = 'larp'; Label = 'larp' },
     @{ Dir = 'VIctory'; Label = 'VIctory' },
@@ -367,6 +411,7 @@ function Resolve-TargetMods([string]$ExplicitMods) {
       $p = $e.Path
       if ((Test-Path -LiteralPath (Join-Path $p 'scripts\RewindVI.luau') -PathType Leaf) -or
           (Test-Path -LiteralPath (Join-Path $p 'RewindVI.version') -PathType Leaf) -or
+          (Test-Path -LiteralPath (Join-Path $p $RewindViBinaryName) -PathType Leaf) -or
           (Test-Path -LiteralPath (Join-Path $p 'RewindVI_INI.asi') -PathType Leaf) -or
           (Test-Path -LiteralPath (Join-Path $p 'RewindVI_Rewind.asi') -PathType Leaf)) {
         return $p
@@ -440,12 +485,13 @@ function Test-ModFileName([string]$FileName) {
 function Get-OtherMods([string]$TargetMods) {
   $found = New-Object 'System.Collections.Generic.List[string]'
   $ignoreRoot = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-  foreach ($a in $RewindViAsiNames) { $null = $ignoreRoot.Add($a) }
+  foreach ($a in $AllRewindViBinaryNames) { $null = $ignoreRoot.Add($a) }
   foreach ($s in $SharedDepNames) { $null = $ignoreRoot.Add($s) }
 
-  # 1. Root mods\ binaries/scripts (excluding RewindVI ASIs and ViceHook shared trio).
+  # 1. Root mods\ binaries/scripts (excluding RewindVI binaries and ViceHook shared trio).
   Get-ChildItem -LiteralPath $TargetMods -File -Force -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object {
-    if (-not $ignoreRoot.Contains($_.Name) -and (Test-ModFileName $_.Name)) {
+    $isRewindBackup = ($_.Name -match '(?i)^rewindvi([_-][A-Za-z0-9._-]+)?\.(asi|dll)\.(disabled|bak)$')
+    if (-not $ignoreRoot.Contains($_.Name) -and -not $isRewindBackup -and (Test-ModFileName $_.Name)) {
       $found.Add($_.Name)
     }
   }
@@ -547,21 +593,23 @@ function Get-RunningGameReason([string]$TargetMods) {
 function Get-TargetFileIssue([string]$Path, [bool]$CheckLock) {
   if (-not (Test-Path -LiteralPath $Path)) { return $null }
   $item = Get-Item -LiteralPath $Path -Force
-  if ($item.PSIsContainer) { return "path is a directory, expected a file: `"$Path`"" }
+  if ($item.PSIsContainer) {
+    return [pscustomobject]@{ Code = 4; Message = "path is a directory, expected a file: `"$Path`"" }
+  }
   if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-    return "refusing to delete symlink/reparse point: `"$Path`""
+    return [pscustomobject]@{ Code = 4; Message = "refusing to delete symlink/reparse point: `"$Path`"" }
   }
   if ($item.IsReadOnly) {
-    return "file is read-only: `"$Path`""
+    return [pscustomobject]@{ Code = 4; Message = "file is read-only: `"$Path`"" }
   }
   if ($CheckLock) {
     $fs = $null
     try {
       $fs = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
     } catch [UnauthorizedAccessException] {
-      return "permission denied accessing file: `"$Path`""
+      return [pscustomobject]@{ Code = 8; Message = "permission denied accessing file: `"$Path`"" }
     } catch [IO.IOException] {
-      return "file is locked by another process (close GTA6/launcher first): `"$Path`""
+      return [pscustomobject]@{ Code = 8; Message = "file is locked by another process (close GTA6/launcher first): `"$Path`"" }
     } finally {
       if ($null -ne $fs) { $fs.Dispose() }
     }
@@ -609,7 +657,7 @@ try {
   Assert-NoReparseInside $targetMods $dstLib
   Assert-NoReparseInside $targetMods $dstEntry
   Assert-NoReparseInside $targetMods $dstVer
-  foreach ($aName in $RewindViAsiNames) {
+  foreach ($aName in $AllRewindViBinaryNames) {
     Assert-NoReparseInside $targetMods (Join-Path $targetMods $aName)
   }
   foreach ($sName in $SharedDepNames) {
@@ -637,7 +685,7 @@ if (Test-Path -LiteralPath $dstLib -PathType Container) {
 if (Test-Path -LiteralPath $dstVer -PathType Leaf) { $coreFiles.Add($dstVer) }
 
 $rewindAsiPaths = New-Object 'System.Collections.Generic.List[string]'
-foreach ($aName in $RewindViAsiNames) {
+foreach ($aName in $AllRewindViBinaryNames) {
   $ap = Join-Path $targetMods $aName
   if (Test-Path -LiteralPath $ap -PathType Leaf) {
     $rewindAsiPaths.Add($ap)
@@ -733,8 +781,9 @@ if ($DepsMode -eq 'keep') {
     Write-OtherModsWarning $targetMods $otherMods $sharedNamesFound
   }
 } elseif ($Yes -or $DryRun) {
-  # Safe non-interactive default: remove RewindVI-specific ASIs
-  # (RewindVI_INI.asi, RewindVI_Rewind.asi), keep shared ViceHook dependencies.
+  # Safe non-interactive default: remove RewindVI-owned binaries
+  # (RewindVI.asi and any legacy RewindVI_INI.asi / RewindVI_Rewind.asi),
+  # keep shared ViceHook dependencies.
   $removeRewindAsis = ($rewindAsiPaths.Count -gt 0)
   $removeSharedDeps = $false
   if ($DryRun -and $sharedDepPaths.Count -gt 0) {
@@ -794,6 +843,7 @@ foreach ($cf in $coreFiles) { $allTargets.Add($cf) }
 foreach ($bt in $binaryTargets) { $allTargets.Add($bt) }
 
 $hasLockIssues = $false
+$binaryExitCode = 0
 if ($binaryTargets.Count -gt 0) {
   $gameReason = Get-RunningGameReason $targetMods
   if ($gameReason) {
@@ -806,29 +856,30 @@ if ($binaryTargets.Count -gt 0) {
   }
   foreach ($bt in $binaryTargets) {
     $issue = Get-TargetFileIssue $bt $true
-    if ($issue) {
+    if ($null -ne $issue) {
       if ($DryRun) {
-        Write-Host "[dry-run] WARN: $issue"
+        Write-Host "[dry-run] WARN: $($issue.Message)"
       } else {
-        Write-Host "ERROR: $issue"
+        Write-Host "ERROR: $($issue.Message)"
         $hasLockIssues = $true
+        if ($binaryExitCode -ne 8) { $binaryExitCode = $issue.Code }
       }
     }
   }
   if ($hasLockIssues) {
     Write-Host 'Nothing was deleted. Close the game/launcher (or clear read-only flags) and run Uninstall.bat again.'
-    exit 8
+    exit $(if ($binaryExitCode -ne 0) { $binaryExitCode } else { 8 })
   }
 }
 
 $hasCoreIssues = $false
 foreach ($cf in $coreFiles) {
   $issue = Get-TargetFileIssue $cf $false
-  if ($issue) {
+  if ($null -ne $issue) {
     if ($DryRun) {
-      Write-Host "[dry-run] WARN: $issue"
+      Write-Host "[dry-run] WARN: $($issue.Message)"
     } else {
-      Write-Host "ERROR: $issue"
+      Write-Host "ERROR: $($issue.Message)"
       $hasCoreIssues = $true
     }
   }

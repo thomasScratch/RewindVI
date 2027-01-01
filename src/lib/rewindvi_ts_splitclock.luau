@@ -1,6 +1,6 @@
 --!nonstrict
 -- rewindvi_ts_splitclock.luau
--- Thin Luau client for Zero-Pause Split-Clock (RewindVI_INI.asi rewindvi_splitclock.c).
+-- Thin Luau client for Zero-Pause Split-Clock (RewindVI.asi rewindvi_splitclock.c).
 -- Emits rewindvi:splitclock_cmd and consumes rewindvi:splitclock_stats.
 -- Zero SET_GAME_PAUSED, zero SET_THIS_SCRIPT_CAN_BE_PAUSED, zero FREEZE_ENTITY_POSITION,
 -- zero per-tick heap allocations (pre-allocated cmd payload). UTF-8 without BOM.

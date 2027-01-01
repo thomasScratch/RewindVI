@@ -104,4 +104,10 @@ void onKey(DWORD key, WORD repeats, BYTE scanCode, BOOL isExtended,
 void onDllAttach(HMODULE module) noexcept;
 void onDllDetach(HMODULE module) noexcept;
 
+// Unified single-ASI lifecycle hooks (zero duplicate registrations or DllMain).
+bool initForUnified(HMODULE module) noexcept;
+void markStopping() noexcept;
+void unsubscribeIpc() noexcept;
+void detachTeardown() noexcept;
+
 }  // namespace rw::main

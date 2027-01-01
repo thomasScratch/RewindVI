@@ -357,7 +357,8 @@ Repair repairFor(const State& then, const State& now) noexcept {
     const uint16_t newTyres = static_cast<uint16_t>(now.tyres & ~then.tyres);
     const uint16_t newDoors = static_cast<uint16_t>(now.doors & ~then.doors);
     const uint16_t newWindows = static_cast<uint16_t>(now.windows & ~then.windows);
-    const bool partLost = now.brokenParts > then.brokenParts || now.loosenParts < then.loosenParts - 0.01f;
+    const bool partLost = now.brokenParts > then.brokenParts ||
+                          (now.loosenParts > 0.01f && now.loosenParts < then.loosenParts - 0.01f);
 
     r.whole = now.dead || newDoors != 0 || newWindows != 0 || partLost ||
               (bodyLost > 0.01f && bodyLost >= priorDamage);

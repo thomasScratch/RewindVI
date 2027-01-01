@@ -234,6 +234,10 @@ int main() {
         loose.loosenParts = 0.8f;
         check("loosenParts drop triggers whole repair",
               repairFor(whole, loose).whole && !repairFor(loose, whole).whole);
+        State looseZero = whole;
+        looseZero.loosenParts = 0.0f;
+        check("loosenParts sentinel 0.0 on intact vehicle skips false SET_VEHICLE_FIXED",
+              !repairFor(whole, looseZero).any && !repairFor(whole, looseZero).whole);
 
         // Pose & bone blending (including opposite hemisphere sign flip, unread bones, layout mismatch).
         auto p = std::make_shared<Pose>();
