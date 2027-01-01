@@ -505,6 +505,7 @@ std::atomic<bool> g_key{false};
 std::atomic<bool> g_unloading{false};
 
 Config g_cfg{};
+std::atomic<bool> g_enabled{true};
 std::atomic<bool> g_standaloneInput{true};
 bool g_ipcHeld = false;
 const char* g_lastErr = "";
@@ -2954,6 +2955,122 @@ void finishRewind(double cursor) {
     emitState(true);
 }
 
+void releaseAllMemory() {
+    const size_t audioBytes = audio::allocatedBytes();
+    const size_t particleBytes = g_smoke ? particles::stats().bytes : 0u;
+    const size_t trackCount = g_timeline.tracks().size();
+
+    g_timeline.clear();
+    g_falls.clear();
+    std::deque<Moment>().swap(g_moments);
+    std::deque<Loadout>().swap(g_loadout);
+    std::deque<BulletTrack>().swap(g_bullets);
+    std::vector<GhostProj>().swap(g_ghosts);
+    g_ghostRound.fetch_add(1u, std::memory_order_acq_rel);
+    std::vector<BrokenRef>().swap(g_brokenRefs);
+    std::vector<Hash>().swap(g_seenAmmoTypes);
+    std::vector<Around>().swap(g_around);
+    std::vector<Vector3>().swap(g_putOut);
+    std::set<Entity, EntityOrder>().swap(g_whole);
+    std::map<Entity, CarLook, EntityOrder>().swap(g_looks);
+    std::vector<Reborn>().swap(g_reborn);
+    std::vector<std::pair<Vehicle, Ped>>().swap(g_kept);
+    std::vector<Entity>().swap(g_deaf);
+    std::vector<Entity>().swap(g_newcomers);
+    std::set<Entity, EntityOrder>().swap(g_hung);
+    std::set<Entity, EntityOrder>().swap(g_heldProjs);
+    std::vector<uint64_t>().swap(g_driverModels);
+    std::vector<Active>().swap(g_active);
+    std::map<Entity, Ease, EntityOrder>().swap(g_easing);
+    std::vector<Push>().swap(g_push);
+    std::vector<StartEngine>().swap(g_starts);
+    g_police.reset();
+    g_clothes.reset();
+    std::set<Entity, EntityOrder>().swap(g_apart);
+    std::deque<Shot>().swap(g_shots);
+    std::vector<Seen>().swap(g_effects);
+
+    g_objLooked = -1.0;
+    g_recLooked = -1.0;
+    g_closeTurn = 0;
+    g_farTurn = 0;
+    g_policeUntil = 0.0;
+    g_watchUntil = 0.0;
+    g_wipeUntil = 0.0;
+    g_deafUntil = 0.0;
+    g_pushUntil = 0.0;
+    g_startUntil = 0.0;
+    g_began = g_clock;
+    g_cursor = g_clock;
+    g_sampleMs = 0.0;
+    g_worstMs = 0.0;
+    g_applyMs = 0.0;
+    g_worstApplyMs = 0.0;
+    g_notCome = 0;
+    g_strangers = 0;
+    g_notComeLogged = 0;
+    g_strangersLogged = 0;
+    g_repairLogged = 0;
+    g_forgot = 0;
+    g_forgave = 0;
+    g_noStart = 0;
+    g_lastErr = "";
+
+    police::forget();
+    clothes::forget();
+    audio::setEnabled(false);
+    particles::setEnabled(false);
+    explosions::setEnabled(false);
+    poses::setEnabled(false);
+    stats::setEnabled(false);
+    world::setEnabled(false);
+
+    mem::logf("Rewind: disabled — released memory (audio=%.2f MiB, particles=%.2f MiB, tracks=%llu)",
+              static_cast<double>(audioBytes) / (1024.0 * 1024.0),
+              static_cast<double>(particleBytes) / (1024.0 * 1024.0),
+              static_cast<unsigned long long>(trackCount));
+}
+
+void applyEnabled(bool enabled) {
+    if (enabled == g_cfg.enabled) return;
+    if (!enabled) {
+        g_cfg.enabled = false;
+        g_enabled.store(false, std::memory_order_release);
+        g_ipcHeld = false;
+        g_key.store(false, std::memory_order_release);
+        g_padHeld = 0.0;
+        g_padCombo = false;
+        g_padAlone = 0.0;
+        g_comboAt = 1e18;
+        // Restore any active rewind / transient world modifications before freeing buffers.
+        letGo();
+        hearAgain();
+        giveBack(0.0f);
+        endCalm();
+        releaseAllMemory();
+        return;
+    }
+
+    g_cfg.enabled = true;
+    g_ipcHeld = false;
+    g_key.store(false, std::memory_order_release);
+    g_objLooked = -1.0;
+    g_recLooked = -1.0;
+    g_closeTurn = 0;
+    g_farTurn = 0;
+    g_began = g_clock;
+    g_cursor = g_clock;
+    g_lastErr = "";
+    audio::setEnabled(true);
+    particles::setEnabled(true);
+    explosions::setEnabled(true);
+    poses::setEnabled(true);
+    stats::setEnabled(true);
+    world::setEnabled(true);
+    g_enabled.store(true, std::memory_order_release);
+    mem::logf("Rewind: enabled — subsystems re-armed (fresh history)");
+}
+
 void processCmdQueue() {
     std::deque<Cmd> local;
     {
@@ -2992,11 +3109,7 @@ void processCmdQueue() {
                     g_standaloneInput.store(c.standaloneInput, std::memory_order_release);
                 }
                 if (c.hasEnabled) {
-                    g_cfg.enabled = c.enabled;
-                    if (!g_cfg.enabled) {
-                        g_ipcHeld = false;
-                        g_key.store(false, std::memory_order_release);
-                    }
+                    applyEnabled(c.enabled);
                 }
                 if (c.hasAudio) g_cfg.audioEnabled = c.audio;
                 if (c.hasCamera) g_cfg.cameraEnabled = c.camera;
@@ -3184,7 +3297,8 @@ size_t formatStateJson(const StateTelemetry& st, char* out, size_t cap) noexcept
 // ---- Script fibers & lifecycle ----
 
 void onKey(DWORD key, WORD, BYTE, BOOL, BOOL, BOOL, BOOL isUp) {
-    if (key == VK_NEXT && g_standaloneInput.load(std::memory_order_acquire)) {
+    if (key == VK_NEXT && g_enabled.load(std::memory_order_acquire) &&
+        g_standaloneInput.load(std::memory_order_acquire)) {
         g_key.store(isUp == FALSE, std::memory_order_release);
     }
 }
@@ -3381,6 +3495,14 @@ void scriptMain() {
         last = t;
 
         processCmdQueue();
+        if (!g_cfg.enabled) {
+            g_ipcHeld = false;
+            g_padHeld = 0.0;
+            g_padCombo = false;
+            g_padAlone = 0.0;
+            emitState(false);
+            continue;
+        }
 
         const Ped me = PLAYER::PLAYER_PED_ID();
         const bool unfit = !me.valid() || ENTITY::IS_ENTITY_DEAD(me) || CAM::IS_SCREEN_FADED_OUT();

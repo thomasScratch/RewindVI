@@ -1369,6 +1369,84 @@ with_world(function(w)
 	rw:exit(false, nil, true)
 end)
 
+-- T12: rewind_enabled disable/release/skip/exit-active/re-enable & anim_mode removal
+with_world(function(w)
+	local tl = RingBuf.new({ horizon_s = 15.0, math3d = Math3d })
+	local scan_n = 0
+	local rw = Rewind.new({
+		natives = Natives, math3d = Math3d, ringbuf = tl, ringbuf_mod = RingBuf,
+		cfg = { rewind_enabled = true },
+		on_world_scan = function() scan_n += 1 end,
+	})
+	assert_eq(rw.get_anim_mode, nil, "get_anim_mode removed")
+	assert_eq(rw.set_anim_mode, nil, "set_anim_mode removed")
+	assert_eq(rw:is_enabled(), true, "rewind enabled by default")
+
+	local ped = w.add_ent(1, 0x101, false, 0, 0, 0)
+	local npc = w.add_ent(2, 0x102, false, 5, 0, 0)
+	local car = w.add_ent(3, 0x201, true, 10, 0, 0)
+	local prop_gf = w.add_ent(4, 0x301, false, 12, 0, 0, "obj")
+	w.ents[prop_gf].frozen = true
+
+	rw:on_world_entities({ car }, { npc }, { prop_gf }, 1, ped)
+	for _ = 1, 6 do
+		rw:record_tick(0.05, 1, ped, ped, false, false, false, false)
+	end
+	assert_true(tl:memory_bytes() > 0, "ringbuf allocated bytes before disable")
+	assert_true(scan_n >= 1, "world_scan ran while enabled")
+
+	-- Disable while idle: frees slabs & stops all recording/scanning/world ingest
+	rw:set_enabled(false)
+	assert_eq(rw:is_enabled(), false, "is_enabled false after disable")
+	assert_eq(tl:memory_bytes(), 0, "ringbuf memory_bytes == 0 after disable")
+	local ps0, wt0, tot0 = tl:counts()
+	assert_eq(ps0 + wt0 + tot0, 0, "ringbuf counts == 0 after disable")
+	assert_eq(rw:get_hud_stats().tracked_count, 0, "tracked_count == 0 after disable")
+
+	local scans_when_off = scan_n
+	assert_eq(rw:record_tick(0.05, 1, ped, ped, false, false, false, false), false, "record_tick skipped while disabled")
+	assert_eq(scan_n, scans_when_off, "world_scan skipped while disabled")
+	assert_eq(rw:on_world_entities({ car }, { npc }, {}, 2, ped), 0, "on_world_entities skipped while disabled")
+	local ok_dis, err_dis = rw:enter(1, ped, ped, false)
+	assert_eq(ok_dis, false, "enter rejected while disabled")
+	assert_eq(err_dis, "rewind_disabled", "enter returns rewind_disabled")
+	rw:post_exit_step(0.5)
+	rw:reset_history("still_disabled")
+	assert_eq(tl:memory_bytes(), 0, "reset_history while disabled does NOT re-allocate buffers")
+
+	-- Re-enable: resumes recording cleanly with fresh lazy buffers
+	rw:set_enabled(true)
+	assert_eq(rw:is_enabled(), true, "is_enabled true after re-enable")
+	assert_eq(rw:record_tick(0.1, 2, ped, ped, false, false, false, false), true, "record_tick resumes after re-enable")
+	assert_true(scan_n > scans_when_off, "world_scan resumes after re-enable")
+	assert_true(tl:memory_bytes() > 0, "ringbuf lazily re-allocated after re-enable")
+
+	-- Record enough to enter rewind, then disable while actively REWINDING
+	rw:on_world_entities({ car }, { npc }, { prop_gf }, 3, ped)
+	for _ = 1, 5 do
+		rw:record_tick(0.05, 2, ped, ped, false, false, false, false)
+	end
+	assert_eq(rw:enter(2, ped, ped, false), true, "entered rewind before disable-mid-rewind")
+	assert_eq(rw:tick(0.05, 1.0), true, "ticked rewind before disable-mid-rewind")
+	assert_eq(w.ents[ped].invincible, true, "player invincible during active rewind")
+	assert_eq(w.ents[npc].blocking_events, true, "npc muted during active rewind")
+	rw:set_enabled(false)
+	assert_eq(rw:is_rewinding(), false, "disable exits active rewind")
+	assert_eq(w.ents[ped].invincible, false, "disable clears player invincibility")
+	assert_near(w.time_scale, 1.0, 1e-6, "disable restores time_scale 1.0")
+	assert_eq(w.ents[car].frozen, false, "disable thaws non-game_frozen car")
+	assert_eq(w.ents[prop_gf].frozen, true, "disable keeps game_frozen prop frozen")
+	assert_eq(w.ents[npc].blocking_events, false, "disable unmutes npc")
+	assert_eq(tl:memory_bytes(), 0, "disable mid-rewind frees ringbuf bytes to 0")
+	assert_eq(rw:get_hud_stats().total_samples, 0, "disable mid-rewind clears total_samples to 0")
+
+	-- Constructing disabled immediately leaves ringbuf released at 0 bytes
+	local tl_off = RingBuf.new({ horizon_s = 15.0, math3d = Math3d })
+	local rw_off = Rewind.new({ natives = Natives, math3d = Math3d, ringbuf = tl_off, cfg = { rewind_enabled = false } })
+	assert_eq(rw_off:is_enabled(), false, "constructed disabled")
+	assert_eq(tl_off:memory_bytes(), 0, "constructed disabled releases ringbuf immediately")
+end)
+
 -- ============================================================================
 -- BOOKMARK & TIMESTOP REGRESSION TESTS
 -- ============================================================================

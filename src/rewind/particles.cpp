@@ -188,6 +188,8 @@ std::unordered_map<uint8_t*, CloudTrack> g_clouds;
 std::unordered_map<uint8_t*, EffectTrack> g_effects;
 std::unordered_map<uint8_t*, HeldEntry> g_held;
 
+std::atomic<bool> g_enabled{true};
+std::atomic<bool> g_hasPendingKills{false};
 std::atomic<double> g_now{0.0};
 std::atomic<double> g_target{0.0};
 std::atomic<bool> g_rewinding{false};
@@ -385,6 +387,9 @@ const CloudFrame* lookupFrameLocked(uint8_t* cloud) noexcept {
 }
 
 void recordCloud(uint8_t* cloud) {
+    if (!g_enabled.load(std::memory_order_acquire)) {
+        return;
+    }
     const auto t0 = std::chrono::steady_clock::now();
     int count = 0;
     const Point* pts = prevFramePoints(cloud, &count);
@@ -392,13 +397,17 @@ void recordCloud(uint8_t* cloud) {
         count = 0;
     }
     count = std::clamp(count, 0, kMaxPoints);
-    g_emitters.fetch_add(1, std::memory_order_relaxed);
-    g_points.fetch_add(count, std::memory_order_relaxed);
 
     const double now = g_now.load(std::memory_order_acquire);
     const uint16_t gen = cloudGeneration(cloud);
 
     rw::mem::CritGuard guard(g_lock);
+    // Re-check under g_lock so disable() cannot race with recording or re-allocation.
+    if (!g_enabled.load(std::memory_order_acquire)) {
+        return;
+    }
+    g_emitters.fetch_add(1, std::memory_order_relaxed);
+    g_points.fetch_add(count, std::memory_order_relaxed);
     CloudTrack& track = g_clouds[cloud];
     if (track.generation != gen) {
         for (const CloudFrame& f : track.frames) {
@@ -435,6 +444,10 @@ void recordCloud(uint8_t* cloud) {
 
 // Flip GPU-only spark/ember/explosion clouds to CPU so they participate in rewind capture.
 uint64_t onMake(uint8_t* rule, uint32_t owner) {
+    auto origFn = reinterpret_cast<MakeFn>(g_makeHook.orig);
+    if (!g_enabled.load(std::memory_order_acquire)) {
+        return origFn != nullptr ? origFn(rule, owner) : 0;
+    }
     if (rule != nullptr && rule[kRuleGpuByteOff] == 1) {
         for (int i = 0; i < 2; ++i) {
             const char* name = fieldAt<const char*>(rule, kRuleNamesOff + static_cast<size_t>(i) * sizeof(const char*));
@@ -447,7 +460,6 @@ uint64_t onMake(uint8_t* rule, uint32_t owner) {
             }
         }
     }
-    auto origFn = reinterpret_cast<MakeFn>(g_makeHook.orig);
     return origFn != nullptr ? origFn(rule, owner) : 0;
 }
 
@@ -455,10 +467,44 @@ void onEffect(uint8_t* effect, float dt, void* a, void* b) {
     bool shouldKill = false;
     bool shouldStop = false;
 
+    if (!g_enabled.load(std::memory_order_acquire)) {
+        // Drain any effects that were held before disable so engine pool slots are returned promptly.
+        if (effect != nullptr && g_hasPendingKills.load(std::memory_order_acquire)) {
+            rw::mem::CritGuard guard(g_lock);
+            const auto heldIt = g_held.find(effect);
+            if (heldIt != g_held.end() && heldIt->second.evict) {
+                shouldKill = true;
+                g_held.erase(heldIt);
+                if (g_held.empty()) {
+                    std::unordered_map<uint8_t*, HeldEntry>().swap(g_held);
+                    g_hasPendingKills.store(false, std::memory_order_release);
+                }
+            }
+        }
+        if (shouldKill && g_game != nullptr) {
+            reinterpret_cast<EffectCallFn>(g_game + kKillRva)(effect);
+        }
+        auto origFn = reinterpret_cast<EffectFn>(g_effectHook.orig);
+        if (origFn != nullptr) {
+            origFn(effect, dt, a, b);
+        }
+        return;
+    }
+
     if (effect != nullptr) {
         const uint16_t gen = effectGeneration(effect);
         rw::mem::CritGuard guard(g_lock);
-        if (g_rewinding.load(std::memory_order_acquire)) {
+        if (!g_enabled.load(std::memory_order_acquire)) {
+            const auto heldIt = g_held.find(effect);
+            if (heldIt != g_held.end() && heldIt->second.evict) {
+                shouldKill = true;
+                g_held.erase(heldIt);
+                if (g_held.empty()) {
+                    std::unordered_map<uint8_t*, HeldEntry>().swap(g_held);
+                    g_hasPendingKills.store(false, std::memory_order_release);
+                }
+            }
+        } else if (g_rewinding.load(std::memory_order_acquire)) {
             dt = 0.0f;
             const auto it = g_effects.find(effect);
             if (it != g_effects.end() && it->second.generation == gen) {
@@ -537,11 +583,32 @@ void onEffect(uint8_t* effect, float dt, void* a, void* b) {
 }
 
 void onDestroy(uint8_t* effect) {
+    if (!g_enabled.load(std::memory_order_acquire)) {
+        if (effect != nullptr && g_hasPendingKills.load(std::memory_order_acquire)) {
+            rw::mem::CritGuard guard(g_lock);
+            g_held.erase(effect);
+            if (g_held.empty()) {
+                std::unordered_map<uint8_t*, HeldEntry>().swap(g_held);
+                g_hasPendingKills.store(false, std::memory_order_release);
+            }
+        }
+        auto origFn = reinterpret_cast<EffectCallFn>(g_destroyHook.orig);
+        if (origFn != nullptr) {
+            origFn(effect);
+        }
+        return;
+    }
     if (effect != nullptr) {
         rw::mem::CritGuard guard(g_lock);
-        if (g_rewinding.load(std::memory_order_acquire)) {
+        if (!g_enabled.load(std::memory_order_acquire)) {
+            g_held.erase(effect);
+            if (g_held.empty()) {
+                std::unordered_map<uint8_t*, HeldEntry>().swap(g_held);
+                g_hasPendingKills.store(false, std::memory_order_release);
+            }
+        } else if (g_rewinding.load(std::memory_order_acquire)) {
             return;
-        }
+        } else {
         const double now = g_now.load(std::memory_order_acquire);
         const auto heldIt = g_held.find(effect);
         const auto effIt = g_effects.find(effect);
@@ -592,6 +659,7 @@ void onDestroy(uint8_t* effect) {
                 g_effects.erase(effect);
             }
         }
+        }
     }
 
     auto origFn = reinterpret_cast<EffectCallFn>(g_destroyHook.orig);
@@ -601,7 +669,7 @@ void onDestroy(uint8_t* effect) {
 }
 
 void onSpawn(uint8_t* cloud, void* effect, float dt, bool paused) {
-    if (!g_rewinding.load(std::memory_order_acquire)) {
+    if (!g_enabled.load(std::memory_order_acquire) || !g_rewinding.load(std::memory_order_acquire)) {
         auto origFn = reinterpret_cast<SpawnFn>(g_spawnHook.orig);
         if (origFn != nullptr) {
             origFn(cloud, effect, dt, paused);
@@ -621,6 +689,13 @@ void onSpawn(uint8_t* cloud, void* effect, float dt, bool paused) {
 }
 
 void onUpdate(uint8_t* cloud, void* effect, void* scratch, float dt) {
+    if (!g_enabled.load(std::memory_order_acquire)) {
+        auto origFn = reinterpret_cast<UpdateFn>(g_updateHook.orig);
+        if (origFn != nullptr) {
+            origFn(cloud, effect, scratch, dt);
+        }
+        return;
+    }
     if (!g_rewinding.load(std::memory_order_acquire)) {
         recordCloud(cloud);
         auto origFn = reinterpret_cast<UpdateFn>(g_updateHook.orig);
@@ -665,7 +740,7 @@ void onUpdate(uint8_t* cloud, void* effect, void* scratch, float dt) {
 }
 
 void onBirth(uint8_t* cloud, void* effect, void* scratch, float dt) {
-    if (!g_rewinding.load(std::memory_order_acquire)) {
+    if (!g_enabled.load(std::memory_order_acquire) || !g_rewinding.load(std::memory_order_acquire)) {
         auto origFn = reinterpret_cast<UpdateFn>(g_birthHook.orig);
         if (origFn != nullptr) {
             origFn(cloud, effect, scratch, dt);
@@ -765,9 +840,10 @@ void uninstall() {
     g_spawnHook.remove();
 
     rw::mem::CritGuard guard(g_lock);
-    g_clouds.clear();
-    g_effects.clear();
-    g_held.clear();
+    std::unordered_map<uint8_t*, CloudTrack>().swap(g_clouds);
+    std::unordered_map<uint8_t*, EffectTrack>().swap(g_effects);
+    std::unordered_map<uint8_t*, HeldEntry>().swap(g_held);
+    g_hasPendingKills.store(false, std::memory_order_release);
     g_bytes = 0;
     g_worstMs = 0.0;
     g_last = Stats{};
@@ -786,11 +862,64 @@ bool isInstalled() noexcept {
     return g_makeHook.active;
 }
 
+void setEnabled(bool enabled) noexcept {
+    if (enabled) {
+        if (g_enabled.load(std::memory_order_acquire)) {
+            return;
+        }
+        {
+            rw::mem::CritGuard guard(g_lock);
+            std::unordered_map<uint8_t*, CloudTrack>().swap(g_clouds);
+            std::unordered_map<uint8_t*, EffectTrack>().swap(g_effects);
+            g_bytes = 0;
+            g_worstMs = 0.0;
+            g_last = Stats{};
+            g_hasPendingKills.store(!g_held.empty(), std::memory_order_release);
+        }
+        g_enabled.store(true, std::memory_order_release);
+        return;
+    }
+
+    g_rewinding.store(false, std::memory_order_release);
+    g_enabled.store(false, std::memory_order_release);
+    rw::mem::CritGuard guard(g_lock);
+    std::unordered_map<uint8_t*, CloudTrack>().swap(g_clouds);
+    std::unordered_map<uint8_t*, EffectTrack>().swap(g_effects);
+    for (auto& kv : g_held) {
+        kv.second.since = -kHistorySec * 2.0;
+        kv.second.evict = true;
+    }
+    if (g_held.empty()) {
+        std::unordered_map<uint8_t*, HeldEntry>().swap(g_held);
+        g_hasPendingKills.store(false, std::memory_order_release);
+    } else {
+        g_hasPendingKills.store(true, std::memory_order_release);
+    }
+    g_bytes = 0;
+    g_worstMs = 0.0;
+    g_last = Stats{};
+    g_now.store(0.0, std::memory_order_release);
+    g_target.store(0.0, std::memory_order_release);
+    g_emitters.store(0, std::memory_order_relaxed);
+    g_points.store(0, std::memory_order_relaxed);
+    g_gpu.store(0, std::memory_order_relaxed);
+    g_restored.store(0, std::memory_order_relaxed);
+    g_clipped.store(0, std::memory_order_relaxed);
+    g_evicted.store(0, std::memory_order_relaxed);
+}
+
+bool isEnabled() noexcept {
+    return g_enabled.load(std::memory_order_acquire);
+}
+
 bool isRewinding() noexcept {
     return g_rewinding.load(std::memory_order_acquire);
 }
 
 void clock(double now) {
+    if (!g_enabled.load(std::memory_order_acquire)) {
+        return;
+    }
     rw::mem::CritGuard guard(g_lock);
     const bool rewinding = g_rewinding.load(std::memory_order_acquire);
     if (!rewinding) {
@@ -838,6 +967,9 @@ void clock(double now) {
 }
 
 void rewindTo(double target) {
+    if (!g_enabled.load(std::memory_order_acquire)) {
+        return;
+    }
     g_target.store(target, std::memory_order_release);
     g_rewinding.store(true, std::memory_order_release);
 }

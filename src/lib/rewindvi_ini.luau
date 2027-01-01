@@ -7,20 +7,20 @@ local M = {}
 local UTF8_BOM = "\239\187\191"
 
 local KEYBIND_FIELDS = {
-	{ ini = "menu", cfg = "key_menu" },
-	{ ini = "freeze", cfg = "key_freeze" },
-	{ ini = "slowmo", cfg = "key_slowmo" },
-	{ ini = "slowmo_down", cfg = "key_slowmo_down" },
-	{ ini = "slowmo_up", cfg = "key_slowmo_up" },
-	{ ini = "rewind", cfg = "key_rewind" },
-	{ ini = "rewind_down", cfg = "key_speed_down", alias = "speed_down" },
-	{ ini = "rewind_up", cfg = "key_speed_up", alias = "speed_up" },
-	{ ini = "bm_save", cfg = "key_bm_save" },
-	{ ini = "bm_restore", cfg = "key_bm_restore" },
-	{ ini = "vel_toggle", cfg = "key_vel_toggle" },
-	{ ini = "dev_hud", cfg = "key_dev_hud" },
-	{ ini = "panic", cfg = "key_panic" },
-	{ ini = "shift", cfg = "key_shift" },
+	{ ini = "menu", cfg = "key_menu", action = "menu" },
+	{ ini = "freeze", cfg = "key_freeze", action = "freeze" },
+	{ ini = "slowmo", cfg = "key_slowmo", action = "slowmo" },
+	{ ini = "slowmo_down", cfg = "key_slowmo_down", action = "slowmo_down" },
+	{ ini = "slowmo_up", cfg = "key_slowmo_up", action = "slowmo_up" },
+	{ ini = "rewind", cfg = "key_rewind", action = "rewind" },
+	{ ini = "rewind_down", cfg = "key_speed_down", action = "rewind_down", alias = "speed_down" },
+	{ ini = "rewind_up", cfg = "key_speed_up", action = "rewind_up", alias = "speed_up" },
+	{ ini = "bm_save", cfg = "key_bm_save", action = "bm_save" },
+	{ ini = "bm_restore", cfg = "key_bm_restore", action = "bm_restore" },
+	{ ini = "vel_toggle", cfg = "key_vel_toggle", action = "vel_toggle" },
+	{ ini = "dev_hud", cfg = "key_dev_hud", action = "dev_hud" },
+	{ ini = "panic", cfg = "key_panic", action = "panic" },
+	{ ini = "shift", cfg = "key_shift", action = "shift" },
 }
 
 local GAMEPAD_FIELDS = {
@@ -246,7 +246,10 @@ local function fmt_float_clean(v: any, fallback: number): string
 	return s
 end
 
-local function fmt_key(val: any, keys_mod: any): string
+local function fmt_key(val: any, keys_mod: any, mods: any?): string
+	if keys_mod ~= nil and type(keys_mod.format_key_bind) == "function" then
+		return keys_mod.format_key_bind(val, mods)
+	end
 	if keys_mod ~= nil and type(keys_mod.vk_to_name) == "function" then
 		return keys_mod.vk_to_name(val)
 	end
@@ -389,15 +392,12 @@ function M.serialize(cfg: any, keys_mod: any?, extras: any?): string
 	lines[#lines + 1] = "restore_meter_on_exit = " .. fmt_bool(c.restore_meter_on_exit, true)
 	append_extra_keys(lines, extra_keys, "slowmo")
 
-	local rw_anim_raw = if type(c.rewind_anim_mode) == "string" then string.lower(trim(c.rewind_anim_mode)) else "kinematic_vel"
-	local rw_anim_mode = if rw_anim_raw == "frozen" then "frozen" else "kinematic_vel"
-
 	lines[#lines + 1] = ""
 	lines[#lines + 1] = "[Rewind]"
 	lines[#lines + 1] = "speeds = " .. fmt_speeds(c.rewind_speeds)
 	lines[#lines + 1] = "speed_idx = " .. fmt_int(c.rewind_speed_idx, 2)
 	lines[#lines + 1] = "horizon_s = " .. fmt_float_clean(c.rewind_horizon_s, 15.0)
-	lines[#lines + 1] = "anim_mode = " .. rw_anim_mode
+	lines[#lines + 1] = "enabled = " .. fmt_bool(c.rewind_enabled, true)
 	append_extra_keys(lines, extra_keys, "rewind")
 
 	lines[#lines + 1] = ""
@@ -417,9 +417,11 @@ function M.serialize(cfg: any, keys_mod: any?, extras: any?): string
 
 	lines[#lines + 1] = ""
 	lines[#lines + 1] = "[Keybinds]"
+	local kmods = if type(c.key_mods) == "table" then c.key_mods else nil
 	for i = 1, #KEYBIND_FIELDS do
 		local f = KEYBIND_FIELDS[i]
-		lines[#lines + 1] = f.ini .. " = " .. fmt_key(c[f.cfg], keys_mod)
+		local mods = if kmods ~= nil then kmods[f.action] else 0
+		lines[#lines + 1] = f.ini .. " = " .. fmt_key(c[f.cfg], keys_mod, mods)
 	end
 	append_extra_keys(lines, extra_keys, "keybinds")
 
@@ -771,6 +773,10 @@ function M.apply_to_config(ini_text: any, base_cfg: any, keys_mod: any?): (any, 
 				cfg.rewind_horizon_s = v
 			end
 		end
+		apply_bool(rw, "enabled", "rewind_enabled", cfg, "rewind_enabled", "[Rewind].enabled", warnings, seen)
+		if rw.rewind_enabled ~= nil then
+			seen.rewind_enabled = true
+		end
 		-- Silently ignore legacy mode / rewind_mode (removed in unified rewind) with zero warnings/extras.
 		if rw.mode ~= nil then
 			seen.mode = true
@@ -778,14 +784,12 @@ function M.apply_to_config(ini_text: any, base_cfg: any, keys_mod: any?): (any, 
 		if rw.rewind_mode ~= nil then
 			seen.rewind_mode = true
 		end
-		local ram_raw = pick_raw(rw, { "anim_mode", "rewind_anim_mode" }, seen)
-		if ram_raw ~= nil then
-			local low = string.lower(trim(ram_raw))
-			if low == "kinematic_vel" or low == "frozen" then
-				cfg.rewind_anim_mode = low
-			else
-				warnings[#warnings + 1] = string.format("[Rewind].anim_mode: invalid value '%s'", ram_raw)
-			end
+		-- Silently ignore legacy anim_mode / rewind_anim_mode (removed stub) with zero warnings/extras.
+		if rw.anim_mode ~= nil then
+			seen.anim_mode = true
+		end
+		if rw.rewind_anim_mode ~= nil then
+			seen.rewind_anim_mode = true
 		end
 		warn_unknown_keys("rewind", rw, seen, warnings, extras.keys)
 	end
@@ -852,13 +856,20 @@ function M.apply_to_config(ini_text: any, base_cfg: any, keys_mod: any?): (any, 
 	local kb = sections.keybinds
 	if kb ~= nil then
 		local seen: { [string]: boolean } = {}
+		local kmods_tbl: { [string]: number } = if type(cfg.key_mods) == "table" then cfg.key_mods else {}
+		cfg.key_mods = kmods_tbl
 		for i = 1, #KEYBIND_FIELDS do
 			local f = KEYBIND_FIELDS[i]
 			local lookup = if f.alias ~= nil then { f.ini, f.alias } else { f.ini }
 			local raw = pick_raw(kb, lookup, seen)
 			if raw ~= nil then
 				local vk: number? = nil
-				if keys_mod ~= nil and type(keys_mod.name_to_vk) == "function" then
+				local mods = 0
+				if keys_mod ~= nil and type(keys_mod.parse_key_bind) == "function" then
+					local pvk, pmods = keys_mod.parse_key_bind(raw)
+					vk = pvk
+					mods = pmods or 0
+				elseif keys_mod ~= nil and type(keys_mod.name_to_vk) == "function" then
 					vk = keys_mod.name_to_vk(raw)
 				else
 					local low = string.lower(trim(raw))
@@ -880,6 +891,11 @@ function M.apply_to_config(ini_text: any, base_cfg: any, keys_mod: any?): (any, 
 					warnings[#warnings + 1] = string.format("[Keybinds].%s: disallowed VK 0x%02X ('%s')", f.ini, vk, raw)
 				else
 					cfg[f.cfg] = vk
+					if vk > 0 and mods > 0 then
+						kmods_tbl[f.action] = mods
+					else
+						kmods_tbl[f.action] = nil
+					end
 				end
 			end
 		end

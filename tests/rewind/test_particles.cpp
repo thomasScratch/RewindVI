@@ -503,6 +503,39 @@ int main() {
     check("makeCloud flips spark/exp rule to CPU and leaves rain on GPU",
           makeCloud(sparks, 0) == 0 && makeCloud(rain, 0) == 1 && makeCloud(nullptr, 0) == 9);
 
+    // 7. setEnabled(false) clears/frees history, drains held effects, and passes hooks straight through;
+    //    setEnabled(true) resumes recording cleanly from empty history.
+    {
+        const int killedBefore = g_killed;
+        const int destroyedBeforeDis = g_destroyed;
+        particles::setEnabled(false);
+        check("setEnabled(false) clears stats and disables module",
+              !particles::isEnabled() && !particles::isRewinding() &&
+              particles::stats().bytes == 0 && particles::stats().kept == 0);
+
+        sparks[0x80] = 1;
+        check("disabled makeCloud passes through without flipping GPU byte",
+              makeCloud(sparks, 0) == 1 && sparks[0x80] == 1);
+
+        // Held effect from section 5 is evicted/killed on next onEffect while disabled.
+        updateEff(rich, 0.04f, nullptr, nullptr);
+        check("disabled onEffect kills previously held effect", g_killed == killedBefore + 1);
+        destroyEff(rich);
+        check("disabled onDestroy passes straight through", g_destroyed == destroyedBeforeDis + 1);
+
+        // Cloud updates while disabled must not record or allocate.
+        particles::clock(300.0);
+        runFrame(cloud, 0.04f);
+        check("disabled onUpdate records zero bytes", particles::stats().bytes == 0);
+
+        particles::setEnabled(true);
+        particles::clock(301.0);
+        runFrame(cloud, 0.04f);
+        particles::clock(301.1);
+        check("re-enabled particles resume fresh recording",
+              particles::isEnabled() && particles::stats().kept == 1 && particles::stats().bytes > 0);
+    }
+
     particles::clear();
     particles::uninstall();
     check("uninstall clears installed state", !particles::isInstalled() && !particles::isRewinding());

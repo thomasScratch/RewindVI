@@ -78,6 +78,7 @@ local DEFAULTS = {
 	key_dev_hud = 0, -- None (legacy Shift+End)
 	key_panic = 0x2E, -- Delete
 	key_shift = 0x10, -- Shift
+	key_mods = {} :: { [string]: number }, -- optional modifier bitmasks (1=Shift, 2=Ctrl, 4=Alt) keyed by KEY_ACTIONS.action
 
 	-- Gamepad binds (ALL { string } arrays; {} = unbound; avoids VISE/ViceMenu/Drug/WebSwing/VI Emotes)
 	pad_menu = { "LB", "RS" },
@@ -98,7 +99,7 @@ local DEFAULTS = {
 	rewind_speeds = { 0.5, 1.0, 2.0, 4.0 },
 	rewind_speed_idx = 2, -- 1.0x
 	rewind_horizon_s = 15.0, -- 2.0..60.0 s unified per-entity timeline horizon
-	rewind_anim_mode = "kinematic_vel", -- "kinematic_vel" | "frozen"
+	rewind_enabled = true, -- false disables Rewind and frees ringbuf/native memory
 
 	-- Slow-Mo (user prompt overrides AGENTS.md: "timescale" default for persistent variable speed)
 	slowmo_backend = "timescale", -- "timescale" | "focus"
@@ -339,6 +340,42 @@ local function sanitize_config(raw: any, keys_mod: any?): any
 	cfg.key_panic = sanitize_vk(raw.key_panic, DEFAULTS.key_panic, true, keys_mod)
 	cfg.key_shift = sanitize_vk(raw.key_shift, DEFAULTS.key_shift, true, keys_mod)
 
+	-- Optional keyboard modifier bitmasks (1=Shift, 2=Ctrl, 4=Alt) keeping cfg.key_* numeric VKs intact.
+	local km_out: { [string]: number } = {}
+	if type(raw.key_mods) == "table" then
+		local action_to_cfg = {
+			menu = "key_menu",
+			freeze = "key_freeze",
+			slowmo = "key_slowmo",
+			slowmo_down = "key_slowmo_down",
+			slowmo_up = "key_slowmo_up",
+			rewind = "key_rewind",
+			rewind_down = "key_speed_down",
+			rewind_up = "key_speed_up",
+			bm_save = "key_bm_save",
+			bm_restore = "key_bm_restore",
+			vel_toggle = "key_vel_toggle",
+			dev_hud = "key_dev_hud",
+			panic = "key_panic",
+			shift = "key_shift",
+		}
+		for act, ckey in pairs(action_to_cfg) do
+			local rv = raw.key_mods[act]
+			local vk = cfg[ckey]
+			if type(vk) == "number" and vk > 0 and is_finite_num(rv) then
+				local m = math.floor(rv)
+				local clean_m = 0
+				if (m % 2) == 1 and vk ~= 0x10 then clean_m += 1 end
+				if (math.floor(m / 2) % 2) == 1 and vk ~= 0x11 then clean_m += 2 end
+				if (math.floor(m / 4) % 2) == 1 and vk ~= 0x12 then clean_m += 4 end
+				if clean_m > 0 then
+					km_out[act] = clean_m
+				end
+			end
+		end
+	end
+	cfg.key_mods = km_out
+
 	-- Gamepad binds (ALL { string } arrays; legacy single-string auto-migrated)
 	cfg.pad_menu = sanitize_pad_combo(raw.pad_menu, DEFAULTS.pad_menu, keys_mod)
 	cfg.pad_freeze = sanitize_pad_combo(raw.pad_freeze, DEFAULTS.pad_freeze, keys_mod)
@@ -366,11 +403,8 @@ local function sanitize_config(raw: any, keys_mod: any?): any
 	cfg.rewind_speeds = sanitize_speeds(raw.rewind_speeds, DEFAULTS.rewind_speeds)
 	cfg.rewind_speed_idx = clamp_int(raw.rewind_speed_idx, 1, #cfg.rewind_speeds, DEFAULTS.rewind_speed_idx)
 	cfg.rewind_horizon_s = clamp_num(raw.rewind_horizon_s, 2.0, 60.0, DEFAULTS.rewind_horizon_s)
-	if type(raw.rewind_anim_mode) == "string" then
-		local ram = string.lower(trim(raw.rewind_anim_mode))
-		if ram == "kinematic_vel" or ram == "frozen" then
-			cfg.rewind_anim_mode = ram
-		end
+	if type(raw.rewind_enabled) == "boolean" then
+		cfg.rewind_enabled = raw.rewind_enabled
 	end
 
 	-- Slow-Mo settings + legacy timescale_factor migration

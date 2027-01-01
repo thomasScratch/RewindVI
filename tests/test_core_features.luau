@@ -56,6 +56,8 @@ do
 	assert_eq(d.ui_mode, "vicemenu", "default ui_mode is vicemenu")
 	assert_eq(d.experimental, "off", "default experimental is off (gates world_only Time Stop only)")
 	assert_eq(d.rewind_mode, nil, "rewind_mode removed")
+	assert_eq(d.rewind_anim_mode, nil, "rewind_anim_mode removed")
+	assert_eq(d.rewind_enabled, true, "default rewind_enabled is true")
 	assert_eq(d.world_stream_enabled, nil, "world_stream_enabled removed")
 	assert_near(d.rewind_horizon_s, 15.0, 1e-6, "default rewind_horizon_s is 15.0")
 	assert_eq(d.world_max_entities, 48, "default world_max_entities is 48")
@@ -69,12 +71,15 @@ do
 	assert_true(string.find(ini_txt :: string, "[General]\nui_mode = vicemenu\n", 1, true) ~= nil, "ui_mode serialized under [General]")
 	assert_true(string.find(ini_txt :: string, "horizon_s = 15.0", 1, true) ~= nil, "horizon_s serialized under [Rewind]")
 	assert_eq(string.find(ini_txt :: string, "world_stream_enabled", 1, true), nil, "world_stream_enabled absent from INI")
-	assert_eq(string.find(ini_txt :: string, "[Rewind]\nspeeds = 0.5, 1.0, 2.0, 4.0\nspeed_idx = 2\nhorizon_s = 15.0\n", 1, true) ~= nil, true, "unified [Rewind] section has no mode key")
+	assert_eq(string.find(ini_txt :: string, "anim_mode", 1, true), nil, "anim_mode absent from INI")
+	assert_eq(string.find(ini_txt :: string, "[Rewind]\nspeeds = 0.5, 1.0, 2.0, 4.0\nspeed_idx = 2\nhorizon_s = 15.0\nenabled = true\n", 1, true) ~= nil, true, "unified [Rewind] section has enabled and no mode/anim_mode key")
 
 	-- Legacy INI keys load cleanly without error/warning and are not re-serialized
-	local leg_cfg, leg_w = Config.apply_ini_text("[General]\nworld_stream_enabled = false\n[Rewind]\nmode = player\n", d, Keys)
+	local leg_cfg, leg_w = Config.apply_ini_text("[General]\nworld_stream_enabled = false\n[Rewind]\nmode = player\nanim_mode = frozen\nrewind_anim_mode = frozen\nenabled = false\n", d, Keys)
 	assert_eq(#(leg_w :: { string }), 0, "legacy rewind keys load with 0 warnings")
 	assert_eq(leg_cfg.rewind_mode, nil, "legacy mode dropped")
+	assert_eq(leg_cfg.rewind_anim_mode, nil, "legacy anim_mode dropped")
+	assert_eq(leg_cfg.rewind_enabled, false, "enabled = false loaded")
 	assert_eq(leg_cfg.world_stream_enabled, nil, "legacy world_stream_enabled dropped")
 	Config.clear_ini_extras()
 
@@ -87,11 +92,17 @@ do
 	assert_eq(#(w_b :: { string }), 1, "warning emitted for invalid ui_mode")
 
 	local m = Menu.new({ cfg = d, keys = Keys, config = Config, auto_attach = false })
+	local saw_rw_enabled = false
 	for i = 1, #m.rows do
 		assert_true(m.rows[i].key ~= "ui_mode", "native menu has no ui_mode row")
+		assert_true(m.rows[i].key ~= "rewind_anim_mode", "native menu has no rewind_anim_mode row")
 		assert_true(m.rows[i].key ~= "rewind_mode", "native menu has no rewind_mode row")
 		assert_true(m.rows[i].key ~= "world_stream_enabled", "native menu has no world_stream_enabled row")
+		if m.rows[i].key == "rewind_enabled" then
+			saw_rw_enabled = true
+		end
 	end
+	assert_true(saw_rw_enabled, "native menu has rewind_enabled row")
 
 	cfg_env.require = orig_req
 end
@@ -200,6 +211,19 @@ do
 	local wiped, _ = Config.apply_ini_text("[Keybinds]\nmenu = None\npanic = None\n[Gamepad]\nmenu = None\npanic = None\n", d, Keys)
 	assert_eq(wiped.key_menu, 0xDC, "anti-lockout restored key_menu")
 	assert_eq(wiped.key_panic, 0x2E, "anti-lockout restored key_panic")
+
+	-- Keyboard combo persistence (key_mods) across Config.export_ini/apply_ini_text & sanitize
+	local combo_src = Config.reset_defaults()
+	combo_src.key_bm_save = 0x24
+	combo_src.key_mods = { bm_save = Keys.KB_MOD_SHIFT, rewind = Keys.KB_MOD_CTRL }
+	local combo_ini, combo_err = Config.export_ini(combo_src, Keys)
+	assert_eq(combo_err, nil, "export_ini with key_mods ok")
+	local combo_rt, combo_w = Config.apply_ini_text(combo_ini :: string, Config.reset_defaults(), Keys)
+	assert_eq(#(combo_w :: { string }), 0, "no warnings for key_mods round-trip")
+	assert_eq(combo_rt.key_bm_save, 0x24, "Shift+Home vk preserved")
+	assert_eq(combo_rt.key_mods.bm_save, Keys.KB_MOD_SHIFT, "Shift+Home mod preserved")
+	assert_eq(combo_rt.key_mods.rewind, Keys.KB_MOD_CTRL, "Ctrl+T mod preserved")
+	assert_eq(Config.sanitize({ key_slowmo = 0x12, key_mods = { slowmo = Keys.KB_MOD_ALT } }).key_mods.slowmo, nil, "self-modifier bit stripped")
 
 	-- Custom INI keys survive reset/save round-trip via extras
 	local _, _ = Config.apply_ini_text("[General]\nui_mode = vicemenu\ncustom_flag = 1\n", d, Keys)

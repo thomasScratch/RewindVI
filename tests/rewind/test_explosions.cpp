@@ -235,6 +235,37 @@ int main() {
         check("fire-check detour installed", false);
     }
 
+    // 4. setEnabled(false) releases state and passes update/fire-check hooks straight through.
+    {
+        explosions::rewind();
+        explosions::setEnabled(false);
+        check("setEnabled(false) exits rewind and disables module",
+              !explosions::isEnabled() && !explosions::isRewinding());
+        const int updBefore = g_updates;
+        leftMs(a) = 500;
+        g_updateDetour(a, 0.1f, 0);
+        check("disabled onUpdate passes through untouched", g_updates == updBefore + 1 && leftMs(a) == 400);
+        if (g_fireDetour != nullptr) {
+            static uint8_t nonPed[0x100]{};
+            *reinterpret_cast<uint32_t*>(nonPed + 0x9C) = 1u;
+            const int origBefore = g_fireOrigCalls;
+            const int relBefore = g_attachReleased;
+            check("disabled fire-check passes straight through",
+                  g_fireDetour(nullptr, nonPed) && g_fireOrigCalls == origBefore + 1 &&
+                  g_attachReleased == relBefore);
+        }
+        Vector3 tmpMarks[2]{};
+        check("disabled lit returns 0 and resume returns 0",
+              explosions::lit(0.0, tmpMarks, 2) == 0 && explosions::resume(0.0) == 0);
+        explosions::setEnabled(true);
+        explosions::clock(20.0);
+        leftMs(c) = 800;
+        g_updateDetour(c, 0.1f, 2);
+        explosions::rewind();
+        check("re-enabled explosions track fresh history",
+              explosions::isEnabled() && explosions::lit(19.0, tmpMarks, 2) == 1);
+    }
+
     explosions::uninstall();
     check("uninstall clears state", !explosions::isInstalled() && explosions::crashesAvoided() == 0);
 

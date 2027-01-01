@@ -41,7 +41,6 @@ local TELEM_RING_CAP = 128
 local CAPTURE_TIMEOUT_S = 5.0
 -- Experimental opt-in (config-only: [General] experimental = done enables world_only Time Stop).
 local experimental_enabled = false
-local REWIND_ENABLED = true
 
 -- RWVI_TELEM_V1 flag / mode_flag / FSM constants (#8, matches rewindvi_ini_bridge.c)
 local RWVI_TF_LUAU_ATTACHED = 1
@@ -81,6 +80,7 @@ end
 
 local MENU_ACTION_BOOL_KEYS: { [string]: boolean } = {
 	dev_hud_visible = true,
+	rewind_enabled = true,
 	slowmo_keep_on_action = true,
 	preserve_velocity = true,
 	time_stop_freeze_world = true,
@@ -534,6 +534,12 @@ local function copy_cfg_in_place(dst: any, src: any)
 				for i = #v + 1, #arr do
 					arr[i] = nil
 				end
+			elseif k == "key_mods" then
+				local km: { [string]: number } = {}
+				for ak, av in pairs(v) do
+					km[ak] = av
+				end
+				dst[k] = km
 			else
 				local cp: { any } = {}
 				for i = 1, #v do
@@ -619,8 +625,8 @@ if vise ~= nil and type(vise.hot) == "table" and type(vise.hot.take) == "functio
 				cfg.rewind_speed_idx = idx
 			end
 		end
-		if kept.rewind_anim_mode == "kinematic_vel" or kept.rewind_anim_mode == "frozen" then
-			cfg.rewind_anim_mode = kept.rewind_anim_mode
+		if type(kept.rewind_enabled) == "boolean" then
+			cfg.rewind_enabled = kept.rewind_enabled
 		end
 		if type(kept.experimental) == "string" and string.lower(kept.experimental) == "done" then
 			cfg.experimental = "done"
@@ -724,15 +730,40 @@ local was_vicemenu_open = false
 local alt_slowmo_guard = { active = false, start_s = 0.0, dirty = false, wait_release = false, held_before = {} }
 local vm_capture = {
 	active = false,
+	mode = "", -- "kb" | "pad"
 	action = "",
 	cfg_key = "",
 	start_s = 0.0,
 	deadline_s = 0.0,
+	min_arm_s = 0.0,
 	wait_release = true,
+	pending_mod_vk = 0,
+	pending_mods = 0,
+	last_prompt = "",
+	grace_active = false,
+	grace_until_s = -1.0,
 	pad_len = 0,
 	pad_btns = { "", "", "" },
 	pad_seen = {} :: { [string]: boolean },
+	kb_prev = {} :: { [string]: boolean },
+	kb_down = {} :: { [string]: boolean },
+	kb_edge = {} :: { [string]: boolean },
+	kb_meta = {} :: { [string]: any },
+	get_mods = nil :: any,
+	set_mods = nil :: any,
+	start_kb = nil :: any,
+	clear_kb = nil :: any,
+	eval_combos = nil :: any,
+	key_hit = nil :: any,
+	key_down_b = nil :: any,
 }
+for i = 1, #KEY_ACTION_META do
+	local m = KEY_ACTION_META[i]
+	vm_capture.kb_meta[m.action] = m
+	vm_capture.kb_prev[m.action] = false
+	vm_capture.kb_down[m.action] = false
+	vm_capture.kb_edge[m.action] = false
+end
 local MENU_NAV_CLEAR_VKS: { [number]: boolean } = {
 	[0x08] = true, -- Backspace
 	[0x0D] = true, -- Enter
@@ -787,7 +818,7 @@ local hud_snap = {
 	world_count = 0,
 	world_sec = 0.0,
 	sparse_count = 0,
-	rewind_enabled = REWIND_ENABLED,
+	rewind_enabled = (cfg.rewind_enabled == true),
 	time_stop_mode = ts:get_mode(),
 	ts_frozen_veh = 0,
 	ts_frozen_ped = 0,
@@ -967,7 +998,7 @@ local function send_native_rw_config()
 		return
 	end
 	rw_cmd_cfg.standalone_input = false
-	rw_cmd_cfg.enabled = REWIND_ENABLED
+	rw_cmd_cfg.enabled = (cfg.rewind_enabled == true)
 	rw_cmd_cfg.speed = rw:get_speed_mult()
 	rw_cmd_cfg.horizon_s = tonumber(cfg.rewind_horizon_s) or 15.0
 	rw_cmd_cfg.audio = true
@@ -1108,31 +1139,148 @@ local function would_lock_out_pad(cfg_key: string, new_combo: any): boolean
 	return false
 end
 
-local function notify_kb_conflict(action: string, vk: number)
-	if vk == 0 then
-		return
+vm_capture.get_mods = function(action: string): number
+	if type(cfg.key_mods) ~= "table" then
+		return 0
 	end
-	local conflicts = keys_mod.find_key_conflicts(cfg)
-	local list = conflicts[action]
-	if type(list) == "table" and #list > 0 then
-		toast(string.format("Key conflict: %s (%s)", keys_mod.vk_to_name(vk), table.concat(list, ",")), 3.0)
+	return keys_mod.normalize_key_mods(cfg.key_mods[action])
+end
+
+vm_capture.set_mods = function(action: string, mods: number)
+	if type(cfg.key_mods) ~= "table" then
+		cfg.key_mods = {}
+	end
+	local m = keys_mod.normalize_key_mods(mods)
+	cfg.key_mods[action] = if m > 0 then m else nil
+end
+
+local function notify_kb_conflict(action: string, vk: number, ok_s: boolean?)
+	local lbl = keys_mod.format_key_bind(vk, vm_capture.get_mods(action))
+	local msg = if vk == 0 then ("Bind cleared: " .. action) else string.format("Bind changed: %s -> %s", action, lbl)
+	if vk ~= 0 then
+		local conflicts = keys_mod.find_key_conflicts(cfg)
+		local list = conflicts[action]
+		if type(list) == "table" and #list > 0 then
+			msg ..= " (conflict: " .. table.concat(list, ",") .. ")"
+		end
+	end
+	if ok_s == false then
+		msg ..= " (save FAILED!)"
+	end
+	toast(msg, 3.0)
+end
+
+local function notify_pad_conflict(action: string, combo: any, ok_s: boolean?)
+	local empty = is_pad_combo_empty(combo)
+	local msg = if empty then ("Bind cleared: " .. action) else string.format("Bind changed: %s -> %s", action, keys_mod.format_pad_combo(combo))
+	if not empty then
+		local conflicts = keys_mod.find_pad_conflicts(cfg)
+		local list = conflicts[action]
+		if type(list) == "table" and #list > 0 then
+			msg ..= " (conflict: " .. table.concat(list, ",") .. ")"
+		end
+	end
+	if ok_s == false then
+		msg ..= " (save FAILED!)"
+	end
+	toast(msg, 3.0)
+end
+
+local function is_rewind_enabled(): boolean
+	return cfg.rewind_enabled == true
+end
+
+local prev_rewind_enabled = is_rewind_enabled()
+
+local _cg_fn: any = if type(getfenv) == "function" then (getfenv(0) :: any).collectgarbage else nil
+
+local function try_gc_step(units: number)
+	if type(_cg_fn) == "function" then
+		pcall(_cg_fn, "step", units)
 	end
 end
 
-local function notify_pad_conflict(action: string, combo: any)
-	if is_pad_combo_empty(combo) then
-		return
+local function try_gc_collect()
+	if type(_cg_fn) == "function" then
+		pcall(_cg_fn, "collect")
 	end
-	local conflicts = keys_mod.find_pad_conflicts(cfg)
-	local list = conflicts[action]
-	if type(list) == "table" and #list > 0 then
-		toast(string.format("Pad conflict: %s (%s)", keys_mod.format_pad_combo(combo), table.concat(list, ",")), 3.0)
+end
+
+local function get_heap_kb(): number?
+	if type(_cg_fn) == "function" then
+		local ok, kb = pcall(_cg_fn, "count")
+		if ok and type(kb) == "number" and kb == kb then
+			return kb
+		end
 	end
+	return nil
 end
 
 local function refresh_experimental_flags()
 	experimental_enabled = (type(cfg.experimental) == "string" and string.lower(cfg.experimental) == "done")
-	REWIND_ENABLED = true
+end
+
+local function apply_rewind_enabled_state(want: boolean, send_cfg: boolean?)
+	local on = (want == true)
+	local was = prev_rewind_enabled
+	cfg.rewind_enabled = on
+	prev_rewind_enabled = on
+	hud_snap.rewind_enabled = on
+
+	if not on then
+		prev_rewind_held = false
+		if fsm ~= nil and fsm:get_state() == "REWINDING" then
+			local rf, rs = fsm:get_flags()
+			local ok_end = pcall(fsm.dispatch, fsm, "rewind_end")
+			if (not ok_end) or fsm:get_state() == "REWINDING" then
+				if native_rw_active then
+					emit_event("rewindvi:rw_cmd", rw_cmd_stop)
+					native_rw_active = false
+					native_rw_rewinding = false
+				end
+				if not rf and not rs then
+					slowmo_user_enabled = false
+				end
+				pcall(fsm.reset_to_idle, fsm, "rewind_disabled")
+			end
+		elseif native_rw_active then
+			emit_event("rewindvi:rw_cmd", rw_cmd_stop)
+			native_rw_active = false
+			native_rw_rewinding = false
+		end
+
+		if send_cfg ~= false then
+			send_native_rw_config()
+		end
+		if rw ~= nil and type(rw.set_enabled) == "function" then
+			pcall(rw.set_enabled, rw, false)
+		end
+		if rb ~= nil and type(rb.release) == "function" then
+			pcall(rb.release, rb)
+		end
+		if was then
+			native_rw_rewinding = false
+			native_rw_active_cnt = 0
+			native_rw_tracks = 0
+			native_rw_span_s = 0.0
+			native_rw_reborn = 0
+			native_rw_ghosts = 0
+			native_rw_explosions = 0
+			native_rw_particles = 0
+			try_gc_collect()
+			log_msg("[RewindVI] Rewind disabled (buffers released)")
+		end
+	else
+		if send_cfg ~= false then
+			send_native_rw_config()
+		end
+		if rw ~= nil and type(rw.set_enabled) == "function" then
+			pcall(rw.set_enabled, rw, true)
+		end
+		if not was then
+			log_msg("[RewindVI] Rewind enabled")
+		end
+	end
 end
 
 local function effective_ts_mode(): string
@@ -1156,7 +1304,7 @@ local function emit_menu_sync()
 	mp.slowmo_keep_on_action = (cfg.slowmo_keep_on_action ~= false)
 	mp.preserve_velocity = (cfg.preserve_velocity ~= false)
 	mp.rewind_speed_idx = cfg.rewind_speed_idx
-	mp.rewind_anim_mode = cfg.rewind_anim_mode
+	mp.rewind_enabled = is_rewind_enabled()
 	mp.time_stop_freeze_world = (cfg.time_stop_freeze_world ~= false)
 	mp.time_stop_mode = effective_ts_mode()
 	mp.bookmark_slot = cfg.bookmark_slot
@@ -1168,10 +1316,33 @@ local function emit_menu_sync()
 	mp.bm_post_refill_focus = (cfg.bm_post_refill_focus == true)
 	mp.bm_post_extinguish_fire = (cfg.bm_post_extinguish_fire == true)
 	mp.bm_post_flip_upright = (cfg.bm_post_flip_upright == true)
-	-- Include all 14 key_* choice indices; omit unlisted/exotic VKs (nil) so sync never clobbers them!
+	-- Push live display labels for all 14 keyboard actions and 13 gamepad actions.
 	for i = 1, #KEY_ACTION_META do
 		local meta = KEY_ACTION_META[i]
-		mp[meta.cfg_key] = keys_mod.vk_to_choice_index(cfg[meta.cfg_key])
+		local field = "kb_" .. meta.action
+		if vm_capture.active and vm_capture.mode == "kb" and vm_capture.action == meta.action then
+			local pm = if vm_capture.pending_mods > 0 then keys_mod.format_key_mods(vm_capture.pending_mods) .. "+..." else "Press key..."
+			mp[field] = pm
+		else
+			mp[field] = keys_mod.format_key_bind(cfg[meta.cfg_key], vm_capture.get_mods(meta.action))
+		end
+	end
+	for i = 1, #PAD_ACTION_META_TOP do
+		local meta = PAD_ACTION_META_TOP[i]
+		local field = "gp_" .. meta.action
+		if vm_capture.active and vm_capture.mode == "pad" and vm_capture.action == meta.action then
+			if vm_capture.pad_len > 0 then
+				local parts = {}
+				for j = 1, vm_capture.pad_len do
+					parts[j] = vm_capture.pad_btns[j]
+				end
+				mp[field] = table.concat(parts, "+") .. "..."
+			else
+				mp[field] = "Press buttons..."
+			end
+		else
+			mp[field] = keys_mod.format_pad_combo(cfg[meta.cfg_key])
+		end
 	end
 	emit_event("rewindvi:menu_sync", mp)
 end
@@ -1189,9 +1360,7 @@ local function sync_live_modules_from_cfg()
 		pcall(rb.set_horizon_s, rb, cfg.rewind_horizon_s)
 	end
 	pcall(rw.set_speed_idx, rw, cfg.rewind_speed_idx)
-	if type(rw.set_anim_mode) == "function" then
-		pcall(rw.set_anim_mode, rw, cfg.rewind_anim_mode)
-	end
+	apply_rewind_enabled_state(is_rewind_enabled(), false)
 	if type(ts.set_world_only_allowed) == "function" then
 		pcall(ts.set_world_only_allowed, ts, experimental_enabled)
 	end
@@ -1231,6 +1400,9 @@ local function apply_setting_from_ui(key: string, value: any, from_event: boolea
 		elseif key == "preserve_velocity" then
 			cfg.bookmark_mode = if value then "kinetic" else "static"
 			pcall(bm.set_mode, bm, cfg.bookmark_mode)
+		elseif key == "rewind_enabled" then
+			apply_rewind_enabled_state(value, true)
+			toast(if value then "Rewind enabled" else "Rewind is disabled", 1.8)
 		end
 	elseif key == "slowmo_speed" then
 		if type(value) ~= "number" or value ~= value or value == math.huge or value == -math.huge then
@@ -1257,14 +1429,6 @@ local function apply_setting_from_ui(key: string, value: any, from_event: boolea
 		cfg.rewind_speed_idx = idx
 		pcall(rw.set_speed_idx, rw, idx)
 		send_native_rw_speed(rw:get_speed_mult())
-	elseif key == "rewind_anim_mode" then
-		if value ~= "kinematic_vel" and value ~= "frozen" then
-			return false
-		end
-		cfg.rewind_anim_mode = value
-		if type(rw.set_anim_mode) == "function" then
-			pcall(rw.set_anim_mode, rw, value)
-		end
 	elseif KEY_CFG_TO_META[key] ~= nil then
 		local meta = KEY_CFG_TO_META[key]
 		if type(value) ~= "number" or value ~= value or value == math.huge or value == -math.huge then
@@ -1281,13 +1445,21 @@ local function apply_setting_from_ui(key: string, value: any, from_event: boolea
 		end
 		if vk ~= 0 and not keys_mod.is_capturable_vk(vk) then
 			toast("Key not allowed", 2.0)
+			emit_menu_sync()
+			return false
+		end
+		if meta.action == "menu" and cfg.ui_mode == "vicemenu" and (vk == 0x0D or vk == 0x08 or vk == 0x65) then
+			toast("Menu key can't be Enter/BS/Num5", 2.5)
+			emit_menu_sync()
 			return false
 		end
 		if would_lock_out_kb(key, vk) then
 			toast("Need KB or Pad bind for " .. meta.action, 2.5)
+			emit_menu_sync()
 			return false
 		end
 		cfg[key] = vk
+		vm_capture.set_mods(meta.action, 0)
 		notify_kb_conflict(meta.action, vk)
 	elseif key == "time_stop_mode" then
 		if value ~= "all" and value ~= "world_only" then
@@ -1438,13 +1610,22 @@ local function clear_menu_control_block(close_menu: boolean?)
 	end
 end
 
-local function cancel_vm_capture(msg: string?)
+local function cancel_vm_capture(msg: string?, arm_grace: boolean?)
 	vm_capture.active = false
+	vm_capture.mode = ""
 	vm_capture.action = ""
 	vm_capture.cfg_key = ""
+	vm_capture.pending_mod_vk = 0
+	vm_capture.pending_mods = 0
+	vm_capture.min_arm_s = 0.0
+	vm_capture.last_prompt = ""
 	vm_capture.pad_len = 0
 	for k in vm_capture.pad_seen do
 		vm_capture.pad_seen[k] = nil
+	end
+	if arm_grace == true then
+		vm_capture.grace_active = true
+		vm_capture.grace_until_s = clock_mod.now_seconds() + 0.50
 	end
 	if msg ~= nil then
 		toast(msg, 1.8)
@@ -1462,35 +1643,15 @@ local function is_oom_error(err: any): boolean
 	return string.find(string.lower(err), "memory", 1, true) ~= nil
 end
 
-local _cg_fn: any = if type(getfenv) == "function" then (getfenv(0) :: any).collectgarbage else nil
-
-local function try_gc_step(units: number)
-	if type(_cg_fn) == "function" then
-		pcall(_cg_fn, "step", units)
-	end
-end
-
-local function try_gc_collect()
-	if type(_cg_fn) == "function" then
-		pcall(_cg_fn, "collect")
-	end
-end
-
-local function get_heap_kb(): number?
-	if type(_cg_fn) == "function" then
-		local ok, kb = pcall(_cg_fn, "count")
-		if ok and type(kb) == "number" and kb == kb then
-			return kb
-		end
-	end
-	return nil
-end
-
 local function clear_rewind_history_safe(reason: string)
 	if rw ~= nil and type(rw.reset_history) == "function" then
 		pcall(rw.reset_history, rw, reason)
 	end
-	if rb ~= nil and type(rb.clear_all) == "function" then
+	if not is_rewind_enabled() then
+		if rb ~= nil and type(rb.release) == "function" then
+			pcall(rb.release, rb)
+		end
+	elseif rb ~= nil and type(rb.clear_all) == "function" then
 		pcall(rb.clear_all, rb)
 	end
 	pending_discont = false
@@ -1547,7 +1708,7 @@ end
 
 fsm = fsm_mod.new({
 	can_rewind = function(): boolean
-		if not REWIND_ENABLED then
+		if not is_rewind_enabled() then
 			return false
 		end
 		if native_rw_ready then
@@ -1646,8 +1807,8 @@ fsm = fsm_mod.new({
 	end,
 
 	enter_rewind = function(_from: string)
-		if not REWIND_ENABLED then
-			toast("Rewind disabled", 2.0)
+		if not is_rewind_enabled() then
+			toast("Rewind is disabled", 2.0)
 			return false
 		end
 		if native_rw_ready then
@@ -1821,6 +1982,14 @@ local function ensure_native_menu_loaded(): any
 			end
 			if string.sub(key, 1, 4) ~= "key_" and string.sub(key, 1, 4) ~= "pad_" then
 				debounced_save(DEFAULT_SAVE_DEBOUNCE_S)
+			elseif string.sub(key, 1, 4) == "pad_" then
+				for i = 1, #PAD_ACTION_META do
+					local meta = PAD_ACTION_META[i]
+					if meta.cfg_key == key then
+						notify_pad_conflict(meta.action, value, true)
+						break
+					end
+				end
 			end
 		end,
 		on_save = function(_c: any): boolean
@@ -1863,7 +2032,7 @@ if vise ~= nil and type(vise.hot) == "table" and type(vise.hot.keep) == "functio
 			slowmo_backend = sm.backend,
 			time_stop_mode = ts:get_mode(),
 			rewind_speed_idx = rw:get_speed_idx(),
-			rewind_anim_mode = (type(rw.get_anim_mode) == "function" and rw:get_anim_mode()) or cfg.rewind_anim_mode,
+			rewind_enabled = is_rewind_enabled(),
 			experimental = cfg.experimental,
 			probe_done = probe_done_for_build,
 			probe_build = cfg.probe_build_id,
@@ -1896,6 +2065,61 @@ local function toggle_dev_hud_and_save()
 	toast(vis and "Dev HUD ON" or "Dev HUD OFF", 1.5)
 end
 
+vm_capture.start_kb = function(target: any)
+	if type(target) ~= "string" then
+		emit_menu_sync()
+		return
+	end
+	local meta = vm_capture.kb_meta[target]
+	if meta == nil then
+		log_msg("[RewindVI][WARN] capture_kb unknown target=" .. tostring(target))
+		emit_menu_sync()
+		return
+	end
+	local now_s = clock_mod.now_seconds()
+	vm_capture.active = true
+	vm_capture.mode = "kb"
+	vm_capture.action = meta.action
+	vm_capture.cfg_key = meta.cfg_key
+	vm_capture.start_s = now_s
+	vm_capture.deadline_s = now_s + CAPTURE_TIMEOUT_S
+	vm_capture.min_arm_s = now_s + 0.25
+	vm_capture.wait_release = true
+	vm_capture.pending_mod_vk = 0
+	vm_capture.pending_mods = 0
+	vm_capture.last_prompt = "Press key..."
+	vm_capture.pad_len = 0
+	for k in vm_capture.pad_seen do
+		vm_capture.pad_seen[k] = nil
+	end
+	send_menu_lock(true, now_s, true)
+	emit_menu_sync()
+	toast(string.format("Press key/combo for %s (5s, Esc cancel)", meta.action), CAPTURE_TIMEOUT_S)
+end
+
+vm_capture.clear_kb = function(target: any)
+	if type(target) ~= "string" then
+		emit_menu_sync()
+		return
+	end
+	local meta = vm_capture.kb_meta[target]
+	if meta == nil then
+		log_msg("[RewindVI][WARN] clear_kb unknown target=" .. tostring(target))
+		emit_menu_sync()
+		return
+	end
+	if would_lock_out_kb(meta.cfg_key, 0) then
+		toast("Need KB or Pad bind for " .. meta.action, 2.5)
+		emit_menu_sync()
+		return
+	end
+	cfg[meta.cfg_key] = 0
+	vm_capture.set_mods(meta.action, 0)
+	local ok_s = flush_save(true)
+	emit_menu_sync()
+	notify_kb_conflict(meta.action, 0, ok_s)
+end
+
 local function start_vm_pad_capture(target: any)
 	if type(target) ~= "string" then
 		emit_menu_sync()
@@ -1909,16 +2133,23 @@ local function start_vm_pad_capture(target: any)
 	end
 	local now_s = clock_mod.now_seconds()
 	vm_capture.active = true
+	vm_capture.mode = "pad"
 	vm_capture.action = meta.action
 	vm_capture.cfg_key = meta.cfg_key
 	vm_capture.start_s = now_s
 	vm_capture.deadline_s = now_s + CAPTURE_TIMEOUT_S
+	vm_capture.min_arm_s = now_s + 0.25
 	vm_capture.wait_release = true
+	vm_capture.pending_mod_vk = 0
+	vm_capture.pending_mods = 0
+	vm_capture.last_prompt = "Press buttons..."
 	vm_capture.pad_len = 0
 	for k in vm_capture.pad_seen do
 		vm_capture.pad_seen[k] = nil
 	end
-	toast(string.format("Hold pad combo for %s (5s, Esc cancel)", meta.action), CAPTURE_TIMEOUT_S)
+	send_menu_lock(true, now_s, true)
+	emit_menu_sync()
+	toast(string.format("Press pad buttons for %s (5s, Esc cancel)", meta.action), CAPTURE_TIMEOUT_S)
 end
 
 local function clear_vm_pad_bind(target: any)
@@ -1938,9 +2169,9 @@ local function clear_vm_pad_bind(target: any)
 		return
 	end
 	cfg[meta.cfg_key] = {}
-	debounced_save(DEFAULT_SAVE_DEBOUNCE_S)
+	local ok_s = flush_save(true)
 	emit_menu_sync()
-	toast("Cleared pad: " .. meta.action, 1.5)
+	notify_pad_conflict(meta.action, nil, ok_s)
 end
 
 local function on_menu_action_payload(raw: any)
@@ -1960,6 +2191,27 @@ local function on_menu_action_payload(raw: any)
 			log_msg("[RewindVI][WARN] menu_action rejected key=" .. tostring(p.key))
 			emit_menu_sync()
 		end
+	elseif p.kind == "set_pad" then
+		local meta = if type(p.target) == "string" then PAD_ACTION_TO_META[p.target] else nil
+		if meta == nil or type(p.value) ~= "string" then
+			emit_menu_sync()
+			return
+		end
+		local parsed, perr = keys_mod.parse_pad_combo(p.value)
+		if parsed == nil or (perr ~= nil and #parsed == 0) then
+			toast("Invalid pad bind", 2.0)
+			emit_menu_sync()
+			return
+		end
+		if would_lock_out_pad(meta.cfg_key, parsed) then
+			toast("Need KB or Pad bind for " .. meta.action, 2.5)
+			emit_menu_sync()
+			return
+		end
+		cfg[meta.cfg_key] = parsed
+		local ok_s = flush_save(true)
+		emit_menu_sync()
+		notify_pad_conflict(meta.action, parsed, ok_s)
 	elseif p.kind == "action" then
 		if p.id == "save" then
 			local ok_s = flush_save(true)
@@ -1988,6 +2240,10 @@ local function on_menu_action_payload(raw: any)
 			sync_live_modules_from_cfg()
 			local ok_s = flush_save(true)
 			toast(ok_s and "Defaults restored" or "Defaults restored (save FAILED!)", ok_s and 1.8 or 2.5)
+		elseif p.id == "capture_kb" then
+			vm_capture.start_kb(p.target)
+		elseif p.id == "clear_kb" then
+			vm_capture.clear_kb(p.target)
 		elseif p.id == "capture_pad" then
 			start_vm_pad_capture(p.target)
 		elseif p.id == "clear_pad" then
@@ -2029,14 +2285,14 @@ local function on_ini_loaded_payload(raw: any)
 		sync_live_modules_from_cfg()
 		mirror_storage_only(cfg)
 		log_msg(string.format(
-			"[RewindVI] Active config (INI) ui=%s exp=%s backend=%s spd=%.2fx ts=%s hz=%.1fs anim=%s",
+			"[RewindVI] Active config (INI) ui=%s exp=%s backend=%s spd=%.2fx ts=%s hz=%.1fs rw=%s",
 			tostring(cfg.ui_mode),
 			tostring(cfg.experimental),
 			tostring(cfg.slowmo_backend),
 			tonumber(cfg.slowmo_speed) or 0.0,
 			tostring(effective_ts_mode()),
 			tonumber(cfg.rewind_horizon_s) or 15.0,
-			tostring(cfg.rewind_anim_mode)
+			if is_rewind_enabled() then "on" else "off"
 		))
 		if experimental_enabled then
 			log_msg("[RewindVI][WARN] EXPERIMENTAL features ENABLED (experimental = done): world_only Time Stop active")
@@ -2074,10 +2330,16 @@ if vise ~= nil and type(vise.events) == "table" and type(vise.events.on) == "fun
 	pcall(vise.events.on, "menu_opened", function()
 		vicemenu_open = true
 		keys_mod.reset_alt_tap_guard(alt_slowmo_guard, true)
+		log_msg("[RewindVI] vicemenu: opened")
 	end)
 	pcall(vise.events.on, "menu_closed", function()
 		vicemenu_open = false
 		keys_mod.reset_alt_tap_guard(alt_slowmo_guard, true)
+		if vm_capture.active then
+			cancel_vm_capture("Capture cancelled", false)
+			emit_menu_sync()
+		end
+		log_msg("[RewindVI] vicemenu: closed")
 	end)
 	pcall(vise.events.on, "rewindvi:ini_ready", function()
 		local ok, err = pcall(function()
@@ -2159,7 +2421,7 @@ if vise ~= nil and type(vise.events) == "table" and type(vise.events.on) == "fun
 				end
 				return
 			end
-			if REWIND_ENABLED and (not native_rw_ready) and p.ok == true and type(rw.on_world_entities) == "function" then
+			if is_rewind_enabled() and (not native_rw_ready) and p.ok == true and type(rw.on_world_entities) == "function" then
 				rw:on_world_entities(p.veh, p.ped, p.obj, p.seq, cur_ped)
 			end
 		end)
@@ -2470,12 +2732,59 @@ local function tick_vm_capture(now_s: number, pad_on: boolean)
 	if not vm_capture.active then
 		return
 	end
+	if vm_capture.mode == "kb" then
+		local status, vk, mods = keys_mod.step_kb_capture(vm_capture, now_s, key_down, key_pressed)
+		if status == "timeout" then
+			cancel_vm_capture("Capture timed out", true)
+			emit_menu_sync()
+			return
+		elseif status == "cancel" then
+			cancel_vm_capture("Capture cancelled", true)
+			emit_menu_sync()
+			return
+		elseif status == "bound" and vk ~= nil then
+			local act = vm_capture.action
+			local ckey = vm_capture.cfg_key
+			local clean_mods = mods or 0
+			if vk == 0 or not keys_mod.is_capturable_vk(vk) then
+				cancel_vm_capture("Key not allowed", true)
+				emit_menu_sync()
+				return
+			end
+			-- Prevent accidentally overwriting the Menu hotkey with ViceMenu's own select/back keys.
+			if act == "menu" and cfg.ui_mode == "vicemenu" and clean_mods == 0
+				and (vk == 0x0D or vk == 0x08 or vk == 0x65)
+			then
+				cancel_vm_capture("Menu key can't be Enter/BS/Num5", true)
+				emit_menu_sync()
+				return
+			end
+			cfg[ckey] = vk
+			vm_capture.set_mods(act, clean_mods)
+			cancel_vm_capture(nil, true)
+			keys_mod.reset_alt_tap_guard(alt_slowmo_guard, true)
+			local ok_s = flush_save(true)
+			emit_menu_sync()
+			notify_kb_conflict(act, vk, ok_s)
+			return
+		else
+			local prompt = if vm_capture.pending_mods > 0 then (keys_mod.format_key_mods(vm_capture.pending_mods) .. "+...") else "Press key..."
+			if prompt ~= vm_capture.last_prompt then
+				vm_capture.last_prompt = prompt
+				emit_menu_sync()
+				toast(string.format("%s: %s (release for modifier only)", vm_capture.action, prompt), CAPTURE_TIMEOUT_S)
+			end
+		end
+		return
+	end
 	if now_s < vm_capture.start_s or now_s >= vm_capture.deadline_s then
-		cancel_vm_capture("Capture timed out")
+		cancel_vm_capture("Capture timed out", true)
+		emit_menu_sync()
 		return
 	end
 	if key_pressed(0x1B) then
-		cancel_vm_capture("Capture cancelled")
+		cancel_vm_capture("Capture cancelled", true)
+		emit_menu_sync()
 		return
 	end
 	if not pad_on then
@@ -2506,6 +2815,16 @@ local function tick_vm_capture(now_s: number, pad_on: boolean)
 				end
 			end
 		end
+		local parts = {}
+		for j = 1, vm_capture.pad_len do
+			parts[j] = vm_capture.pad_btns[j]
+		end
+		local prompt = if vm_capture.pad_len > 0 then (table.concat(parts, "+") .. "...") else "Press buttons..."
+		if prompt ~= vm_capture.last_prompt then
+			vm_capture.last_prompt = prompt
+			emit_menu_sync()
+			toast(string.format("%s: %s (release to bind)", vm_capture.action, prompt), CAPTURE_TIMEOUT_S)
+		end
 	end
 	if (vm_capture.pad_len >= keys_mod.MAX_PAD_COMBO) or (vm_capture.pad_len > 0 and not any_down) then
 		local combo = {}
@@ -2515,12 +2834,52 @@ local function tick_vm_capture(now_s: number, pad_on: boolean)
 		local act = vm_capture.action
 		local ckey = vm_capture.cfg_key
 		cfg[ckey] = combo
-		cancel_vm_capture(nil)
-		debounced_save(DEFAULT_SAVE_DEBOUNCE_S)
+		cancel_vm_capture(nil, true)
+		local ok_s = flush_save(true)
 		emit_menu_sync()
-		toast(string.format("Bound pad %s -> %s", act, keys_mod.format_pad_combo(combo)), 2.0)
-		notify_pad_conflict(act, combo)
+		notify_pad_conflict(act, combo, ok_s)
 	end
+end
+
+vm_capture.eval_combos = function(any_kb_mod_held: boolean): boolean
+	local any_combo_matched = false
+	for i = 1, #KEY_ACTION_META do
+		local meta = KEY_ACTION_META[i]
+		local act = meta.action
+		local vk = cfg[meta.cfg_key]
+		local mods = vm_capture.get_mods(act)
+		local down = false
+		if mods > 0 and type(vk) == "number" and vk > 0 then
+			if key_down(vk) and keys_mod.are_key_mods_down(mods, key_down) then
+				down = true
+				any_combo_matched = true
+			end
+		end
+		vm_capture.kb_down[act] = down
+		vm_capture.kb_edge[act] = down and (not vm_capture.kb_prev[act])
+		vm_capture.kb_prev[act] = down
+	end
+	return any_combo_matched and any_kb_mod_held
+end
+
+vm_capture.key_hit = function(act: string, vk: any, allow_single: boolean): boolean
+	if vm_capture.get_mods(act) > 0 then
+		return vm_capture.kb_edge[act] == true
+	end
+	if not allow_single then
+		return false
+	end
+	return key_pressed(vk)
+end
+
+vm_capture.key_down_b = function(act: string, vk: any, allow_single: boolean): boolean
+	if vm_capture.get_mods(act) > 0 then
+		return vm_capture.kb_down[act] == true
+	end
+	if not allow_single then
+		return false
+	end
+	return type(vk) == "number" and vk > 0 and key_down(vk)
 end
 
 -- ---- Main tick body (wrapped in pcall inside on_tick loop!) ----
@@ -2684,15 +3043,48 @@ local function tick_body()
 
 	-- Read gamepad state with strict 3 > 2 > 1 precedence (suppress gameplay binds during ViceMenu or capture).
 	local pad_on = pad_connected()
+
+	-- Post-capture release grace (keeps newly bound key/combo/Esc/B from leaking into gameplay).
+	if vm_capture.grace_active and not vm_capture.active then
+		local held_any = key_down(0x1B) or key_down(0x08) or key_down(0x0D)
+		if not held_any then
+			for vk = 0x08, 0xFE do
+				if keys_mod.is_capturable_vk(vk) and key_down(vk) then
+					held_any = true
+					break
+				end
+			end
+		end
+		if not held_any and pad_on then
+			for i = 1, #keys_mod.PAD_BUTTONS do
+				if pad_is_down_cb(keys_mod.PAD_BUTTONS[i]) then
+					held_any = true
+					break
+				end
+			end
+		end
+		if not held_any or now_s >= vm_capture.grace_until_s then
+			vm_capture.grace_active = false
+		end
+	end
+
 	local menu_open_now = (menu ~= nil) and menu:is_open()
-	local ui_blocking_gameplay = menu_open_now or vicemenu_open or vm_capture.active
+	local ui_blocking_gameplay = menu_open_now or vicemenu_open or vm_capture.active or vm_capture.grace_active
 	evaluate_pad_inputs(pad_on, fsm:get_state(), ui_blocking_gameplay)
 
-	-- Service ViceMenu toast-guided capture before hotkeys.
+	-- Service ViceMenu live KB/gamepad capture (and release grace) before hotkeys.
 	local menu_panicked_this_tick = false
+	local any_kb_mod_held = (keys_mod.get_held_key_mods(key_down) ~= 0)
+	local kb_combo_hit = if (not vm_capture.active and not vm_capture.grace_active) then vm_capture.eval_combos(any_kb_mod_held) else false
+	local allow_kb_single = not kb_combo_hit
 	if vm_capture.active then
 		keys_mod.reset_alt_tap_guard(alt_slowmo_guard, true)
 		tick_vm_capture(now_s, pad_on)
+		prev_rewind_held = false
+		was_vicemenu_open = vicemenu_open
+		was_menu_open = menu_open_now
+	elseif vm_capture.grace_active then
+		keys_mod.reset_alt_tap_guard(alt_slowmo_guard, true)
 		prev_rewind_held = false
 		was_vicemenu_open = vicemenu_open
 		was_menu_open = menu_open_now
@@ -2701,9 +3093,12 @@ local function tick_body()
 		local menu_toggled_this_tick = false
 		local menu_capturing = (menu ~= nil) and menu:is_capturing()
 		if not menu_capturing and not vicemenu_open then
-			if key_pressed(cfg.key_menu) or cur_pad_edge["menu"] then
+			local menu_kb_hit = vm_capture.key_hit("menu", cfg.key_menu, allow_kb_single)
+			if menu_kb_hit or cur_pad_edge["menu"] then
 				if cfg.ui_mode == "vicemenu" then
 					if vm_page_ready then
+						local mvk = (type(cfg.key_menu) == "number" and cfg.key_menu > 0) and math.floor(cfg.key_menu) or 0
+						log_msg(string.format("[RewindVI] menu_open emitted (%s vk=0x%02X)", if menu_kb_hit then "kb" else "pad", mvk))
 						emit_event("rewindvi:menu_open", {})
 					else
 						log_msg("[RewindVI][WARN] ViceMenu bridge unavailable (check RewindVI_INI.asi / ViceMenu.asi or set ui_mode = native)")
@@ -2732,8 +3127,8 @@ local function tick_body()
 			keys_mod.reset_alt_tap_guard(alt_slowmo_guard, true)
 			local kb_panic_allowed = (not menu:is_capturing())
 				and (type(cfg.key_panic) == "number" and cfg.key_panic > 0)
-				and (not MENU_NAV_CLEAR_VKS[cfg.key_panic])
-			local panic_hit = cur_pad_edge["panic"] or (kb_panic_allowed and key_pressed(cfg.key_panic))
+				and (vm_capture.get_mods("panic") > 0 or not MENU_NAV_CLEAR_VKS[cfg.key_panic])
+			local panic_hit = cur_pad_edge["panic"] or (kb_panic_allowed and vm_capture.key_hit("panic", cfg.key_panic, allow_kb_single))
 			if panic_hit then
 				menu_panicked_this_tick = true
 				local src_lbl = if cur_pad_edge["panic"] then "gamepad" else "hotkey"
@@ -2758,8 +3153,8 @@ local function tick_body()
 			-- Keep panic available unless key_panic collides with a nav/clear key.
 			keys_mod.step_alt_tap_guard(alt_slowmo_guard, now_s, key_down, key_pressed, true)
 			local kb_panic_allowed = (type(cfg.key_panic) == "number" and cfg.key_panic > 0)
-				and (not MENU_NAV_CLEAR_VKS[cfg.key_panic])
-			if cur_pad_edge["panic"] or (kb_panic_allowed and key_pressed(cfg.key_panic)) then
+				and (vm_capture.get_mods("panic") > 0 or not MENU_NAV_CLEAR_VKS[cfg.key_panic])
+			if cur_pad_edge["panic"] or (kb_panic_allowed and vm_capture.key_hit("panic", cfg.key_panic, allow_kb_single)) then
 				abort_probe_for_user_input()
 				slowmo_user_enabled = false
 				fsm:dispatch("panic", cur_pad_edge["panic"] and "gamepad" or "vicemenu_hotkey")
@@ -2780,31 +3175,31 @@ local function tick_body()
 			was_menu_open = false
 			was_vicemenu_open = false
 			keys_mod.reset_alt_tap_guard(alt_slowmo_guard, true)
-			local rw_held_now = (cfg.key_rewind > 0 and key_down(cfg.key_rewind)) or cur_pad_down["rewind"]
+			local rw_held_now = vm_capture.key_down_b("rewind", cfg.key_rewind, allow_kb_single) or cur_pad_down["rewind"]
 			prev_rewind_held = rw_held_now
 		else
 			was_menu_open = false
 			was_vicemenu_open = false
 			-- 1. Emergency Panic (highest priority)
-			if key_pressed(cfg.key_panic) or cur_pad_edge["panic"] then
+			if vm_capture.key_hit("panic", cfg.key_panic, allow_kb_single) or cur_pad_edge["panic"] then
 				abort_probe_for_user_input()
 				slowmo_user_enabled = false
 				clear_menu_control_block(false)
 				fsm:dispatch("panic", cur_pad_edge["panic"] and "gamepad" or "hotkey")
-				prev_rewind_held = (cfg.key_rewind > 0 and key_down(cfg.key_rewind)) or cur_pad_down["rewind"]
+				prev_rewind_held = vm_capture.key_down_b("rewind", cfg.key_rewind, allow_kb_single) or cur_pad_down["rewind"]
 			else
 				local shift = (cfg.key_shift > 0) and key_down(cfg.key_shift)
 
 				-- 2. Rewind speed presets (- / = or contextual DPAD DOWN/UP while rewinding)
-				if REWIND_ENABLED then
-					if key_pressed(cfg.key_speed_down) or cur_pad_edge["rewind_down"] then
+				if is_rewind_enabled() then
+					if vm_capture.key_hit("rewind_down", cfg.key_speed_down, allow_kb_single) or cur_pad_edge["rewind_down"] then
 						local m = rw:step_speed(-1)
 						cfg.rewind_speed_idx = rw:get_speed_idx()
 						send_native_rw_speed(m)
 						debounced_save()
 						emit_menu_sync()
 						toast(string.format("Rewind %.1fx", m), 1.2)
-					elseif key_pressed(cfg.key_speed_up) or cur_pad_edge["rewind_up"] then
+					elseif vm_capture.key_hit("rewind_up", cfg.key_speed_up, allow_kb_single) or cur_pad_edge["rewind_up"] then
 						local m = rw:step_speed(1)
 						cfg.rewind_speed_idx = rw:get_speed_idx()
 						send_native_rw_speed(m)
@@ -2816,24 +3211,27 @@ local function tick_body()
 
 				-- 3. Slow-Mo speed adjustment (arrows / contextual DPAD ONLY when SLOWMO active)
 				if fsm:get_state() == "SLOWMO" then
-					if key_pressed(cfg.key_slowmo_down) or cur_pad_edge["slowmo_down"] then
+					if vm_capture.key_hit("slowmo_down", cfg.key_slowmo_down, allow_kb_single) or cur_pad_edge["slowmo_down"] then
 						step_slowmo_speed(-1)
-					elseif key_pressed(cfg.key_slowmo_up) or cur_pad_edge["slowmo_up"] then
+					elseif vm_capture.key_hit("slowmo_up", cfg.key_slowmo_up, allow_kb_single) or cur_pad_edge["slowmo_up"] then
 						step_slowmo_speed(1)
 					end
 				end
 
 				-- 4. Freeze / SlowMo toggles (Alt uses hardened tap-release + chord/discontinuity guard)
-				if key_pressed(cfg.key_freeze) or cur_pad_edge["freeze"] then
+				if vm_capture.key_hit("freeze", cfg.key_freeze, allow_kb_single) or cur_pad_edge["freeze"] then
 					abort_probe_for_user_input()
 					fsm:dispatch("freeze")
 				end
 				local slowmo_kb_hit = false
-				if cfg.key_slowmo == 0x12 then
-					slowmo_kb_hit = keys_mod.step_alt_tap_guard(alt_slowmo_guard, now_s, key_down, key_pressed, discontinuity or vicemenu_open)
+				if vm_capture.get_mods("slowmo") > 0 then
+					keys_mod.reset_alt_tap_guard(alt_slowmo_guard, false)
+					slowmo_kb_hit = vm_capture.kb_edge["slowmo"] == true
+				elseif cfg.key_slowmo == 0x12 then
+					slowmo_kb_hit = keys_mod.step_alt_tap_guard(alt_slowmo_guard, now_s, key_down, key_pressed, discontinuity or vicemenu_open or kb_combo_hit)
 				else
 					keys_mod.reset_alt_tap_guard(alt_slowmo_guard, false)
-					slowmo_kb_hit = key_pressed(cfg.key_slowmo)
+					slowmo_kb_hit = allow_kb_single and key_pressed(cfg.key_slowmo)
 				end
 				if slowmo_kb_hit or cur_pad_edge["slowmo"] then
 					abort_probe_for_user_input()
@@ -2841,7 +3239,7 @@ local function tick_body()
 				end
 
 				-- 5. Return velocity & Dev HUD toggles
-				if key_pressed(cfg.key_vel_toggle) or cur_pad_edge["vel_toggle"] then
+				if vm_capture.key_hit("vel_toggle", cfg.key_vel_toggle, allow_kb_single) or cur_pad_edge["vel_toggle"] then
 					local nv = not (cfg.preserve_velocity == true)
 					cfg.preserve_velocity = nv
 					bm:set_mode(if nv then "kinetic" else "static")
@@ -2849,13 +3247,13 @@ local function tick_body()
 					emit_menu_sync()
 					toast(nv and "Return Vel: KEEP" or "Return Vel: ZERO", 1.5)
 				end
-				if key_pressed(cfg.key_dev_hud) or cur_pad_edge["dev_hud"] then
+				if vm_capture.key_hit("dev_hud", cfg.key_dev_hud, allow_kb_single) or cur_pad_edge["dev_hud"] then
 					toggle_dev_hud_and_save()
 				end
 
-				-- 6. Bookmark save / restore (+ legacy Shift+HOME / Shift+END)
-				if key_pressed(cfg.key_bm_save) then
-					if shift then
+				-- 6. Bookmark save / restore (+ legacy Shift+HOME / Shift+END only when no explicit combo fired)
+				if vm_capture.key_hit("bm_save", cfg.key_bm_save, allow_kb_single) then
+					if shift and vm_capture.get_mods("bm_save") == 0 and allow_kb_single then
 						local mode = bm:toggle_mode()
 						cfg.bookmark_mode = mode
 						cfg.preserve_velocity = (mode == "kinetic")
@@ -2869,8 +3267,8 @@ local function tick_body()
 					fsm:dispatch("save_bm")
 				end
 
-				if key_pressed(cfg.key_bm_restore) then
-					if shift then
+				if vm_capture.key_hit("bm_restore", cfg.key_bm_restore, allow_kb_single) then
+					if shift and vm_capture.get_mods("bm_restore") == 0 and allow_kb_single then
 						toggle_dev_hud_and_save()
 					else
 						abort_probe_for_user_input()
@@ -2882,16 +3280,16 @@ local function tick_body()
 				end
 
 				-- 7. Rewind hold edge (enter on down, release on up)
-				local rewind_held = (cfg.key_rewind > 0 and key_down(cfg.key_rewind)) or cur_pad_down["rewind"]
+				local rewind_held = vm_capture.key_down_b("rewind", cfg.key_rewind, allow_kb_single) or cur_pad_down["rewind"]
 				if rewind_held and not prev_rewind_held then
-					if REWIND_ENABLED then
+					if is_rewind_enabled() then
 						abort_probe_for_user_input()
 						fsm:dispatch("rewind_start")
 					else
-						toast("Rewind disabled", 2.0)
+						toast("Rewind is disabled", 2.0)
 					end
 				elseif (not rewind_held) and prev_rewind_held then
-					if REWIND_ENABLED and fsm:get_state() == "REWINDING" then
+					if fsm:get_state() == "REWINDING" then
 						fsm:dispatch("rewind_end")
 					end
 				end
@@ -2900,11 +3298,12 @@ local function tick_body()
 		end
 	end
 
-	-- Block all game controls except camera look & walking while menu is open or during close-edge grace.
+	-- Block all game controls except camera look & walking while menu is open, during close-edge grace,
+	-- or during ViceMenu live bind capture (+ brief release grace so Esc/B/gameplay keys never leak).
 	-- RewindVI_INI.asi applies the lock on 100% of game script frames (blockGameInput + blockGameKey + PAD::*).
 	-- When frame_guard is unavailable (older ASI), fall back to Luau-side PAD::* blocking.
-	local want_menu_lock = false
-	if not menu_panicked_this_tick and menu ~= nil then
+	local want_menu_lock = vm_capture.active or vm_capture.grace_active
+	if not want_menu_lock and not menu_panicked_this_tick and menu ~= nil then
 		local close_held = key_down(0x1B)
 			or key_down(0x08)
 			or (cfg.key_menu > 0 and key_down(cfg.key_menu))
@@ -2985,12 +3384,12 @@ local function tick_body()
 	end
 
 	-- Advance post-exit velocity/engine/calm/deaf retries (Luau fallback only; native ASI owns these when ready).
-	if (not native_rw_ready) and (st == "IDLE" or st == "SLOWMO" or st == "FROZEN") and type(rw.post_exit_step) == "function" then
+	if is_rewind_enabled() and (not native_rw_ready) and (st == "IDLE" or st == "SLOWMO" or st == "FROZEN") and type(rw.post_exit_step) == "function" then
 		rw:post_exit_step(dt)
 	end
 
 	-- Record timeline snapshot ONLY in safe live states (paused when RewindVI_Rewind.asi is ready).
-	if REWIND_ENABLED
+	if is_rewind_enabled()
 		and (not native_rw_ready)
 		and fsm:is_recording_allowed()
 		and ped_ok
@@ -3113,7 +3512,7 @@ local function tick_body()
 	hud_snap.world_count = world_n
 	hud_snap.world_sec = world_sec
 	hud_snap.sparse_count = sparse_n
-	hud_snap.rewind_enabled = REWIND_ENABLED
+	hud_snap.rewind_enabled = is_rewind_enabled()
 	hud_snap.time_stop_mode = ts:get_mode()
 	hud_snap.ts_frozen_veh = ts.wo_veh_count or 0
 	hud_snap.ts_frozen_ped = ts.wo_ped_count or 0

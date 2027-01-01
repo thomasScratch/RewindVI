@@ -25,6 +25,7 @@ rw::mem::Hook g_copyHook{};
 uintptr_t g_gameBase = 0;
 Track g_tracks[kMaxStreams][kMaxChannels];
 std::atomic<void*> g_streams[kMaxStreams]{};
+std::atomic<bool> g_enabled{true};
 std::atomic<bool> g_rewinding{false};
 std::atomic<uint32_t> g_seenChannels{0};
 std::atomic<int> g_callbacks{0};
@@ -40,11 +41,13 @@ void forEachTrack(Fn&& fn) noexcept {
 }
 
 void processOutput(void* stream, float* outBuf, uint32_t byteCount, uint32_t channel) noexcept {
+    if (!g_enabled.load(std::memory_order_acquire)) {
+        return;
+    }
     if (outBuf == nullptr || byteCount < 4u || (byteCount & 3u) != 0u) {
         return;
     }
     const uint32_t frames = byteCount / 4u;
-    g_callbacks.fetch_add(1, std::memory_order_relaxed);
 
     const int slot = streamSlot(g_streams, stream);
     if (slot < 0 || channel >= kMaxChannels) {
@@ -54,13 +57,19 @@ void processOutput(void* stream, float* outBuf, uint32_t byteCount, uint32_t cha
         return;
     }
 
+    Track& track = g_tracks[slot][channel];
+    rw::mem::SpinGuard guard(track.lock);
+    // Re-check under the track lock so setEnabled(false) cannot race with ring init/access.
+    if (!g_enabled.load(std::memory_order_acquire)) {
+        return;
+    }
+    g_callbacks.fetch_add(1, std::memory_order_relaxed);
+
     uint32_t prev = g_seenChannels.load(std::memory_order_relaxed);
     while (channel + 1u > prev &&
            !g_seenChannels.compare_exchange_weak(prev, channel + 1u, std::memory_order_relaxed)) {
     }
 
-    Track& track = g_tracks[slot][channel];
-    rw::mem::SpinGuard guard(track.lock);
     if (!g_rewinding.load(std::memory_order_acquire)) {
         if (!track.ring.ready()) {
             track.ring.init(kSampleRate, 1, kRingSeconds);
@@ -76,13 +85,16 @@ void processOutput(void* stream, float* outBuf, uint32_t byteCount, uint32_t cha
 
 __attribute__((noinline))
 void onCopyChannel(void* stream, float* outBuf, uint32_t byteCount, uint32_t channel) {
-    const uintptr_t caller = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
-    const uintptr_t callerRva = caller - g_gameBase;
-
     auto origFn = reinterpret_cast<CopyChannelFn>(g_copyHook.orig);
     if (origFn != nullptr) {
         origFn(stream, outBuf, byteCount, channel);
     }
+    if (!g_enabled.load(std::memory_order_acquire)) {
+        return;
+    }
+
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
+    const uintptr_t callerRva = caller - g_gameBase;
 
     // Ignore intermediate mix-input copies; only tap the final spatial-audio output sites.
     if (callerRva != kOutputCallRva0 && callerRva != kOutputCallRva1) {
@@ -257,9 +269,11 @@ bool install() {
     g_gameBase = rw::mem::base();
 
     // Pre-allocate stream 0 tracks before enabling the hook so the audio thread never allocates for it.
-    for (uint32_t c = 0; c < kMaxChannels; ++c) {
-        rw::mem::SpinGuard guard(g_tracks[0][c].lock);
-        g_tracks[0][c].ring.init(kSampleRate, 1, kRingSeconds);
+    if (g_enabled.load(std::memory_order_acquire)) {
+        for (uint32_t c = 0; c < kMaxChannels; ++c) {
+            rw::mem::SpinGuard guard(g_tracks[0][c].lock);
+            g_tracks[0][c].ring.init(kSampleRate, 1, kRingSeconds);
+        }
     }
 
     if (!g_copyHook.installRva(kCopyChannelRva, kCopyPrologue, sizeof(kCopyPrologue),
@@ -282,8 +296,38 @@ bool isInstalled() noexcept {
     return g_copyHook.active;
 }
 
+void setEnabled(bool enabled) noexcept {
+    if (enabled) {
+        if (g_enabled.load(std::memory_order_acquire)) {
+            return;
+        }
+        resetState();
+        if (g_copyHook.active) {
+            for (uint32_t c = 0; c < kMaxChannels; ++c) {
+                rw::mem::SpinGuard guard(g_tracks[0][c].lock);
+                g_tracks[0][c].ring.init(kSampleRate, 1, kRingSeconds);
+            }
+        }
+        g_enabled.store(true, std::memory_order_release);
+        return;
+    }
+    // Block new callbacks before acquiring each track lock and freeing ring storage.
+    g_enabled.store(false, std::memory_order_release);
+    resetState();
+}
+
+bool isEnabled() noexcept {
+    return g_enabled.load(std::memory_order_acquire);
+}
+
+size_t allocatedBytes() noexcept {
+    size_t total = 0;
+    forEachTrack([&total](RingBuffer& r) noexcept { total += r.allocatedBytes(); });
+    return total;
+}
+
 void startRewind() {
-    if (!g_copyHook.active) {
+    if (!g_copyHook.active || !g_enabled.load(std::memory_order_acquire)) {
         return;
     }
     forEachTrack([](RingBuffer& r) noexcept { r.startRewind(); });
@@ -302,7 +346,7 @@ void stopRewind() {
 }
 
 void clear() {
-    if (!g_copyHook.active) {
+    if (!g_copyHook.active || !g_enabled.load(std::memory_order_acquire)) {
         return;
     }
     forEachTrack([](RingBuffer& r) noexcept { r.clear(); });
@@ -315,8 +359,11 @@ bool isRewinding() noexcept {
 Stats stats() {
     Stats s{};
     s.sampleRate = static_cast<int>(kSampleRate);
-    s.channels = static_cast<int>(g_seenChannels.load(std::memory_order_relaxed));
     s.bitsPerSample = 32;
+    if (!g_enabled.load(std::memory_order_acquire)) {
+        return s;
+    }
+    s.channels = static_cast<int>(g_seenChannels.load(std::memory_order_relaxed));
     {
         rw::mem::SpinGuard guard(g_tracks[0][0].lock);
         s.secondsRecorded = g_tracks[0][0].ring.recordedSeconds();

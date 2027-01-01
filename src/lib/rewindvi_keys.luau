@@ -7,6 +7,9 @@ local M = {}
 
 M.MAX_PAD_COMBO = 3
 M.ALT_TAP_MAX_S = 0.35
+M.KB_MOD_SHIFT = 1
+M.KB_MOD_CTRL = 2
+M.KB_MOD_ALT = 4
 
 -- Keys that cancel an Alt tap-release toggle (OS shortcuts, VODKA Alt+U/O, fullscreen Alt+Enter, F1..F12).
 M.ALT_CHORD_VKS = {
@@ -607,6 +610,277 @@ local function add_conflict(out: { [string]: { string } }, action: string, other
 	list[#list + 1] = other
 end
 
+-- True iff a VK code is a Shift, Ctrl, or Alt modifier (generic or left/right).
+function M.is_modifier_vk(vk: any): boolean
+	local n = M.normalize_vk(vk)
+	return n == 0x10 or n == 0x11 or n == 0x12
+end
+
+-- Map a modifier VK (Shift/Ctrl/Alt) to its KB_MOD_* bit, or 0 for non-modifiers.
+function M.mod_vk_to_bit(vk: any): number
+	local n = M.normalize_vk(vk)
+	if n == 0x10 then
+		return M.KB_MOD_SHIFT
+	elseif n == 0x11 then
+		return M.KB_MOD_CTRL
+	elseif n == 0x12 then
+		return M.KB_MOD_ALT
+	end
+	return 0
+end
+
+-- Normalize a keyboard modifier bitmask to 0..7.
+function M.normalize_key_mods(mods: any): number
+	if not is_finite_num(mods) then
+		return 0
+	end
+	local m = math.floor(mods)
+	if m < 0 then
+		return 0
+	end
+	local out = 0
+	if (m % 2) == 1 then
+		out += M.KB_MOD_SHIFT
+	end
+	if (math.floor(m / 2) % 2) == 1 then
+		out += M.KB_MOD_CTRL
+	end
+	if (math.floor(m / 4) % 2) == 1 then
+		out += M.KB_MOD_ALT
+	end
+	return out
+end
+
+function M.key_mod_count(mods: any): number
+	local m = M.normalize_key_mods(mods)
+	local n = 0
+	if (m % 2) == 1 then n += 1 end
+	if (math.floor(m / 2) % 2) == 1 then n += 1 end
+	if (math.floor(m / 4) % 2) == 1 then n += 1 end
+	return n
+end
+
+-- Parse a keyboard bind string ("Z", "Shift+Home", "Ctrl+Alt+T", "None") or numeric VK.
+-- Returns (vk, mods_mask, err). Unknown or malformed tokens return (nil, nil, err).
+function M.parse_key_bind(val: any): (number?, number?, string?)
+	if type(val) == "number" then
+		local vk = M.name_to_vk(val)
+		if vk == nil then
+			return nil, nil, "invalid key VK"
+		end
+		return vk, 0, nil
+	end
+	if type(val) ~= "string" then
+		return nil, nil, "key bind must be string or number"
+	end
+	local trimmed = trim(val)
+	if trimmed == "" then
+		return nil, nil, "empty key bind"
+	end
+	local lower = string.lower(trimmed)
+	if lower == "none" or lower == "unbound" then
+		return 0, 0, nil
+	end
+	if string.find(trimmed, "+", 1, true) == nil then
+		local vk = M.name_to_vk(trimmed)
+		if vk == nil then
+			return nil, nil, "invalid key name: " .. trimmed
+		end
+		return vk, 0, nil
+	end
+	local tokens: { string } = {}
+	local pos = 1
+	local len = #trimmed
+	while true do
+		local plus_idx = string.find(trimmed, "+", pos, true)
+		local seg = if plus_idx == nil then trim(string.sub(trimmed, pos)) else trim(string.sub(trimmed, pos, plus_idx - 1))
+		if seg == "" then
+			return nil, nil, "malformed key combo (empty token): " .. trimmed
+		end
+		tokens[#tokens + 1] = seg
+		if plus_idx == nil or plus_idx > len then
+			break
+		end
+		pos = plus_idx + 1
+	end
+	local mods = 0
+	for i = 1, #tokens - 1 do
+		local mvk = M.name_to_vk(tokens[i])
+		if mvk == nil then
+			return nil, nil, "invalid modifier: " .. tokens[i]
+		end
+		local bit = M.mod_vk_to_bit(mvk)
+		if bit == 0 then
+			return nil, nil, "non-modifier in combo prefix: " .. tokens[i]
+		end
+		if bit == M.KB_MOD_SHIFT and (mods % 2) == 0 then
+			mods += M.KB_MOD_SHIFT
+		elseif bit == M.KB_MOD_CTRL and (math.floor(mods / 2) % 2) == 0 then
+			mods += M.KB_MOD_CTRL
+		elseif bit == M.KB_MOD_ALT and (math.floor(mods / 4) % 2) == 0 then
+			mods += M.KB_MOD_ALT
+		end
+	end
+	local main_vk = M.name_to_vk(tokens[#tokens])
+	if main_vk == nil then
+		return nil, nil, "invalid key name: " .. tokens[#tokens]
+	end
+	if main_vk == 0 then
+		return 0, 0, nil
+	end
+	local self_bit = M.mod_vk_to_bit(main_vk)
+	if self_bit ~= 0 then
+		local cleaned = 0
+		if self_bit ~= M.KB_MOD_SHIFT and (mods % 2) == 1 then cleaned += M.KB_MOD_SHIFT end
+		if self_bit ~= M.KB_MOD_CTRL and (math.floor(mods / 2) % 2) == 1 then cleaned += M.KB_MOD_CTRL end
+		if self_bit ~= M.KB_MOD_ALT and (math.floor(mods / 4) % 2) == 1 then cleaned += M.KB_MOD_ALT end
+		mods = cleaned
+	end
+	return main_vk, mods, nil
+end
+
+-- Format a keyboard bind (vk, optional mods mask) as "None", "Z", "Ctrl+Shift+T", etc.
+function M.format_key_bind(vk: any, mods: any?): string
+	local n = M.normalize_vk(vk)
+	if n == 0 then
+		return "None"
+	end
+	local m = M.normalize_key_mods(mods)
+	local self_bit = M.mod_vk_to_bit(n)
+	local parts: { string } = {}
+	if self_bit ~= M.KB_MOD_CTRL and (math.floor(m / 2) % 2) == 1 then
+		parts[#parts + 1] = "Ctrl"
+	end
+	if self_bit ~= M.KB_MOD_SHIFT and (m % 2) == 1 then
+		parts[#parts + 1] = "Shift"
+	end
+	if self_bit ~= M.KB_MOD_ALT and (math.floor(m / 4) % 2) == 1 then
+		parts[#parts + 1] = "Alt"
+	end
+	parts[#parts + 1] = M.vk_to_name(n)
+	return table.concat(parts, "+")
+end
+
+-- Format a modifier bitmask prefix for live capture prompts (e.g. "Ctrl+Shift").
+function M.format_key_mods(mods: any): string
+	local m = M.normalize_key_mods(mods)
+	local parts: { string } = {}
+	if (math.floor(m / 2) % 2) == 1 then parts[#parts + 1] = "Ctrl" end
+	if (m % 2) == 1 then parts[#parts + 1] = "Shift" end
+	if (math.floor(m / 4) % 2) == 1 then parts[#parts + 1] = "Alt" end
+	return table.concat(parts, "+")
+end
+
+local function is_mod_bit_down(bit: number, is_down_fn: any): boolean
+	if bit == M.KB_MOD_SHIFT then
+		return is_down_fn(0x10) == true or is_down_fn(0xA0) == true or is_down_fn(0xA1) == true
+	elseif bit == M.KB_MOD_CTRL then
+		return is_down_fn(0x11) == true or is_down_fn(0xA2) == true or is_down_fn(0xA3) == true
+	elseif bit == M.KB_MOD_ALT then
+		return is_down_fn(0x12) == true or is_down_fn(0xA4) == true or is_down_fn(0xA5) == true
+	end
+	return false
+end
+
+function M.get_held_key_mods(is_down_fn: any): number
+	if type(is_down_fn) ~= "function" then
+		return 0
+	end
+	local mods = 0
+	if is_mod_bit_down(M.KB_MOD_SHIFT, is_down_fn) then mods += M.KB_MOD_SHIFT end
+	if is_mod_bit_down(M.KB_MOD_CTRL, is_down_fn) then mods += M.KB_MOD_CTRL end
+	if is_mod_bit_down(M.KB_MOD_ALT, is_down_fn) then mods += M.KB_MOD_ALT end
+	return mods
+end
+
+function M.are_key_mods_down(mods: any, is_down_fn: any): boolean
+	local m = M.normalize_key_mods(mods)
+	if m == 0 then
+		return true
+	end
+	if type(is_down_fn) ~= "function" then
+		return false
+	end
+	if (m % 2) == 1 and not is_mod_bit_down(M.KB_MOD_SHIFT, is_down_fn) then
+		return false
+	end
+	if (math.floor(m / 2) % 2) == 1 and not is_mod_bit_down(M.KB_MOD_CTRL, is_down_fn) then
+		return false
+	end
+	if (math.floor(m / 4) % 2) == 1 and not is_mod_bit_down(M.KB_MOD_ALT, is_down_fn) then
+		return false
+	end
+	return true
+end
+
+-- Step live keyboard single-key or modifier+key combo capture.
+-- Returns ("timeout"|"cancel"|"pending", nil, nil) or ("bound", vk, mods).
+-- Supports binding Delete (0x2E), single modifier tap-release (Shift/Ctrl/Alt), and combos (Shift+Home, Ctrl+T, Alt+Z).
+function M.step_kb_capture(state: any, now_s: number, key_down_fn: any, key_pressed_fn: any): (string, number?, number?)
+	if now_s < state.start_s or now_s >= state.deadline_s then
+		return "timeout", nil, nil
+	end
+	if type(key_pressed_fn) == "function" and key_pressed_fn(0x1B) == true then
+		return "cancel", nil, nil
+	end
+	if state.wait_release then
+		local any_down = false
+		for vk = 0x08, 0xFE do
+			if M.is_capturable_vk(vk) then
+				if (type(key_down_fn) == "function" and key_down_fn(vk) == true)
+					or (type(key_pressed_fn) == "function" and key_pressed_fn(vk) == true)
+				then
+					any_down = true
+					break
+				end
+			end
+		end
+		if not any_down then
+			state.wait_release = false
+		end
+		return "pending", nil, nil
+	end
+	if state.min_arm_s ~= nil and now_s < state.min_arm_s then
+		return "pending", nil, nil
+	end
+
+	local held_mods = M.get_held_key_mods(key_down_fn)
+	-- First prefer any non-modifier capturable key press (captures combos immediately on keydown).
+	for vk = 0x08, 0xFE do
+		if M.is_capturable_vk(vk) and not M.is_modifier_vk(vk) then
+			local hit = (type(key_pressed_fn) == "function" and key_pressed_fn(vk) == true)
+				or (type(key_down_fn) == "function" and key_down_fn(vk) == true)
+			if hit then
+				local nvk = M.normalize_vk(vk)
+				return "bound", nvk, held_mods
+			end
+		end
+	end
+
+	-- Track held modifier(s) so tapping Shift/Ctrl/Alt alone binds on release.
+	if held_mods ~= 0 then
+		if (state.pending_mod_vk or 0) == 0 then
+			if (held_mods % 2) == 1 then
+				state.pending_mod_vk = 0x10
+			elseif (math.floor(held_mods / 2) % 2) == 1 then
+				state.pending_mod_vk = 0x11
+			elseif (math.floor(held_mods / 4) % 2) == 1 then
+				state.pending_mod_vk = 0x12
+			end
+		end
+		state.pending_mods = held_mods
+		return "pending", nil, nil
+	end
+
+	local pmvk = state.pending_mod_vk or 0
+	if pmvk ~= 0 then
+		state.pending_mod_vk = 0
+		state.pending_mods = 0
+		return "bound", pmvk, 0
+	end
+	return "pending", nil, nil
+end
+
 -- Return { [action] = { other_actions } } for duplicate non-zero keyboard binds.
 -- By default excludes disjoint contextual pairs (SLOWMO vs REWINDING); pass include_contextual=true to include them.
 function M.find_key_conflicts(cfg: any, include_contextual: boolean?): { [string]: { string } }
@@ -614,14 +888,20 @@ function M.find_key_conflicts(cfg: any, include_contextual: boolean?): { [string
 	if type(cfg) ~= "table" then
 		return conflicts
 	end
-	local entries: { { action: string, vk: number, scope: string } } = {}
+	local key_mods = if type(cfg.key_mods) == "table" then cfg.key_mods else nil
+	local entries: { { action: string, vk: number, mods: number, scope: string } } = {}
 	for i = 1, #M.KEY_ACTIONS do
 		local meta = M.KEY_ACTIONS[i]
 		local vk = M.normalize_vk(cfg[meta.cfg_key])
 		if vk ~= 0 then
+			local mods = if key_mods ~= nil then M.normalize_key_mods(key_mods[meta.action]) else 0
+			if M.is_modifier_vk(vk) and mods == M.mod_vk_to_bit(vk) then
+				mods = 0
+			end
 			entries[#entries + 1] = {
 				action = meta.action,
 				vk = vk,
+				mods = mods,
 				scope = meta.scope,
 			}
 		end
@@ -630,7 +910,7 @@ function M.find_key_conflicts(cfg: any, include_contextual: boolean?): { [string
 		for j = i + 1, #entries do
 			local a = entries[i]
 			local b = entries[j]
-			if a.vk == b.vk then
+			if a.vk == b.vk and a.mods == b.mods then
 				if include_contextual or not scopes_mutually_exclusive(a.scope, b.scope) then
 					add_conflict(conflicts, a.action, b.action)
 					add_conflict(conflicts, b.action, a.action)

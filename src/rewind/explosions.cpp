@@ -70,10 +70,20 @@ rw::mem::Hook g_fireHook{};
 rw::mem::CritSec g_lock{};
 std::unordered_map<uint8_t*, Record> g_known;
 std::deque<Birth> g_births;
+std::atomic<bool> g_enabled{true};
 std::atomic<int> g_crashesAvoided{0};
 double g_now = 0.0;
 bool g_rewinding = false;
 int g_frame = 0;
+
+void releaseBuffers() noexcept {
+    rw::mem::CritGuard guard(g_lock);
+    std::unordered_map<uint8_t*, Record>().swap(g_known);
+    std::deque<Birth>().swap(g_births);
+    g_now = 0.0;
+    g_rewinding = false;
+    g_frame = 0;
+}
 
 bool readLeft(const uint8_t* explosion, int32_t& out) noexcept {
     return rw::mem::readVal<int32_t>(reinterpret_cast<uintptr_t>(explosion) + kLeftOff, out);
@@ -95,6 +105,10 @@ uint8_t* lookupPedComp(uint8_t* entity) noexcept {
 // Guards a build 1.0.2.1 null-deref at +0x1FD4CFE when a non-ped entity carries an
 // attached ped child whose sub-object from kPedSub is non-null.
 bool onFireCheck(void* mgr, uint8_t* entity) {
+    if (!g_enabled.load(std::memory_order_acquire)) {
+        auto origFn = reinterpret_cast<FireCheckFn>(g_fireHook.orig);
+        return origFn != nullptr ? origFn(mgr, entity) : false;
+    }
     if (entity != nullptr && g_gameBase != 0) {
         uint32_t entityKey = 0;
         const bool haveKey = rw::mem::readVal<uint32_t>(
@@ -140,6 +154,13 @@ bool onFireCheck(void* mgr, uint8_t* entity) {
 }
 
 void onUpdate(uint8_t* explosion, float dt, uint32_t index) {
+    if (!g_enabled.load(std::memory_order_acquire)) {
+        auto origFn = reinterpret_cast<UpdateFn>(g_updateHook.orig);
+        if (origFn != nullptr) {
+            origFn(explosion, dt, index);
+        }
+        return;
+    }
     if (explosion == nullptr) {
         return;
     }
@@ -151,34 +172,36 @@ void onUpdate(uint8_t* explosion, float dt, uint32_t index) {
 
     {
         rw::mem::CritGuard guard(g_lock);
-        const auto [it, added] = g_known.try_emplace(explosion);
-        Record& rec = it->second;
-        bool isNew = false;
+        if (g_enabled.load(std::memory_order_acquire)) {
+            const auto [it, added] = g_known.try_emplace(explosion);
+            Record& rec = it->second;
+            bool isNew = false;
 
-        // Engine recycles finished explosion slots; detect reuse via lifetime jump or idle gap.
-        if (added || (!rec.undone && (curLeft > rec.lastLeft || g_now - rec.seen > kReuseGapSec))) {
-            rec = Record{g_now, g_now, curLeft, curLeft, false, g_frame};
-            isNew = true;
-        }
-        if (isNew && !g_rewinding) {
-            float pos[3] = {};
-            (void)rw::mem::readBytes(explosion + kPosOff, pos, sizeof(pos));
-            g_births.push_back(Birth{g_now, rw::Vector3{pos[0], pos[1], pos[2], 0.0f}});
-            while (!g_births.empty() && g_births.front().t < g_now - kBirthWindowSec) {
-                g_births.pop_front();
+            // Engine recycles finished explosion slots; detect reuse via lifetime jump or idle gap.
+            if (added || (!rec.undone && (curLeft > rec.lastLeft || g_now - rec.seen > kReuseGapSec))) {
+                rec = Record{g_now, g_now, curLeft, curLeft, false, g_frame};
+                isNew = true;
             }
-        }
-        rec.seen = g_now;
-        rec.lastFrame = g_frame;
+            if (isNew && !g_rewinding) {
+                float pos[3] = {};
+                (void)rw::mem::readBytes(explosion + kPosOff, pos, sizeof(pos));
+                g_births.push_back(Birth{g_now, rw::Vector3{pos[0], pos[1], pos[2], 0.0f}});
+                while (!g_births.empty() && g_births.front().t < g_now - kBirthWindowSec) {
+                    g_births.pop_front();
+                }
+            }
+            rec.seen = g_now;
+            rec.lastFrame = g_frame;
 
-        if (g_rewinding) {
-            return;
-        }
-        if (rec.undone) {
-            const uint8_t doneFlag = 1;
-            (void)rw::mem::writeVal<uint8_t>(reinterpret_cast<uintptr_t>(explosion) + kOverOff, doneFlag);
-            g_known.erase(it);
-            return;
+            if (g_rewinding) {
+                return;
+            }
+            if (rec.undone) {
+                const uint8_t doneFlag = 1;
+                (void)rw::mem::writeVal<uint8_t>(reinterpret_cast<uintptr_t>(explosion) + kOverOff, doneFlag);
+                g_known.erase(it);
+                return;
+            }
         }
     }
 
@@ -187,10 +210,13 @@ void onUpdate(uint8_t* explosion, float dt, uint32_t index) {
         origFn(explosion, dt, index);
     }
 
+    if (!g_enabled.load(std::memory_order_acquire)) {
+        return;
+    }
     int32_t afterLeft = 0;
     const bool haveAfter = readLeft(explosion, afterLeft);
     rw::mem::CritGuard guard(g_lock);
-    if (haveAfter) {
+    if (haveAfter && g_enabled.load(std::memory_order_acquire)) {
         if (const auto it = g_known.find(explosion); it != g_known.end()) {
             it->second.lastLeft = afterLeft;
         }
@@ -236,11 +262,24 @@ void uninstall() {
     g_fireHook.remove();
     g_gameBase = 0;
     g_crashesAvoided.store(0, std::memory_order_relaxed);
-    clear();
+    releaseBuffers();
 }
 
 bool isInstalled() noexcept {
     return g_updateHook.active;
+}
+
+void setEnabled(bool enabled) noexcept {
+    if (enabled) {
+        g_enabled.store(true, std::memory_order_release);
+        return;
+    }
+    g_enabled.store(false, std::memory_order_release);
+    releaseBuffers();
+}
+
+bool isEnabled() noexcept {
+    return g_enabled.load(std::memory_order_acquire);
 }
 
 bool isRewinding() {
@@ -249,11 +288,17 @@ bool isRewinding() {
 }
 
 void clock(double now) {
+    if (!g_enabled.load(std::memory_order_acquire)) {
+        return;
+    }
     rw::mem::CritGuard guard(g_lock);
     g_now = now;
 }
 
 void rewind() {
+    if (!g_enabled.load(std::memory_order_acquire)) {
+        return;
+    }
     rw::mem::CritGuard guard(g_lock);
     // Jumping by 10 on entry immediately marks blasts untouched since before rewind as stale.
     g_frame += g_rewinding ? 1 : kRewindEnterFrameJump;
@@ -261,7 +306,7 @@ void rewind() {
 }
 
 int lit(double since, rw::Vector3* out, int cap) {
-    if (out == nullptr || cap <= 0) {
+    if (!g_enabled.load(std::memory_order_acquire) || out == nullptr || cap <= 0) {
         return 0;
     }
     rw::mem::CritGuard guard(g_lock);
@@ -274,6 +319,9 @@ int lit(double since, rw::Vector3* out, int cap) {
 }
 
 int resume(double target) {
+    if (!g_enabled.load(std::memory_order_acquire)) {
+        return 0;
+    }
     rw::mem::CritGuard guard(g_lock);
     if (!g_rewinding) {
         return 0;

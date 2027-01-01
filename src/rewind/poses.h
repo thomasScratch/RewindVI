@@ -23,6 +23,9 @@ struct Stats {
 bool install();
 // Removes all installed hooks and clears held pose tables and caches.
 void uninstall();
+// Disables pose hooks/capture and frees held skeletons and caches (or re-arms them).
+void setEnabled(bool enabled) noexcept;
+bool isEnabled() noexcept;
 
 // Reads E's current object-space and parent-space skeleton rows; null if unavailable. Script thread.
 std::shared_ptr<const Pose> read(const Entity& e);

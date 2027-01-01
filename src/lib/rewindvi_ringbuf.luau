@@ -696,13 +696,28 @@ end
 
 local function make_ring(init_cap: number, max_cap: number, stride: number)
 	return {
-		buf = b_create(init_cap * stride),
+		buf = b_create(init_cap * stride) :: buffer?,
+		init_cap = init_cap,
 		cap = init_cap,
 		max_cap = max_cap,
 		stride = stride,
 		ring_head = 0,
 		len = 0,
 	}
+end
+
+local function release_ring(r: any)
+	if r == nil then
+		return
+	end
+	r.buf = nil
+	r.cap = 0
+	r.ring_head = 0
+	r.len = 0
+end
+
+local function ring_bytes(r: any): number
+	return if r ~= nil and r.buf ~= nil then b_len(r.buf) else 0
 end
 
 local function ring_grow(r: any): number
@@ -1137,6 +1152,36 @@ end
 
 Timeline.clear_all = Timeline.reset
 
+-- Drop all track maps, interning maps, and packed buffer slabs so GC frees everything.
+-- Subsequent pushes lazily re-allocate fresh buffers.
+function Timeline:release()
+	self.tracks = {}
+	self.track_count = 0
+	self.total_samples = 0
+	self.track_buf_bytes = 0
+	self.player_key = nil
+	self.veh_id_by_handle = {}
+	self.veh_handle_by_id = {}
+	self.veh_free_ids = {}
+	self.veh_free_n = 0
+	self.veh_next_id = 0
+	self.veh_id_count = 0
+	self.ammo_id_by_key = {}
+	self.ammo_key_by_id = {}
+	self.ammo_count = 0
+	release_ring(self.moments)
+	release_ring(self.loadout)
+	release_ring(self.shots)
+	table.clear(self._at_out)
+	table.clear(self._front_out)
+	table.clear(self._back_out)
+	table.clear(self._moment_out)
+	if self._loadout_out ~= nil and self._loadout_out.ammo ~= nil then
+		table.clear(self._loadout_out.ammo)
+	end
+	table.clear(self._shot_out)
+end
+
 local function reset_track_contents(self: any, tr: any, kind: any, model: any, is_player_veh: boolean?, t: number)
 	self.total_samples -= tr.len
 	self.track_buf_bytes -= tr.cap * M.SAMPLE_STRIDE
@@ -1417,7 +1462,11 @@ function Timeline:evict_farthest(count: number, pinned_keys: any?, px: number?, 
 end
 
 local function trim_aux_front(r: any, cutoff: number)
-	local buf, stride = r.buf, r.stride
+	local buf = r.buf
+	if buf == nil or r.len == 0 then
+		return
+	end
+	local stride = r.stride
 	while r.len > 0 do
 		if b_readf64(buf, r.ring_head * stride) < cutoff then
 			ring_pop_front(r)
@@ -1466,7 +1515,11 @@ function Timeline:trim(t_now: number, pinned_keys: any?, px: number?, py: number
 end
 
 local function cut_aux_back(r: any, t_cursor: number)
-	local buf, stride = r.buf, r.stride
+	local buf = r.buf
+	if buf == nil or r.len == 0 then
+		return
+	end
+	local stride = r.stride
 	while r.len > 0 do
 		local off = ((r.ring_head + r.len - 1) % r.cap) * stride
 		if b_readf64(buf, off) > t_cursor then
@@ -1649,6 +1702,13 @@ function Timeline:at_rest(key: any): boolean
 end
 
 local function aux_prepare_write(r: any, t: number, horizon_s: number): (buffer, number)
+	if r.buf == nil or r.cap <= 0 then
+		local init_cap = r.init_cap or 16
+		r.buf = b_create(init_cap * r.stride)
+		r.cap = init_cap
+		r.ring_head = 0
+		r.len = 0
+	end
 	local buf, stride = r.buf, r.stride
 	while r.len > 0 do
 		local back_off = ((r.ring_head + r.len - 1) % r.cap) * stride
@@ -1712,7 +1772,7 @@ end
 
 function Timeline:moment_at(t_cursor: number, out_tbl: any?): any
 	local r = self.moments
-	if not is_finite(t_cursor) or r.len == 0 then
+	if not is_finite(t_cursor) or r.buf == nil or r.len == 0 then
 		return nil
 	end
 	local buf, stride = r.buf, r.stride
@@ -1790,7 +1850,7 @@ end
 
 function Timeline:loadout_at(t_cursor: number, out_tbl: any?): any
 	local r = self.loadout
-	if not is_finite(t_cursor) or r.len == 0 then
+	if not is_finite(t_cursor) or r.buf == nil or r.len == 0 then
 		return nil
 	end
 	local buf, stride = r.buf, r.stride
@@ -1858,7 +1918,7 @@ end
 
 function Timeline:shot_at(t_cursor: number, out_tbl: any?): any
 	local r = self.shots
-	if not is_finite(t_cursor) or r.len == 0 then
+	if not is_finite(t_cursor) or r.buf == nil or r.len == 0 then
 		return nil
 	end
 	local buf, stride = r.buf, r.stride
@@ -1923,7 +1983,7 @@ function Timeline:buffer_span_s(player_key: any?): number
 end
 
 function Timeline:memory_bytes(): number
-	return self.track_buf_bytes + b_len(self.moments.buf) + b_len(self.loadout.buf) + b_len(self.shots.buf)
+	return self.track_buf_bytes + ring_bytes(self.moments) + ring_bytes(self.loadout) + ring_bytes(self.shots)
 end
 
 return M

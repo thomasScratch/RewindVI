@@ -121,7 +121,7 @@ local function build_rows(): { any }
 		{ kind = "bool", key = "slowmo_keep_on_action", label = "Keep Slow-Mo On Action", on_txt = "ON", off_txt = "OFF" },
 		{ kind = "bool_vel", key = "preserve_velocity", label = "Return Velocity", on_txt = "KEEP", off_txt = "ZERO" },
 		{ kind = "rw_speed", key = "rewind_speed_idx", label = "Rewind Speed" },
-		{ kind = "enum", key = "rewind_anim_mode", label = "Rewind Anim Mode", options = { "kinematic_vel", "frozen" } },
+		{ kind = "bool", key = "rewind_enabled", label = "Rewind Enabled", on_txt = "ON", off_txt = "OFF" },
 		{ kind = "bool", key = "time_stop_freeze_world", label = "Freeze World On Stop", on_txt = "ON", off_txt = "OFF" },
 		{ kind = "enum", key = "time_stop_mode", label = "Time Stop (world=dev)", options = { "all", "world_only" } },
 		{ kind = "int", key = "bookmark_slot", label = "Bookmark Slot", min = 0, max = 9 },

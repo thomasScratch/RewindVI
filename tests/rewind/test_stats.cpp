@@ -247,7 +247,30 @@ int main() {
         check("undo log bounded at 4096 entries", cappedUndone == 4096);
     }
 
-    // 5. Unsupported build refuses install cleanly.
+    // 5. setEnabled(false) clears/frees journal and makes detours O(1) pass-throughs.
+    {
+        stats::setOriginalsForTest(&origSetInt, &origIncInt, &origSetFloat, &origIncFloat,
+                                   &readInt, &readFloat);
+        const stats::Detours dd = stats::getDetours();
+        const stats::StatId id{20, 21, 22};
+        const uint64_t fl = 1;
+        g_statInt = 10;
+        stats::clock(40.0);
+        const int32_t five = 5;
+        dd.incInt(&id, &five, &fl);
+        stats::setEnabled(false);
+        check("setEnabled(false) disables stats module", !stats::isEnabled());
+        dd.incInt(&id, &five, &fl);
+        check("disabled detour forwards without logging", g_statInt == 20 && stats::rewindTo(0.0) == 0);
+        stats::setEnabled(true);
+        check("prior history cleared on disable", stats::rewindTo(0.0) == 0);
+        stats::clock(41.0);
+        dd.incInt(&id, &five, &fl);
+        check("re-enabled stats records and rewinds fresh",
+              stats::isEnabled() && g_statInt == 25 && stats::rewindTo(40.5) == 1 && g_statInt == 20);
+    }
+
+    // 6. Unsupported build refuses install cleanly.
     {
         stats::resetForTest();
         mem::TestOps badOps = ops;

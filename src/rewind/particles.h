@@ -25,6 +25,8 @@ struct Stats {
 bool install();
 void uninstall();
 bool isInstalled() noexcept;
+void setEnabled(bool enabled) noexcept;
+bool isEnabled() noexcept;
 bool isRewinding() noexcept;
 
 void clock(double now);
