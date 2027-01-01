@@ -2,7 +2,7 @@
 -- tests/test_ts_rewrite.luau — Offline unit tests + comparative simulation experiment
 -- for the Zero-Pause Split-Clock Time Stop modules:
 --   rewindvi_ts_anchor, rewindvi_ts_splitclock, rewindvi_ts_hardstop,
---   rewindvi_ts_probe, rewindvi_ts_core.
+--   rewindvi_ts_core.
 -- Run with: .\tools\bin\luau.exe tests\test_ts_rewrite.luau
 
 local Math3d = require("../src/lib/rewindvi_math3d")
@@ -10,7 +10,6 @@ local Natives = require("../src/lib/rewindvi_natives")
 local AnchorMod = require("../src/lib/rewindvi_ts_anchor")
 local SplitClockMod = require("../src/lib/rewindvi_ts_splitclock")
 local HardstopMod = require("../src/lib/rewindvi_ts_hardstop")
-local ProbeMod = require("../src/lib/rewindvi_ts_probe")
 local CoreMod = require("../src/lib/rewindvi_ts_core")
 
 local passed = 0
@@ -89,7 +88,6 @@ local MOD_FNS = {
 	AnchorMod.new,
 	SplitClockMod.new,
 	HardstopMod.new,
-	ProbeMod.new,
 	CoreMod.new,
 	Natives.valid_entity,
 }
@@ -397,8 +395,8 @@ local function test_splitclock_backend()
 					seq = p.seq,
 					mask = p.mask,
 					freeze_fc = p.freeze_fc,
-					probe = p.probe,
 					query = p.query,
+					has_probe = p.probe ~= nil,
 				})
 			end,
 		})
@@ -416,7 +414,7 @@ local function test_splitclock_backend()
 		assert_eq(cmds[1].seq, 1, "status query seq=1")
 		assert_eq(cmds[1].mask, 15, "status query mask=15")
 		assert_eq(cmds[1].freeze_fc, false, "status query freeze_fc=false")
-		assert_eq(cmds[1].probe, false, "status query probe=false")
+		assert_eq(cmds[1].has_probe, false, "status query omits probe field")
 		assert_eq(cmds[1].query, true, "status query query=true")
 
 		-- B. on_stats() parses all bridge fields
@@ -465,7 +463,7 @@ local function test_splitclock_backend()
 		assert_eq(cmds[1].seq, 2, "enter cmd seq incremented monotonically")
 		assert_eq(cmds[1].mask, 0x0F, "enter cmd mask=0x0F")
 		assert_eq(cmds[1].freeze_fc, false, "enter cmd freeze_fc=false")
-		assert_eq(cmds[1].probe, false, "enter cmd probe=false")
+		assert_eq(cmds[1].has_probe, false, "enter cmd omits probe field")
 		assert_eq(cmds[1].query, false, "enter cmd query=false")
 		assert_eq(w.count(H_FREEZE), 0, "enter zero FREEZE_ENTITY_POSITION")
 		assert_eq(w.count(H_SET_COORDS), 0, "enter zero SET_ENTITY_COORDS_NO_OFFSET")
@@ -539,37 +537,28 @@ local function test_splitclock_backend()
 			assert_eq(sc:tick(0.05), true, "e1=true zero tick stays ok")
 		end
 		assert_eq(sc.verified_zero_tick, false, "real Pause Menu does not falsely confirm verified_zero_tick")
-		-- Verify 1.0 s heartbeat logs faded=0 and faded=1 (<= 210 chars)
-		w.screen_faded_out = false
+		-- Verify zero periodic hb or verified_zero_tick log spam while frozen (<= 210 chars)
 		w.now_ms += 1050.0
-		assert_eq(sc:tick(0.05), true, "hb tick faded=0")
-		w.screen_faded_out = true
+		assert_eq(sc:tick(0.05), true, "frozen tick after 1s")
 		w.now_ms += 1050.0
-		assert_eq(sc:tick(0.05), true, "hb tick faded=1")
-		local saw_hb_f0, saw_hb_f1 = false, false
+		assert_eq(sc:tick(0.05), true, "frozen tick after 2s")
 		for i = 1, #w.logs do
 			assert_true(#w.logs[i] <= 210, string.format("sc log[%d] len=%d <= 210", i, #w.logs[i]))
-			if string.find(w.logs[i], "hb dgt=", 1, true) ~= nil then
-				assert_true(string.find(w.logs[i], "dtf=", 1, true) == nil, "sc hb log omits dtf=")
-				if string.find(w.logs[i], "faded=0", 1, true) ~= nil then saw_hb_f0 = true end
-				if string.find(w.logs[i], "faded=1", 1, true) ~= nil then saw_hb_f1 = true end
-			end
+			assert_true(string.find(w.logs[i], "hb dgt=", 1, true) == nil, "no hb dgt= heartbeat spam")
+			assert_true(string.find(w.logs[i], "sc verified_zero_tick", 1, true) == nil, "no sc verified_zero_tick spam")
 			if string.find(w.logs[i], "sc enter ", 1, true) ~= nil then
 				assert_true(string.find(w.logs[i], "dtf=", 1, true) == nil, "sc enter log omits dtf=")
 			end
 		end
-		assert_eq(saw_hb_f0, true, "sc heartbeat logs faded=0")
-		assert_eq(saw_hb_f1, true, "sc heartbeat logs faded=1")
-		w.screen_faded_out = false
 		sc:on_stats({ e0 = false, e1 = false })
 
-		-- G. exit(false) sends active=false, probe=false, query=false
+		-- G. exit(false) sends active=false, query=false (without probe field)
 		table.clear(cmds)
 		assert_eq(sc:exit(false), true, "splitclock exit(false) ok")
 		assert_eq(sc.active, false, "active false after exit")
 		assert_eq(#cmds, 1, "exit sent 1 cmd")
 		assert_eq(cmds[1].active, false, "exit cmd active=false")
-		assert_eq(cmds[1].probe, false, "exit cmd probe=false")
+		assert_eq(cmds[1].has_probe, false, "exit cmd omits probe field")
 		assert_eq(cmds[1].query, false, "exit cmd query=false")
 
 		-- H. ineffective detection requires BOTH >= 6 ticks AND >= 0.35 s while not e0 and not e1
@@ -803,125 +792,7 @@ local function test_anchor_module()
 end
 
 -- =========================================================================
--- 4. rewindvi_ts_probe (2-phase non-pause Split-Clock probe)
--- =========================================================================
-local function test_probe_module()
-	with_world(function(w)
-		local ped = w.add_ent(20, 0x101, false, 0.0, 0.0, 5.0)
-		w.player_ped_h = ped
-		local cmds = {}
-		local probe = ProbeMod.new({
-			natives = Natives,
-			cfg = {},
-			log = function(m) table.insert(w.logs, m) end,
-			on_splitclock_cmd = function(p)
-				table.insert(cmds, { active = p.active, seq = p.seq, mask = p.mask, freeze_fc = p.freeze_fc, probe = p.probe, query = p.query })
-			end,
-		})
-
-		probe:on_stats({ ready = true, installed = true, eff_ts = 1.0, cam_dt = 0.016, sys_dt = 0.016, e0 = false, e1 = false, sys_pause = 0, frozen_calls = 0 })
-
-		-- A. Full 2-phase probe: 0.5 s baseline -> 2.0 s splitclock (mask=0x0F, freeze_fc=false, probe=true)
-		assert_eq(ProbeMod.PROBE_FREEZE_FC, false, "PROBE_FREEZE_FC must stay false")
-		assert_eq(probe:is_running(), false, "probe idle before start")
-		assert_eq(probe:start(), true, "probe start ok")
-		assert_eq(probe:is_running(), true, "probe running")
-		local ok_dup, why_dup = probe:start()
-		assert_eq(ok_dup, false, "duplicate start rejected")
-		assert_eq(why_dup, "probe_already_running", "exact dup error")
-
-		-- Phase 1: 0.0 -> 0.5 s baseline (zero splitclock active cmds)
-		w.now_ms += 400.0
-		w.game_timer += 400
-		w.frame_count += 24
-		assert_eq(probe:tick(0.4), true, "P1 running at 0.4s")
-		assert_eq(#cmds, 0, "P1 baseline does NOT engage splitclock")
-		w.now_ms += 150.0
-		w.game_timer += 150
-		w.frame_count += 9
-		assert_eq(probe:tick(0.15), true, "P1->P2 transition at 0.55s")
-		assert_eq(#cmds, 1, "P2 start emitted splitclock cmd")
-		assert_eq(cmds[1].active, true, "P2 cmd active=true")
-		assert_eq(cmds[1].mask, 0x0F, "P2 cmd mask=0x0F")
-		assert_eq(cmds[1].freeze_fc, false, "P2 cmd freeze_fc=false")
-		assert_eq(cmds[1].probe, true, "P2 cmd probe=true")
-		assert_eq(cmds[1].query, false, "P2 cmd query=false")
-
-		-- Phase 2: 2.0 s splitclock with 0.25 s samples + camera orbit + passive drift + clock
-		probe:on_stats({ eff_ts = 0.0, cam_dt = 0.0167, sys_dt = 0.0167, frozen_calls = 120 })
-		w.cam_rz = 45.0
-		w.ents[ped].x = 0.02
-		w.clock_s = 17
-		for i = 1, 7 do
-			if i == 4 then w.screen_faded_out = true end
-			w.now_ms += 260.0
-			assert_eq(probe:tick(0.26), true, "P2 sample tick running")
-		end
-		assert_true(#cmds >= 6, "P2 emitted 0.25 s heartbeats")
-		w.now_ms += 260.0
-		assert_eq(probe:tick(0.26), false, "P2 finishes at >=2.0s and returns false")
-		assert_eq(probe:is_running(), false, "probe idle after finish")
-		assert_eq(cmds[#cmds].active, false, "probe finish unconditionally sends active=false")
-		assert_eq(cmds[#cmds].probe, false, "probe finish unconditionally sends probe=false")
-
-		-- Zero pause/timescale/clock/freeze calls throughout probe
-		assert_eq(w.count(H_SET_TIME_SCALE), 0, "probe zero SET_TIME_SCALE")
-		assert_eq(w.count(H_PAUSE_CLOCK), 0, "probe zero PAUSE_CLOCK")
-		assert_eq(w.count(H_FREEZE), 0, "probe zero FREEZE_ENTITY_POSITION")
-
-		-- Verify sample fields & <= 220 char log lines
-		assert_true(#w.logs >= 6, "probe emitted multiple log lines")
-		local saw_p2_fields = false
-		local saw_p2_f0, saw_p2_f1 = false, false
-		for i = 1, #w.logs do
-			assert_true(#w.logs[i] <= 220, string.format("probe log[%d] len=%d <= 220", i, #w.logs[i]))
-			if string.find(w.logs[i], "P2 sc START", 1, true) ~= nil then
-				assert_true(string.find(w.logs[i], "dtf=", 1, true) == nil, "P2 start log omits dtf=")
-			end
-			if string.find(w.logs[i], "P2 t=", 1, true) ~= nil
-				and string.find(w.logs[i], "dgt=", 1, true) ~= nil
-				and string.find(w.logs[i], "dfc=", 1, true) ~= nil
-				and string.find(w.logs[i], "dclk=", 1, true) ~= nil
-				and string.find(w.logs[i], "pdrift=", 1, true) ~= nil
-				and string.find(w.logs[i], "dcam=", 1, true) ~= nil
-				and string.find(w.logs[i], "eff=", 1, true) ~= nil
-				and string.find(w.logs[i], "cam=", 1, true) ~= nil
-				and string.find(w.logs[i], "sys=", 1, true) ~= nil
-				and string.find(w.logs[i], "faded=", 1, true) ~= nil
-			then
-				saw_p2_fields = true
-				if string.find(w.logs[i], "faded=0", 1, true) ~= nil then saw_p2_f0 = true end
-				if string.find(w.logs[i], "faded=1", 1, true) ~= nil then saw_p2_f1 = true end
-			end
-		end
-		assert_eq(saw_p2_fields, true, "P2 log lines contain dgt/dfc/dclk/pdrift/dcam/eff/cam/sys/faded")
-		assert_eq(saw_p2_f0, true, "P2 log lines include faded=0")
-		assert_eq(saw_p2_f1, true, "P2 log lines include faded=1")
-
-		-- B. abort() mid-Phase 2 unconditionally emits active=false, probe=false
-		table.clear(cmds)
-		assert_eq(probe:start(), true, "restart probe for abort test")
-		w.now_ms += 600.0; probe:tick(0.6)
-		assert_eq(cmds[#cmds].active, true, "in P2 active")
-		probe:abort()
-		assert_eq(probe:is_running(), false, "abort stops probe")
-		assert_eq(cmds[#cmds].active, false, "abort sends active=false")
-		assert_eq(cmds[#cmds].probe, false, "abort sends probe=false")
-
-		-- C. force_cleanup() mid-Phase 2 unconditionally emits active=false, probe=false
-		table.clear(cmds)
-		assert_eq(probe:start(), true, "restart probe for force_cleanup test")
-		w.now_ms += 600.0; probe:tick(0.6)
-		assert_eq(cmds[#cmds].active, true, "in P2 active again")
-		probe:force_cleanup()
-		assert_eq(probe:is_running(), false, "force_cleanup stops probe")
-		assert_eq(cmds[#cmds].active, false, "force_cleanup sends active=false")
-		assert_eq(cmds[#cmds].probe, false, "force_cleanup sends probe=false")
-	end)
-end
-
--- =========================================================================
--- 5. rewindvi_ts_core
+-- 4. rewindvi_ts_core
 -- =========================================================================
 local function test_core_orchestrator()
 	with_world(function(w)
@@ -953,7 +824,7 @@ local function test_core_orchestrator()
 					seq_monotonic = false
 				end
 				last_seq = p.seq
-				table.insert(cmds, { active = p.active, seq = p.seq, mask = p.mask, freeze_fc = p.freeze_fc, probe = p.probe, query = p.query })
+				table.insert(cmds, { active = p.active, seq = p.seq, mask = p.mask, freeze_fc = p.freeze_fc, query = p.query, has_probe = p.probe ~= nil })
 			end,
 		})
 
@@ -1076,15 +947,12 @@ local function test_core_orchestrator()
 		ts:exit(true)
 		assert_eq(w.clock_h, 8, "original clock_h=8 restored exiting hardstop after live switch")
 
-		-- E. Shared monotonic seq across splitclock + probe via core
-		assert_eq(ts:start_probe(), true, "core start_probe ok when idle")
-		w.now_ms += 600.0
-		assert_eq(ts:tick_probe(0.6), true, "core probe enters P2")
-		ts:abort_probe()
-		assert_eq(cmds[#cmds].active, false, "core abort_probe sends active=false")
-		assert_eq(cmds[#cmds].probe, false, "core abort_probe sends probe=false")
-		assert_eq(shared_ref_ok, true, "core reused single pre-allocated cmd payload across splitclock & probe")
-		assert_eq(seq_monotonic, true, "core emitted strictly monotonic seq across splitclock & probe")
+		-- E. Shared monotonic seq and pre-allocated cmd payload across splitclock status/enter/exit
+		ts:request_splitclock_status()
+		assert_eq(cmds[#cmds].query, true, "core request_splitclock_status sends query=true")
+		assert_eq(cmds[#cmds].has_probe, false, "core cmd omits probe field")
+		assert_eq(shared_ref_ok, true, "core reused single pre-allocated cmd payload")
+		assert_eq(seq_monotonic, true, "core emitted strictly monotonic seq")
 	end)
 end
 
@@ -1302,7 +1170,6 @@ test_splitclock_backend()
 test_exit_key_sync()
 test_hardstop_backend()
 test_anchor_module()
-test_probe_module()
 test_core_orchestrator()
 run_comparative_sim()
 

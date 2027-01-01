@@ -2488,9 +2488,6 @@ bool rvi_sc_json_parse_cmd(const char *json, rvi_sc_cmd *out) {
         } else if (klen == 9u && memcmp(key, "freeze_fc", 9u) == 0) {
             if (cmd.has_freeze_fc || !sc_j_bool(&c, &cmd.freeze_fc)) return false;
             cmd.has_freeze_fc = true;
-        } else if (klen == 5u && memcmp(key, "probe", 5u) == 0) {
-            if (cmd.has_probe || !sc_j_bool(&c, &cmd.probe)) return false;
-            cmd.has_probe = true;
         } else if (klen == 9u && memcmp(key, "freeze_vk", 9u) == 0) {
             uint32_t vk = 0u;
             if (cmd.has_freeze_vk || !sc_j_u32(&c, &vk) || vk > 254u) return false;
@@ -3040,11 +3037,8 @@ static volatile LONG         g_sc_frozen = 0;
 static volatile LONG         g_sc_audio_frozen = 0;
 static volatile LONG         g_sc_pinned_tid = 0;
 static volatile LONG         g_sc_tid_fn_verified = 0;
-static volatile LONG         g_sc_tid_hits[RVI_SC_TID_HOOK_COUNT];
-static volatile LONG         g_sc_freeze_gen = 0;
 static volatile LONG         g_sc_mask = (LONG)RVI_SC_DEFAULT_MASK;
 static volatile LONG         g_sc_freeze_fc = 0;
-static volatile LONG         g_sc_probe = 0;
 static volatile LONG         g_sc_inflight = 0;
 static volatile LONG         g_sc_frozen_calls = 0;
 static volatile LONG         g_sc_last_tick_fc = 0;
@@ -3251,11 +3245,7 @@ static void sc_enter_freeze(void) {
         InterlockedExchange(&g_sc_last_tick_fc, 0);
     }
     InterlockedExchange(&g_sc_last_stalled_fc, 0);
-    for (size_t i = 0u; i < RVI_SC_TID_HOOK_COUNT; ++i) {
-        InterlockedExchange(&g_sc_tid_hits[i], 0);
-    }
     InterlockedExchange(&g_sc_exit_key_prime_pending, 1);
-    InterlockedIncrement(&g_sc_freeze_gen);
     InterlockedExchange(&g_sc_frozen, 1);
     InterlockedExchange(&g_sc_audio_frozen, 1);
     if (g_sc_layout.eff_ts_ptr) {
@@ -3328,7 +3318,6 @@ static bool sc_try_spoof_native(size_t idx, void *ctx, uintptr_t ret_addr) {
         uint32_t sys_ms = *(const volatile uint32_t *)g_sc_layout.sys_timer_ms_ptr;
         *(int64_t *)ret_slot = (int64_t)(int32_t)sys_ms;
     }
-    InterlockedIncrement(&g_sc_tid_hits[idx]);
     return true;
 }
 
@@ -3378,7 +3367,6 @@ static uint64_t rvi_sc_scr_tmr_detour(int32_t type) {
                     type, frozen, pinned, cur_tid, ret_addr,
                     g_sc_layout.text_start, g_sc_layout.text_end)) {
                 uint32_t sys_ms = *(const volatile uint32_t *)g_sc_layout.sys_timer_ms_ptr;
-                InterlockedIncrement(&g_sc_tid_hits[RVI_SC_TH_SCR_TMR]);
                 InterlockedDecrement(&g_sc_inflight);
                 return (uint64_t)sys_ms;
             }
@@ -3676,13 +3664,8 @@ static bool sc_init_at_internal(uint8_t *base, size_t image_size, bool live_proc
     InterlockedExchange(&g_sc_audio_frozen, 0);
     InterlockedExchange(&g_sc_pinned_tid, 0);
     InterlockedExchange(&g_sc_tid_fn_verified, 0);
-    for (size_t i = 0u; i < RVI_SC_TID_HOOK_COUNT; ++i) {
-        InterlockedExchange(&g_sc_tid_hits[i], 0);
-    }
-    InterlockedExchange(&g_sc_freeze_gen, 0);
     InterlockedExchange(&g_sc_mask, (LONG)RVI_SC_DEFAULT_MASK);
     InterlockedExchange(&g_sc_freeze_fc, 0);
-    InterlockedExchange(&g_sc_probe, 0);
     InterlockedExchange(&g_sc_frozen_calls, 0);
     InterlockedExchange(&g_sc_last_tick_fc, 0);
     InterlockedExchange(&g_sc_last_stalled_fc, 0);
@@ -3995,12 +3978,6 @@ bool rvi_sc_apply_cmd(const rvi_sc_cmd *cmd, bool *out_emit_now) {
             changed = true;
         }
     }
-    if (cmd->has_probe) {
-        LONG next_probe = cmd->probe ? 1 : 0;
-        if (InterlockedExchange(&g_sc_probe, next_probe) != next_probe) {
-            changed = true;
-        }
-    }
     if (cmd->has_freeze_vk && cmd->freeze_vk <= 254u) {
         LONG next_vk = (LONG)cmd->freeze_vk;
         if (InterlockedExchange(&g_sc_freeze_vk, next_vk) != next_vk) {
@@ -4120,10 +4097,6 @@ bool rvi_sc_is_audio_frozen(void) {
     return InterlockedCompareExchange(&g_sc_audio_frozen, 0, 0) != 0;
 }
 
-bool rvi_sc_is_probe(void) {
-    return InterlockedCompareExchange(&g_sc_probe, 0, 0) != 0;
-}
-
 bool rvi_sc_has_gt_tid(void) {
     return g_sc_installed &&
            g_sc_layout.tid_sites[RVI_SC_TH_GT] != NULL &&
@@ -4152,19 +4125,6 @@ uint32_t rvi_sc_installed_site_count(void) {
         ? RVI_SC_CORE_SITE_COUNT
         : RVI_SC_RING_CORE_SITE_COUNT;
     return core + extra;
-}
-
-void rvi_sc_get_tid_hits(uint32_t out_hits[RVI_SC_TID_HOOK_COUNT]) {
-    if (!out_hits) {
-        return;
-    }
-    for (size_t i = 0u; i < RVI_SC_TID_HOOK_COUNT; ++i) {
-        out_hits[i] = (uint32_t)InterlockedCompareExchange(&g_sc_tid_hits[i], 0, 0);
-    }
-}
-
-uint32_t rvi_sc_freeze_gen(void) {
-    return (uint32_t)InterlockedCompareExchange(&g_sc_freeze_gen, 0, 0);
 }
 
 const char *rvi_sc_tid_hook_name(uint32_t idx) {

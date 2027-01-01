@@ -972,7 +972,7 @@ local function emit_telemetry(now_s: number, force: boolean?)
 	if hud:is_visible() then flags += RWVI_TF_DEV_HUD_VISIBLE end
 	if cfg.ui_mode == "vicemenu" then flags += RWVI_TF_UI_VICEMENU end
 	if cfg.preserve_velocity ~= false then flags += RWVI_TF_PRESERVE_VEL end
-	if probe_ref:is_running() or ts:is_probe_running() then flags += RWVI_TF_PROBE_RUNNING end
+	if probe_ref:is_running() then flags += RWVI_TF_PROBE_RUNNING end
 	if pcall_error_count > 0 or (natives.get_native_fail_count and natives.get_native_fail_count() > 0) then
 		flags += RWVI_TF_ERROR_STATE
 	end
@@ -1133,8 +1133,6 @@ local function reset_cfg_preserving_ui_mode(): any
 	return defaults
 end
 
-local start_ts_probe_safe: (reason: string) -> ()
-
 local function apply_setting_from_ui(key: string, value: any, from_event: boolean): boolean
 	if type(key) ~= "string" then
 		return false
@@ -1237,11 +1235,6 @@ local function apply_setting_from_ui(key: string, value: any, from_event: boolea
 			return false
 		end
 		cfg.ts_freeze_fc = value
-	elseif key == "run_ts_probe" then
-		if start_ts_probe_safe ~= nil then
-			start_ts_probe_safe("menu")
-		end
-		return true
 	elseif key == "bookmark_slot" then
 		if type(value) ~= "number" or value ~= value or value == math.huge or value == -math.huge then
 			return false
@@ -1403,7 +1396,6 @@ local function force_cleanup_all(reason: string?)
 		cancel_vm_capture(nil)
 	end
 	pcall(probe_ref.abort, probe_ref, reason or "cleanup")
-	pcall(ts.abort_probe, ts)
 	pcall(bm.force_cleanup, bm)
 	pcall(rw.force_cleanup, rw)
 	pcall(ts.force_cleanup, ts, is_panic)
@@ -1722,9 +1714,6 @@ end
 local function start_probe_safe(reason: string)
 	local was_slowmo = (fsm:get_state() == "SLOWMO") or slowmo_user_enabled
 	slowmo_user_enabled = false
-	if ts:is_probe_running() then
-		pcall(ts.abort_probe, ts)
-	end
 	if fsm:get_state() ~= "IDLE" then
 		fsm:dispatch("external", "probe_start")
 	end
@@ -1733,23 +1722,6 @@ local function start_probe_safe(reason: string)
 		toast("Probe started (Slow-Mo off)", 2.8)
 	else
 		toast("Probe started (" .. reason .. ")", 2.5)
-	end
-end
-
-start_ts_probe_safe = function(reason: string)
-	local was_slowmo = (fsm:get_state() == "SLOWMO") or slowmo_user_enabled
-	slowmo_user_enabled = false
-	if probe_ref:is_running() then
-		pcall(probe_ref.abort, probe_ref, "ts_probe_start")
-	end
-	if fsm:get_state() ~= "IDLE" then
-		fsm:dispatch("external", "ts_probe_start")
-	end
-	local ok, why = ts:start_probe()
-	if ok then
-		toast(if was_slowmo then "Stop probe started (Slow-Mo off)" else ("Stop probe started (" .. reason .. ")"), 2.5)
-	else
-		toast("Stop probe failed: " .. tostring(why or "err"), 2.5)
 	end
 end
 
@@ -1858,9 +1830,6 @@ local function on_menu_action_payload(raw: any)
 			start_vm_pad_capture(p.target)
 		elseif p.id == "clear_pad" then
 			clear_vm_pad_bind(p.target)
-		elseif p.id == "run_ts_probe" then
-			start_ts_probe_safe("vicemenu")
-			emit_menu_sync()
 		else
 			log_msg("[RewindVI][WARN] menu_action unknown action id=" .. tostring(p.id))
 			emit_menu_sync()
@@ -2028,17 +1997,6 @@ if vise ~= nil and type(vise.events) == "table" and type(vise.events.on) == "fun
 			fsm:reset_to_idle("event_probe_error")
 		end
 	end)
-	pcall(vise.events.on, "rewindvi:ts_probe", function()
-		local ok, err = pcall(start_ts_probe_safe, "event")
-		if not ok then
-			local se = short_err(err)
-			record_error("ts_probe: " .. se)
-			log_msg("[RewindVI][ERR] event ts_probe: " .. se)
-			pcall(ts.abort_probe, ts)
-			slowmo_user_enabled = false
-			fsm:reset_to_idle("event_ts_probe_error")
-		end
-	end)
 	pcall(vise.events.on, "rewindvi:panic", function()
 		local ok, err = pcall(function()
 			slowmo_user_enabled = false
@@ -2118,7 +2076,6 @@ if vise ~= nil and type(vise.on_unload) == "function" then
 		cancel_vm_capture(nil)
 		pcall(flush_save, false)
 		pcall(probe_ref.abort, probe_ref, "unload:" .. tostring(reason))
-		pcall(ts.abort_probe, ts)
 		pcall(bm.force_cleanup, bm)
 		pcall(rw.force_cleanup, rw)
 		pcall(ts.force_cleanup, ts, false)
@@ -2250,9 +2207,6 @@ end
 local function abort_probe_for_user_input()
 	if probe_ref:is_running() then
 		probe_ref:abort("user_input")
-	end
-	if ts:is_probe_running() then
-		pcall(ts.abort_probe, ts)
 	end
 end
 
@@ -2557,7 +2511,6 @@ local function tick_body()
 		and not dead
 		and not switching
 		and not probe_ref:is_running()
-		and not ts:is_probe_running()
 	then
 		fsm:dispatch("slowmo")
 	end
@@ -2840,15 +2793,6 @@ local function tick_body()
 	if probe_ref:is_running() and fsm:get_state() == "IDLE" and not dead and not switching and cur_mover ~= nil then
 		probe_ref:tick(dt, cur_mover, cur_is_veh)
 	end
-	if ts:is_probe_running() then
-		local ok_tp, tp_err = pcall(ts.tick_probe, ts, dt)
-		if not ok_tp then
-			local se = short_err(tp_err)
-			record_error("ts_probe_tick: " .. se)
-			log_msg("[RewindVI][ERR] ts_probe tick: " .. se)
-			pcall(ts.abort_probe, ts)
-		end
-	end
 
 	-- Per-state runtime tick
 	local st = fsm:get_state()
@@ -2879,14 +2823,13 @@ local function tick_body()
 		end
 	end
 
-	-- Record ring buffer snapshot ONLY in safe live states (never FROZEN/REWINDING/TELEPORTING/dead/switch/probe-ts!)
+	-- Record ring buffer snapshot ONLY in safe live states (never FROZEN/REWINDING/TELEPORTING/dead/switch!)
 	if REWIND_ENABLED
 		and fsm:is_recording_allowed()
 		and ped_ok
 		and not dead
 		and not switching
 		and not probe_ref:mutating_time_scale()
-		and not ts:is_probe_running()
 		and not bm:is_streaming()
 		and cur_mover ~= nil
 	then
@@ -2965,12 +2908,11 @@ local function tick_body()
 	hud_snap.mem_kb = last_mem_kb
 	hud_snap.segment_id = segment_id
 	local ts_tel = ts:get_telemetry()
-	local ts_probe_run = ts:is_probe_running()
 	local pr_run = probe_ref:is_running()
-	hud_snap.probe_running = pr_run or ts_probe_run
-	hud_snap.probe_stage = if pr_run then pr_stg elseif ts_probe_run then 1 else 0
-	hud_snap.probe_total = if pr_run then pr_tot elseif ts_probe_run then 1 else pr_tot
-	hud_snap.probe_label = if pr_run then pr_lbl elseif ts_probe_run then "TS Stop Probe" else ""
+	hud_snap.probe_running = pr_run
+	hud_snap.probe_stage = if pr_run then pr_stg else 0
+	hud_snap.probe_total = pr_tot
+	hud_snap.probe_label = if pr_run then pr_lbl else ""
 	hud_snap.self_count = self_n
 	hud_snap.self_sec = (self_old ~= nil and self_new ~= nil) and (math.max(0, clock_mod.u32_diff(self_new, self_old)) / tps) or 0.0
 	hud_snap.world_count = world_n

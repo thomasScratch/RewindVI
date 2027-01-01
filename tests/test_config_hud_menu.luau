@@ -544,13 +544,14 @@ with_mock_ui(function(ctx)
 	press_vk(0x27, 1.33)
 	assert_eq(cfg.rewind_anim_mode, "kinematic_vel", "Right wraps rewind_anim_mode -> kinematic_vel")
 
-	-- Time Stop Backend enum, Auto Fallback bool, and Run Stop Probe action rows
+	-- Time Stop Backend enum and Auto Fallback bool rows (Run Stop Probe removed)
 	local tsb_idx = find_row(menu, function(r) return r.key == "ts_backend" end)
 	local tsaf_idx = find_row(menu, function(r) return r.key == "ts_auto_fallback" end)
-	local tsp_idx = find_row(menu, function(r) return r.kind == "action" and r.id == "run_ts_probe" end)
 	assert_eq(tsaf_idx, tsb_idx + 1, "Auto Fallback row sits right after Time Stop Backend")
-	assert_eq(tsp_idx, tsaf_idx + 1, "Run Stop Probe row sits right after Auto Fallback")
-	assert_eq(menu.rows[tsp_idx].label, "Run Stop Probe", "Run Stop Probe exact label")
+	assert_eq(menu.rows[tsaf_idx + 1].key, "bookmark_slot", "Bookmark Slot sits right after Auto Fallback")
+	for i = 1, #menu.rows do
+		assert_true(menu.rows[i].id ~= "run_ts_probe" and menu.rows[i].label ~= "Run Stop Probe", "temporary Run Stop Probe action removed from native menu")
+	end
 	menu.cursor = tsb_idx
 	press_vk(0x27, 1.34)
 	assert_eq(cfg.ts_backend, "hardstop", "Right cycles ts_backend -> hardstop")
@@ -561,19 +562,6 @@ with_mock_ui(function(ctx)
 	assert_eq(cfg.ts_auto_fallback, false, "Right toggles ts_auto_fallback -> false")
 	press_vk(0x27, 1.38)
 	assert_eq(cfg.ts_auto_fallback, true, "Right toggles ts_auto_fallback -> true")
-	local probe_emitted = false
-	local orig_probe_cb = menu.on_change
-	menu.on_change = function(k, v)
-		if k == "run_ts_probe" and v == true then probe_emitted = true end
-	end
-	menu.cursor = tsp_idx
-	press_vk(0x0D, 1.39)
-	assert_eq(probe_emitted, true, "Enter on run_ts_probe emits run_ts_probe=true")
-	assert_eq(menu:is_open(), false, "run_ts_probe closes menu")
-	menu.on_change = orig_probe_cb
-	menu:open()
-	step_tick(1.391)
-	step_tick(1.392)
 
 	-- Confirm NO ui_mode row exists in native menu (config-only switch!)
 	for i = 1, #menu.rows do

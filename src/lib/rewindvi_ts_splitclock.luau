@@ -27,7 +27,6 @@ M.MASK_MAX = 31
 
 local LOG_TAG = "[RewindVI][TS] "
 local MAX_LOG_LEN = 210
-local LOG_HB_INTERVAL_S = 1.0
 local ZERO_TICK_CONFIRM = 3
 local INEFFECTIVE_TICKS = 6
 local INEFFECTIVE_ELAPSED_S = 0.35
@@ -39,7 +38,6 @@ local DEFAULT_PANIC_VK = 0x2E
 local FALLBACK_H = {
 	GET_GAME_TIMER = "0x582C0998B0981713", -- "->i32"
 	GET_FRAME_COUNT = "0x030EFF3E882056A7", -- "->i32"
-	IS_SCREEN_FADED_OUT = "0x20D007B80AB8D37F", -- "->b"
 }
 
 local function clamp_mask(v: any, is_finite: (any) -> boolean): number
@@ -90,7 +88,6 @@ function M.new(deps: any)
 
 	local h_game_timer = resolve_hash(natives, "GET_GAME_TIMER", FALLBACK_H.GET_GAME_TIMER)
 	local h_frame_count = resolve_hash(natives, "GET_FRAME_COUNT", FALLBACK_H.GET_FRAME_COUNT)
-	local h_screen_faded_out = resolve_hash(natives, "IS_SCREEN_FADED_OUT", FALLBACK_H.IS_SCREEN_FADED_OUT)
 
 	-- Standalone fallback pre-allocated payload & seq (used when deps.emit_cmd is omitted).
 	local local_seq = 0
@@ -99,7 +96,6 @@ function M.new(deps: any)
 		seq = 0,
 		mask = DEFAULT_MASK,
 		freeze_fc = false,
-		probe = false,
 		freeze_vk = DEFAULT_FREEZE_VK,
 		panic_vk = DEFAULT_PANIC_VK,
 		query = false,
@@ -154,7 +150,6 @@ function M.new(deps: any)
 	local last_sent_panic_vk = DEFAULT_PANIC_VK
 	local last_user_thaw_gen: number? = nil
 	local last_wall_s = 0.0
-	local last_hb_s = 0.0
 
 	local function emit_log(msg: string)
 		local line = LOG_TAG .. msg
@@ -180,7 +175,7 @@ function M.new(deps: any)
 		return resolve_cmd_vk(cfg.key_panic, DEFAULT_PANIC_VK, is_finite)
 	end
 
-	local function send_cmd(active: boolean, mask: number, freeze_fc: boolean, probe_flag: boolean, query_flag: boolean)
+	local function send_cmd(active: boolean, mask: number, freeze_fc: boolean, query_flag: boolean)
 		local fvk = read_freeze_vk()
 		local pvk = read_panic_vk()
 		last_sent_mask = mask
@@ -188,7 +183,7 @@ function M.new(deps: any)
 		last_sent_freeze_vk = fvk
 		last_sent_panic_vk = pvk
 		if type(emit_cmd_cb) == "function" then
-			pcall(emit_cmd_cb, active, mask, freeze_fc, probe_flag, query_flag)
+			pcall(emit_cmd_cb, active, mask, freeze_fc, query_flag)
 			return
 		end
 		local_seq = (local_seq % 0x7FFFFFFF) + 1
@@ -196,7 +191,6 @@ function M.new(deps: any)
 		local_cmd_payload.seq = local_seq
 		local_cmd_payload.mask = mask
 		local_cmd_payload.freeze_fc = freeze_fc
-		local_cmd_payload.probe = probe_flag
 		local_cmd_payload.freeze_vk = fvk
 		local_cmd_payload.panic_vk = pvk
 		local_cmd_payload.query = query_flag
@@ -219,21 +213,6 @@ function M.new(deps: any)
 			return true, v
 		end
 		return false, 0
-	end
-
-	local function read_screen_faded_out(): number
-		if natives ~= nil and type(natives.is_screen_faded_out) == "function" then
-			local ok, faded = natives.is_screen_faded_out()
-			if ok then
-				return if faded then 1 else 0
-			end
-			return -1
-		end
-		local ok, faded = safe_native(natives, h_screen_faded_out, "->b")
-		if ok and type(faded) == "boolean" then
-			return if faded then 1 else 0
-		end
-		return -1
 	end
 
 	local function reset_streaks()
@@ -348,11 +327,11 @@ function M.new(deps: any)
 	end
 
 	function self:request_status()
-		send_cmd(self.active, read_mask(), read_freeze_fc(), false, true)
+		send_cmd(self.active, read_mask(), read_freeze_fc(), true)
 	end
 
 	function self:sync_exit_keys()
-		send_cmd(self.active, read_mask(), read_freeze_fc(), false, false)
+		send_cmd(self.active, read_mask(), read_freeze_fc(), false)
 	end
 
 	function self:is_ready(): boolean
@@ -375,7 +354,7 @@ function M.new(deps: any)
 		local m = clamp_mask(mask, is_finite)
 		cfg.ts_mask = m
 		if self.active and m ~= last_sent_mask then
-			send_cmd(true, m, read_freeze_fc(), false, false)
+			send_cmd(true, m, read_freeze_fc(), false)
 			self.reassert_count += 1
 		end
 		return true
@@ -387,7 +366,7 @@ function M.new(deps: any)
 		end
 		cfg.ts_freeze_fc = b
 		if self.active and b ~= last_sent_freeze_fc then
-			send_cmd(true, read_mask(), b, false, false)
+			send_cmd(true, read_mask(), b, false)
 			self.reassert_count += 1
 		end
 		return true
@@ -423,8 +402,7 @@ function M.new(deps: any)
 		local now_w = wall_now_s()
 		self.active = true
 		last_wall_s = now_w
-		last_hb_s = now_w
-		send_cmd(true, mask, freeze_fc, false, false)
+		send_cmd(true, mask, freeze_fc, false)
 
 		emit_log(string.format(
 			"sc enter mask=0x%02X fc=%d gt=%d f0=%d r=%d i=%d",
@@ -461,7 +439,7 @@ function M.new(deps: any)
 			or (freeze_vk ~= last_sent_freeze_vk)
 			or (panic_vk ~= last_sent_panic_vk)
 		then
-			send_cmd(true, mask, freeze_fc, false, false)
+			send_cmd(true, mask, freeze_fc, false)
 			self.reassert_count += 1
 		end
 
@@ -509,10 +487,6 @@ function M.new(deps: any)
 				nonzero_elapsed_s = 0.0
 				if not self.verified_zero_tick and zero_streak >= ZERO_TICK_CONFIRM then
 					self.verified_zero_tick = true
-					emit_log(string.format(
-						"sc verified_zero_tick dgt=0 dfc=%d eff=%.3f cam=%.4f sys=%.4f",
-						fc_delta, self.eff_ts, self.cam_dt, self.sys_dt
-					))
 				end
 			else
 				zero_streak = 0
@@ -557,14 +531,6 @@ function M.new(deps: any)
 			end
 		end
 
-		if now_w < last_hb_s or (now_w - last_hb_s) >= LOG_HB_INTERVAL_S then
-			last_hb_s = now_w
-			emit_log(string.format(
-				"hb dgt=%d dfc=%d eff=%.3f cam=%.4f sys=%.4f drift=%.4f faded=%d",
-				gt_delta, fc_delta, self.eff_ts, self.cam_dt, self.sys_dt, anchor:get_max_drift_m(), read_screen_faded_out()
-			))
-		end
-
 		return true, nil
 	end
 
@@ -578,7 +544,7 @@ function M.new(deps: any)
 		local dfc_last = self.frame_count_delta
 		local drift = anchor:get_max_drift_m()
 		local vz = if self.verified_zero_tick then 1 else 0
-		send_cmd(false, read_mask(), read_freeze_fc(), false, false)
+		send_cmd(false, read_mask(), read_freeze_fc(), false)
 		if was_active then
 			emit_log(string.format("sc exit dgt=%d dfc=%d drift=%.4f z=%d", dgt_last, dfc_last, drift, vz))
 		end
@@ -589,7 +555,7 @@ function M.new(deps: any)
 	end
 
 	function self:force_cleanup(panic_recover: boolean?)
-		send_cmd(false, read_mask(), read_freeze_fc(), false, false)
+		send_cmd(false, read_mask(), read_freeze_fc(), false)
 		if panic_recover == true then
 			pcall(anchor.panic_eject_if_stuck, anchor)
 		end

@@ -113,7 +113,7 @@ end
 
 local function build_rows(): { any }
 	return {
-		-- Main settings (14 rows)
+		-- Main settings (13 rows)
 		{ kind = "bool", key = "dev_hud_visible", alias = "hud_visible", label = "Dev HUD", on_txt = "ON", off_txt = "OFF" },
 		{ kind = "speed", key = "slowmo_speed", alias = "timescale_factor", label = "Slow-Mo Speed" },
 		{ kind = "enum", key = "slowmo_backend", label = "Slow-Mo Backend", options = { "timescale", "focus" } },
@@ -125,7 +125,6 @@ local function build_rows(): { any }
 		{ kind = "bool", key = "world_stream_enabled", label = "World Stream", on_txt = "ON", off_txt = "OFF" },
 		{ kind = "enum", key = "ts_backend", label = "Time Stop Backend", options = { "splitclock", "hardstop" } },
 		{ kind = "bool", key = "ts_auto_fallback", label = "Auto Fallback", on_txt = "ON", off_txt = "OFF" },
-		{ kind = "action", id = "run_ts_probe", label = "Run Stop Probe" },
 		{ kind = "int", key = "bookmark_slot", label = "Bookmark Slot", min = 0, max = 9 },
 		{ kind = "enum", key = "bookmark_in_veh_policy", label = "Bookmark Veh Policy", options = { "teleport_vehicle", "exit_vehicle" } },
 
@@ -709,11 +708,7 @@ function M:_activate_row(row: any, t_now: number)
 	elseif k == "kb" or k == "pad" then
 		self:_start_capture(row, t_now)
 	elseif k == "action" then
-		if row.id == "run_ts_probe" then
-			self:_emit_change("run_ts_probe", true)
-			self:close()
-			self:set_status("Stop probe started", false)
-		elseif row.id == "save" then
+		if row.id == "save" then
 			local saved = self:_save_now()
 			self:set_status(saved and "Saved" or "Save FAILED!", not saved)
 		elseif row.id == "reload" then

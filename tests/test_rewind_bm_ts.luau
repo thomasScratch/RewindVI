@@ -980,7 +980,7 @@ with_world(function(w)
 		ringbuf = rb,
 		cfg = cfg,
 		on_splitclock_cmd = function(p)
-			table.insert(cmds, { active = p.active, seq = p.seq, mask = p.mask, freeze_fc = p.freeze_fc, probe = p.probe, query = p.query })
+			table.insert(cmds, { active = p.active, seq = p.seq, mask = p.mask, freeze_fc = p.freeze_fc, query = p.query, has_probe = p.probe ~= nil })
 		end,
 	})
 
@@ -1001,7 +1001,7 @@ with_world(function(w)
 	assert_eq(cmds[1].active, true, "cmd active=true")
 	assert_eq(cmds[1].mask, 15, "cmd mask=15")
 	assert_eq(cmds[1].freeze_fc, false, "cmd freeze_fc=false")
-	assert_eq(cmds[1].probe, false, "cmd probe=false")
+	assert_eq(cmds[1].has_probe, false, "cmd omits probe field")
 	assert_eq(cmds[1].query, false, "cmd query=false")
 	assert_eq(w.count(H.SET_GAME_PAUSED), 0, "splitclock never calls SET_GAME_PAUSED")
 	assert_eq(w.count(H.SET_THIS_SCRIPT_CAN_BE_PAUSED), 0, "splitclock never calls SET_THIS_SCRIPT_CAN_BE_PAUSED")

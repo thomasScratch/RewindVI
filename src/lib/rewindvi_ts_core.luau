@@ -4,7 +4,6 @@
 --   - rewindvi_ts_anchor     (shared pre-allocated anchor, car-exit guard, clock, vel restore)
 --   - rewindvi_ts_splitclock (default "splitclock": RewindVI_INI.asi fwTimer::Update split-clock)
 --   - rewindvi_ts_hardstop   (explicit/auto fallback "hardstop": pure-Luau SET_TIME_SCALE(0.0))
---   - rewindvi_ts_probe      (opt-in 2-phase non-pause Split-Clock diagnostic probe)
 -- Zero pause natives, zero scripted cameras, zero Win32 cursor/input crutches.
 -- Zero per-tick heap allocations in hot paths. UTF-8 without BOM.
 
@@ -23,7 +22,6 @@ end
 local default_anchor_mod = try_require("rewindvi_ts_anchor")
 local default_splitclock_mod = try_require("rewindvi_ts_splitclock")
 local default_hardstop_mod = try_require("rewindvi_ts_hardstop")
-local default_probe_mod = try_require("rewindvi_ts_probe")
 
 local M = {}
 
@@ -47,7 +45,6 @@ function M.new(deps: any)
 	local anchor_mod = deps.anchor_mod or default_anchor_mod
 	local splitclock_mod = deps.splitclock_mod or default_splitclock_mod
 	local hardstop_mod = deps.hardstop_mod or default_hardstop_mod
-	local probe_mod = deps.probe_mod or default_probe_mod
 	if anchor_mod == nil then
 		error("rewindvi_ts_core: missing anchor_mod (rewindvi_ts_anchor)")
 	end
@@ -56,9 +53,6 @@ function M.new(deps: any)
 	end
 	if hardstop_mod == nil then
 		error("rewindvi_ts_core: missing hardstop_mod (rewindvi_ts_hardstop)")
-	end
-	if probe_mod == nil then
-		error("rewindvi_ts_core: missing probe_mod (rewindvi_ts_probe)")
 	end
 
 	local is_finite = anchor_mod.is_finite
@@ -71,14 +65,13 @@ function M.new(deps: any)
 	local get_slowmo_scale = deps.get_slowmo_scale
 	local on_splitclock_cmd = deps.on_splitclock_cmd
 
-	-- Single shared monotonic seq & pre-allocated command payload across splitclock + probe.
+	-- Single shared monotonic seq & pre-allocated command payload for splitclock.
 	local cmd_seq = 0
 	local cmd_payload = {
 		active = false,
 		seq = 0,
 		mask = DEFAULT_MASK,
 		freeze_fc = false,
-		probe = false,
 		freeze_vk = DEFAULT_FREEZE_VK,
 		panic_vk = DEFAULT_PANIC_VK,
 		query = false,
@@ -97,13 +90,12 @@ function M.new(deps: any)
 		return 0
 	end
 
-	local function emit_splitclock_cmd(active: boolean, mask: number, freeze_fc: boolean, probe_flag: boolean, query_flag: boolean)
+	local function emit_splitclock_cmd(active: boolean, mask: number, freeze_fc: boolean, query_flag: boolean)
 		cmd_seq = (cmd_seq % 0x7FFFFFFF) + 1
 		cmd_payload.active = active == true
 		cmd_payload.seq = cmd_seq
 		cmd_payload.mask = mask
 		cmd_payload.freeze_fc = freeze_fc == true
-		cmd_payload.probe = probe_flag == true
 		cmd_payload.freeze_vk = resolve_cmd_vk(cfg.key_freeze, DEFAULT_FREEZE_VK)
 		cmd_payload.panic_vk = resolve_cmd_vk(cfg.key_panic, DEFAULT_PANIC_VK)
 		cmd_payload.query = query_flag == true
@@ -131,13 +123,6 @@ function M.new(deps: any)
 		anchor = anchor,
 		anchor_mod = anchor_mod,
 		log = log_fn,
-	})
-	local probe = probe_mod.new({
-		natives = natives,
-		anchor_mod = anchor_mod,
-		cfg = cfg,
-		log = log_fn,
-		emit_cmd = emit_splitclock_cmd,
 	})
 
 	local self = {}
@@ -269,7 +254,6 @@ function M.new(deps: any)
 			return
 		end
 		pcall(splitclock_be.on_stats, splitclock_be, stats)
-		pcall(probe.on_stats, probe, stats)
 	end
 
 	function self:request_splitclock_status()
@@ -277,9 +261,6 @@ function M.new(deps: any)
 	end
 
 	function self:sync_splitclock_keys()
-		if probe:is_running() then
-			return
-		end
 		if type(splitclock_be.sync_exit_keys) == "function" then
 			pcall(splitclock_be.sync_exit_keys, splitclock_be)
 		end
@@ -305,10 +286,6 @@ function M.new(deps: any)
 	end
 
 	function self:enter(ped: any, mover: any, is_veh: boolean): (boolean, string?)
-		if probe:is_running() then
-			probe:abort()
-		end
-
 		local target_backend = normalize_backend(cfg.ts_backend)
 		self.backend = target_backend
 		self.elapsed_s = 0.0
@@ -404,7 +381,6 @@ function M.new(deps: any)
 		local d = anchor:get()
 		local panic_ped = d.exit_trans_ped or anchor:get_last_player_ped()
 		local panic_veh = anchor:get_last_player_veh()
-		pcall(probe.abort, probe)
 		pcall(splitclock_be.force_cleanup, splitclock_be, false)
 		pcall(hardstop_be.force_cleanup, hardstop_be, false)
 		if panic_recover == true then
@@ -527,25 +503,6 @@ function M.new(deps: any)
 		telemetry.paused_e1 = splitclock_be.paused_e1
 		telemetry.frozen_calls = splitclock_be.frozen_calls
 		return telemetry
-	end
-
-	function self:start_probe(): (boolean, string?)
-		if self.active then
-			return false, "timestop_active"
-		end
-		return probe:start()
-	end
-
-	function self:tick_probe(dt: number?): boolean
-		return probe:tick(dt)
-	end
-
-	function self:is_probe_running(): boolean
-		return probe:is_running()
-	end
-
-	function self:abort_probe()
-		probe:abort()
 	end
 
 	return self

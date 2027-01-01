@@ -13,7 +13,7 @@ extern "C" {
 #define RVI_SC_EXPECTED_TIMESTAMP   0x6AF783D4u
 #define RVI_SC_EXPECTED_IMAGE_SIZE  184995840u /* 0x0B06D000 (VODKA / Tequila compat header) */
 #define RVI_SC_TEQUILA_IMAGE_SIZE   185020416u /* 0x0B073000 (Tequila native\tequila.exe disk / LARP_MOD_TITLE_SIZE=0) */
-#define RVI_SC_DEFAULT_MASK         0x0Fu      /* bits 0..3; bit 4 (0x10) = 0xAB5D010 probe */
+#define RVI_SC_DEFAULT_MASK         0x0Fu      /* bits 0..3; bit 4 (0x10) = 0xAB5D010 */
 #define RVI_SC_MASK_ALL             0x1Fu
 #define RVI_SC_DEFAULT_FREEZE_VK    0x5Au      /* 'Z' */
 #define RVI_SC_DEFAULT_PANIC_VK     0x2Eu      /* VK_DELETE */
@@ -209,8 +209,6 @@ typedef struct rvi_sc_cmd {
     uint32_t mask;
     bool     has_freeze_fc;
     bool     freeze_fc;
-    bool     has_probe;
-    bool     probe;
     bool     has_freeze_vk;
     uint32_t freeze_vk;
     bool     has_panic_vk;
@@ -379,13 +377,10 @@ void        rvi_sc_get_stats(rvi_sc_stats *out);
 bool        rvi_sc_is_installed(void);
 bool        rvi_sc_is_active(void);
 bool        rvi_sc_is_audio_frozen(void);
-bool        rvi_sc_is_probe(void);
 bool        rvi_sc_has_gt_tid(void);
 bool        rvi_sc_has_any_tid_hook(void);
 uint32_t    rvi_sc_tid_hook_mask(void);
 uint32_t    rvi_sc_installed_site_count(void);
-void        rvi_sc_get_tid_hits(uint32_t out_hits[RVI_SC_TID_HOOK_COUNT]);
-uint32_t    rvi_sc_freeze_gen(void);
 const char *rvi_sc_tid_hook_name(uint32_t idx);
 uint32_t    rvi_sc_tid_hook_rva(uint32_t idx);
 const char *rvi_sc_tid_site_skip_reason(uint32_t idx);

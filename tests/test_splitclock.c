@@ -1887,11 +1887,10 @@ static void test_json_cmd_and_stats_format(void) {
           cmd.has_active && cmd.active && cmd.has_seq && cmd.seq == 42u &&
           cmd.has_mask && cmd.mask == RVI_SC_MASK_ALL &&
           cmd.has_freeze_fc && !cmd.freeze_fc &&
-          cmd.has_probe && cmd.probe &&
           cmd.has_freeze_vk && cmd.freeze_vk == 0x58u &&
           cmd.has_panic_vk && cmd.panic_vk == 0x21u &&
           cmd.query,
-          "parse full splitclock_cmd parses freeze_vk/panic_vk, ignores legacy dt_floor, clamps mask");
+          "parse full splitclock_cmd parses freeze_vk/panic_vk, ignores legacy dt_floor/probe, clamps mask");
     CHECK(rvi_sc_json_parse_cmd("{\"freeze_vk\":0,\"panic_vk\":0}", &cmd) &&
           cmd.has_freeze_vk && cmd.freeze_vk == 0u &&
           cmd.has_panic_vk && cmd.panic_vk == 0u,
@@ -2683,26 +2682,11 @@ static void test_gt_detour_policy_and_live_exec(void) {
     call_nat_in[1](&ctx_neg);
     CHECK(ret_val == (int64_t)sentinels[0], "num_args < 0 ns delegates to orig sentinel");
 
-    /* Exact per-site spoof hit counters: 2 each for sites 0..5, 5 for scr_tmr (cases 1,2,4,5,6)! */
-    uint32_t hits[RVI_SC_TID_HOOK_COUNT];
-    rvi_sc_get_tid_hits(hits);
-    CHECK(hits[0] == 2u && hits[1] == 2u && hits[2] == 2u &&
-          hits[3] == 2u && hits[4] == 2u && hits[5] == 2u && hits[6] == 5u,
-          "per-site tid spoof hit counters exact (2,2,2,2,2,2,5)");
-
-    /* Freeze -> thaw -> re-freeze resets hits and increments freeze_gen */
-    uint32_t gen1 = rvi_sc_freeze_gen();
+    /* Freeze -> thaw -> re-freeze succeeds cleanly without hit-counter state */
     cmd.active = false;
-    CHECK(rvi_sc_apply_cmd(&cmd, &emit) && !rvi_sc_is_active(), "thaw keeps final hits");
-    rvi_sc_get_tid_hits(hits);
-    CHECK(hits[0] == 2u && hits[6] == 5u, "thaw preserves hit counts for thaw log");
+    CHECK(rvi_sc_apply_cmd(&cmd, &emit) && !rvi_sc_is_active(), "thaw clears active");
     cmd.active = true;
-    CHECK(rvi_sc_apply_cmd(&cmd, &emit) && rvi_sc_is_active(), "re-freeze resets hits");
-    rvi_sc_get_tid_hits(hits);
-    CHECK(rvi_sc_freeze_gen() == gen1 + 1u &&
-          hits[0] == 0u && hits[1] == 0u && hits[2] == 0u &&
-          hits[3] == 0u && hits[4] == 0u && hits[5] == 0u && hits[6] == 0u,
-          "new freeze increments freeze_gen and zeroes all 7 hit counters");
+    CHECK(rvi_sc_apply_cmd(&cmd, &emit) && rvi_sc_is_active(), "re-freeze sets active");
 
     /* rvi_sc_detach_safe() resets verified flag back to false */
     rvi_sc_detach_safe();
